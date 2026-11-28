@@ -361,6 +361,13 @@ class Desktop(Fixture):
             self.wait(lambda: dialog.worker is None)
             self.assertEqual(len(dialog.shown), 34)
             self.assertEqual(dialog.heading.text(), str(self.root))
+            with patch.object(w, "open_directory") as open_source:
+                next(
+                    b
+                    for b in dialog.findChildren(self.gui.W.QPushButton)
+                    if b.text() == "Open Source Directory"
+                ).click()
+                open_source.assert_called_once_with(self.root)
             menu = self.gui.W.QMenu()
             target = self.root / "sub" / "item-01.bin"
             w.path_actions(menu, target, False)

@@ -557,7 +557,7 @@ class FileDialog(W.QDialog):
                 button("Open Output Directory", lambda: window.open_local(path.parent))
             )
         self.actions.addWidget(
-            button("Open Source Directory", lambda: window.open_directory(self.directory))
+            button("Open Source Directory", lambda: window.open_directory(self.source_directory()))
         )
         if not receipt and window.settings.values.get("output_directory"):
             self.actions.addWidget(
@@ -579,6 +579,9 @@ class FileDialog(W.QDialog):
         self.scope.currentIndexChanged.connect(self.first)
         self.first()
 
+    def source_directory(self):
+        return Path(self.result["root"]) if self.scope.currentIndex() == 2 else self.directory
+
     def header_sort(self, column):
         idx = (4, 0, 1, 1, 2, 3)[column]
         if self.sort.currentIndex() == idx:
@@ -593,7 +596,7 @@ class FileDialog(W.QDialog):
         if item:
             path = Path(self.shown[item.row()][0])
             menu = W.QMenu(self)
-            self.window.path_actions(menu, path, False)
+            self.window.path_actions(menu, path, False, self.source_directory())
             menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def first(self):
@@ -625,9 +628,7 @@ class FileDialog(W.QDialog):
                 field.setToolTip(
                     "Local calendar date" if has_time else "Basic CSV contains only File and Size"
                 )
-            self.heading.setText(
-                literal(self.result["root"] if self.scope.currentIndex() == 2 else self.directory)
-            )
+            self.heading.setText(literal(self.source_directory()))
             self.provenance.setText(
                 (
                     "Live non-recursive inspection"
@@ -2831,7 +2832,7 @@ class Window(W.QMainWindow):
         else:
             self.notice("Directory unavailable.")
 
-    def path_actions(self, menu, path, directory):
+    def path_actions(self, menu, path, directory, source=None):
         if not self.named_display():
             return
         if not directory:
@@ -2841,7 +2842,7 @@ class Window(W.QMainWindow):
         menu.addAction("Open Containing Directory", lambda: self.open_directory(path.parent))
         menu.addAction(
             "Open Source Directory",
-            lambda: self.open_directory(Path(self.session.base.root, self.current)),
+            lambda: self.open_directory(source or Path(self.session.base.root, self.current)),
         )
         if directory:
             menu.addAction("Open Selected Directory", lambda: self.open_directory(path))
