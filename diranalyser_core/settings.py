@@ -152,10 +152,27 @@ class Settings:
                 os.fsync(stream.fileno())
             # Exclusive creation also serializes concurrent first exits.
             try:
-                if os.name == "nt":
-                    os.rename(temporary, target)  # Windows rename refuses an existing destination.
-                else:
-                    os.link(temporary, target)
+                try:
+                    if os.name == "nt":
+                        os.rename(temporary, target)  # Windows rename refuses an existing destination.
+                    else:
+                        os.link(temporary, target)
+                except OSError as exc:
+                    # Some portable filesystems reject hard links before reporting
+                    # an existing target. Exclusive creation still detects conflicts.
+                    if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS) and getattr(
+                        exc, "winerror", None
+                    ) not in (1, 50):
+                        raise
+                    with target.open("xb") as stream:
+                        try:
+                            stream.write(raw)
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                        except OSError:
+                            stream.close()
+                            target.unlink(missing_ok=True)
+                            raise
             except FileExistsError:
                 if not overwrite:
                     raise
@@ -172,22 +189,6 @@ class Settings:
                 finally:
                     guard.close()
                     lock.unlink()
-            except OSError as exc:
-                # Some portable filesystems do not implement hard links. Exclusive
-                # creation preserves the no-overwrite guarantee on those volumes.
-                if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS) and getattr(
-                    exc, "winerror", None
-                ) not in (1, 50):
-                    raise
-                with target.open("xb") as stream:
-                    try:
-                        stream.write(raw)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    except OSError:
-                        stream.close()
-                        target.unlink(missing_ok=True)
-                        raise
             self.digest = sha256(raw).hexdigest()
             self.target, self.auto, self.warning = target, False, None
         finally:

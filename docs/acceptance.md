@@ -1,6 +1,12 @@
 # Acceptance, test evidence and open gates
 
-Local 0.1.4 release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Local 0.1.5 portable correction. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.1.5 portable correction
+
+The offscreen Qt test drives **Save Settings** in Output and Reporting with an unavailable existing report directory. It also drives the Settings menu save with a simulated hard-link error. Both paths confirm overwrite on an existing settings file. Fresh application processes load the saved OFF value, reload it through the menu and run **Permissions and identity** with zero name lookups. A mandatory lookup restriction overrides a saved ON value, and ordinary Quick Scan collects no identity evidence.
+
+To repeat the test against the built ZIP on Linux, run `DIRANALYSER_TEST_ZIP=dist/diranalyser-0.1.5.zip python -B -m unittest discover -s tests -p test_release_015.py` from the repository root.
 
 ## 0.1.4 release candidate
 

@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.1.5 — local portable correction
+
+- Save the OS name resolution preference even when an unchanged report directory is temporarily unavailable. Preserve explicit OFF across restarts.
+- Replace an existing settings file after confirmation on portable filesystems without hard links. Keep the settings dialog open when a save fails.
+
 ## 0.1.4 — local release candidate
 
 - Explicit ownership and ACL analysis now resolves OS names by default where policy permits. Save a different preference or use `--no-identity`. Ordinary Quick Scan, AD/LDAP enrichment and nested group defaults are unchanged.

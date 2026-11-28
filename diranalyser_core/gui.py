@@ -3598,12 +3598,15 @@ class Window(W.QMainWindow):
         def apply(save):
             try:
                 chosen = selected_values()
-                validate_directory(path.text() or self.settings.startup_cwd, self.roots, self.policy)
+                # An existing report destination can be temporarily unavailable.
+                # Validate changes here and check the destination again at export.
+                if not save or chosen["output_directory"] != values["output_directory"]:
+                    validate_directory(path.text() or self.settings.startup_cwd, self.roots, self.policy)
                 self.settings.values = chosen
                 self.unit.setCurrentText(units.currentText())
                 self.apply_preferences()
-                if save:
-                    self.settings_action("save")
+                if save and not self.settings_action("save", on_error=preview.setText):
+                    return
                 dialog.accept()
             except (OSError, ValueError) as exc:
                 preview.setText(friendly_error(exc))
@@ -3615,7 +3618,7 @@ class Window(W.QMainWindow):
         layout.addLayout(actions)
         dialog.exec()
 
-    def settings_action(self, action):
+    def settings_action(self, action, *, on_error=None):
         if self.job or self.exporter:
             self.notice("Finish the active operation before changing settings.")
             return
@@ -3651,8 +3654,11 @@ class Window(W.QMainWindow):
             self.profile.setCurrentText(self.settings.values["profile"])
             self.apply_preferences()
             self.notice(f"Settings · {self.settings.target}")
+            return True
         except (ValueError, OSError) as exc:
             self.notice(exc)
+            if on_error is not None:
+                on_error(friendly_error(exc))
 
     def closeEvent(self, event):
         if self.job or self.exporter:
