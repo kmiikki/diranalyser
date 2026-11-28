@@ -18,6 +18,9 @@ class Session:
         self._cache = OrderedDict()
         self._navigation = OrderedDict()
         self._visited = OrderedDict()
+        self._opened_mounts = OrderedDict()
+        self._pending_mount = None
+        self._mount_scope = None
         self._collecting_navigation = False
         self.previous = None
         self._stale = set()
@@ -26,11 +29,12 @@ class Session:
     def request_for(self, relative_path=".", **changes):
         return self._request(relative_path, False, **changes)
 
-    def navigation_request(self, relative_path, current):
+    def navigation_request(self, relative_path, current, *, enter_mount=False):
         return self._request(
             relative_path,
             True,
             current=current,
+            enter_mount=enter_mount,
             largest_files=0,
             inactive=None,
             departure=None,
@@ -44,16 +48,24 @@ class Session:
             options={},
         )
 
-    def _request(self, relative_path, navigation, current=None, **changes):
+    def _request(self, relative_path, navigation, current=None, *, enter_mount=False, **changes):
         rel = str(PurePosixPath(relative_path))
         path = Path(rel)
         if path.is_absolute() or path.drive or ".." in path.parts or ".." in PurePosixPath(rel).parts:
             raise ValueError("Scope must stay within the initial root")
+        mounts = {key: row for key, row in self._opened_mounts.items() if inside(rel, key)}
+        marker = self.mount_boundary(rel)
+        if enter_mount and (not navigation or marker is None):
+            raise ValueError("Select an observed mount boundary")
+        if marker and rel not in mounts and not enter_mount:
+            raise PermissionError("Mount boundary requires an explicitly approved branch scan")
+        if enter_mount:
+            mounts[rel] = marker
         node = self.node(rel)
         if (
             rel != "."
             and node is None
-            and not (navigation and (rel in self._visited or inside(current, rel)))
+            and not (navigation and (enter_mount or rel in self._visited or inside(current, rel)))
         ):
             raise ValueError("Open an observed directory or start a new scope")
         if set(changes) & {
@@ -75,14 +87,17 @@ class Session:
             navigation_anchor=(
                 self.base.root,
                 self._cache["."]["summary"]["object_key"],
-                node["object_key"] if node else self._visited.get(rel),
+                None if enter_mount else node["object_key"] if node else self._visited.get(rel),
+                mounts,
             )
-            if navigation
+            if rel != "." or navigation
             else None,
             **{"sink": None, **changes},
         )
         self.expected = (request.job_id, request.generation, rel)
         self._collecting_navigation = navigation
+        self._pending_mount = marker if enter_mount else None
+        self._mount_scope = max(mounts, key=len, default=None)
         return request
 
     def accepts(self, result):
@@ -112,6 +127,11 @@ class Session:
             previous = self._navigation.get(rel)
             if previous and previous["result_id"] == result["result_id"]:
                 return False
+            if self._pending_mount:
+                self._opened_mounts[rel] = self._pending_mount
+                self._opened_mounts.move_to_end(rel)
+                if len(self._opened_mounts) > 256:
+                    self._opened_mounts.popitem(last=False)
             self._navigation[rel] = result
             self._navigation.move_to_end(rel)
             if len(self._navigation) > 3:
@@ -119,7 +139,11 @@ class Session:
             return True
         if rel in self._cache and self._cache[rel]["result_id"] == result["result_id"]:
             return False
-        self._replace_counts(rel, result)
+        if self._mount_scope is None:
+            self._replace_counts(rel, result)
+        for key in list(self._opened_mounts):
+            if key != rel and inside(key, rel):
+                del self._opened_mounts[key]
         for key in list(self._navigation):
             if inside(key, rel):
                 del self._navigation[key]
@@ -130,7 +154,11 @@ class Session:
         self._cache[rel] = result
         self._stale = {p for p in self._stale if not inside(p, rel)}
         if rel != ".":
-            self._stale.update(str(p) for p in PurePosixPath(rel).parents)
+            self._stale.update(
+                str(p)
+                for p in PurePosixPath(rel).parents
+                if self._mount_scope is None or inside(str(p), self._mount_scope)
+            )
         # Retain root and up to three independent drill-down scopes.
         while len(self._cache) > 4:
             victim = next(k for k in self._cache if k != ".")
@@ -178,18 +206,35 @@ class Session:
             else:
                 self._updated_counts.pop(key, None)
 
+    def mount_scope(self, relative_path):
+        return max(
+            (key for key in self._opened_mounts if inside(relative_path, key)), key=len, default=None
+        )
+
     def latest(self, relative_path="."):
-        scopes = [k for k in self._cache if inside(relative_path, k)]
-        scope = max(scopes, key=lambda k: len(PurePosixPath(k).parts), default=None)
-        return self._cache.get(scope)
+        domain = self.mount_scope(relative_path)
+        for cache in (self._cache, self._navigation):
+            scopes = [
+                key
+                for key, result in cache.items()
+                if inside(relative_path, key) and result["scope"].get("mount_scope") == domain
+            ]
+            if scopes:
+                return cache[max(scopes, key=len)]
+        return None
 
     def view(self, relative_path=".", *, include_navigation=True):
         """Pick one cached directory population, preferring complete immediate detail."""
+        domain = self.mount_scope(relative_path)
         candidates = [
             (scope, navigation, cache[scope])
             for navigation, cache in ((False, self._cache), (True, self._navigation))
             for scope in cache
-            if (include_navigation or not navigation) and inside(relative_path, scope)
+            if (
+                (include_navigation or not navigation)
+                and inside(relative_path, scope)
+                and cache[scope]["scope"].get("mount_scope") == domain
+            )
         ]
         candidates.sort(key=lambda item: (-len(PurePosixPath(item[0]).parts), item[1]))
         best = (None, None, [])
@@ -224,7 +269,7 @@ class Session:
                 else:
                     # Explicit refreshes retain their existing stale/mixed presentation.
                     newer = self._cache.get(name) if not navigation else None
-                    if newer:
+                    if newer and newer["scope"].get("mount_scope") == domain:
                         node = {
                             **newer["summary"],
                             "path": name,
@@ -235,6 +280,11 @@ class Session:
                     children.append(node)
             if parent is None:
                 continue
+            for mount in result.get("mounts", ()):
+                local = mount["path"]
+                if (local.rpartition("/")[0] or ".") == local_path:
+                    name = local if scope == "." else f"{scope}/{local}"
+                    children.append({**mount, "path": name})
             item = result, parent, children
             if best[1] is None:
                 best = item
@@ -244,10 +294,9 @@ class Session:
 
     @staticmethod
     def _has_detail(parent, children):
-        return (
-            parent.get("direct_complete", parent["coverage"] == "complete")
-            and len(children) == parent["direct_directories"]
-        )
+        return parent.get("direct_complete", parent["coverage"] == "complete") and len(
+            children
+        ) == parent["direct_directories"] + parent.get("direct_mounts", 0)
 
     def node(self, relative_path="."):
         return self.view(relative_path)[1]
@@ -258,7 +307,22 @@ class Session:
             return None
         return rows
 
+    def mount_boundary(self, relative_path):
+        if relative_path == ".":
+            return None
+        parent = str(PurePosixPath(relative_path).parent)
+        return next(
+            (
+                row
+                for row in self.view(parent)[2]
+                if row.get("mount_boundary") and row["path"] == relative_path
+            ),
+            self._opened_mounts.get(relative_path),
+        )
+
     def needs_navigation(self, relative_path):
+        if relative_path not in self._opened_mounts and self.mount_boundary(relative_path):
+            return True
         result, parent, rows = self.view(relative_path)
         # An exact-scope observation already used the same bounded collection.
         # Repeating it automatically would loop on wide or inaccessible directories.
@@ -279,9 +343,11 @@ class Session:
                 self._navigation.move_to_end(scope)
 
     def report_result(self, relative_path="."):
+        domain = self.mount_scope(relative_path)
         result = self._cache.get(relative_path)
-        if result is None:
-            return self._navigation.get(relative_path)
+        if result is None or result["scope"].get("mount_scope") != domain:
+            cached = self._navigation.get(relative_path)
+            return cached if cached and cached["scope"].get("mount_scope") == domain else None
         if relative_path in self._stale or "*" in self._stale:
             return {
                 **result,
@@ -294,6 +360,8 @@ class Session:
         self._cache.clear()
         self._navigation.clear()
         self._visited.clear()
+        self._opened_mounts.clear()
+        self._pending_mount = self._mount_scope = None
         self._collecting_navigation = False
         self.previous = None
         self._stale.clear()

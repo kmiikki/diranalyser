@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.1.8 — local mount boundary correction
+
+- Show excluded mounted directories in Storage with unavailable sizes and counts. Exclude their contents from the source observation and state the boundary exclusions in reports.
+- Require explicit approval before collecting a mounted filesystem as a separate branch observation. Preserve Parent navigation, cached views and the original result.
+
 ## 0.1.7 — local navigation correction
 
 - Quick and Detailed reopen cached descendants and ask before collecting missing directory detail within the selected branch. Branch observations retain their own interval and preserve earlier analyses.

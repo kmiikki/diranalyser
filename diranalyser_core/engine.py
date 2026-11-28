@@ -115,6 +115,7 @@ class Frame:
         self.rel, self.depth = rel, depth
         self.iterator = self.fd = None
         self.logical_bytes = self.files = self.directories = self.direct_bytes = self.direct_files = 0
+        self.direct_mounts = 0
         self.direct_dirs = self.entries = self.skipped = self.file_unknown = self.dir_unknown = 0
         self.empty_dirs = self.no_file_dirs = 0
         self.complete = True
@@ -240,6 +241,7 @@ class Frame:
             direct_files=self.direct_files,
             direct_bytes=self.direct_bytes,
             direct_directories=self.direct_dirs,
+            direct_mounts=self.direct_mounts,
             direct_complete=self.direct_complete and self.iterator is not None,
             direct_mtime_ns=self.direct_latest,
             directory_mtime_ns=self.dir_time,
@@ -273,6 +275,15 @@ class Frame:
         )
 
 
+def mounted_volume(path, st):
+    """Recognize Windows volume-mounted folders without accepting ordinary junctions."""
+    if os.name != "nt" or getattr(st, "st_reparse_tag", 0) != 0xA0000003:
+        return None
+    from .windows_security import mounted_volume_name
+
+    return mounted_volume_name(path)
+
+
 class NativeFS:
     """Open POSIX directories relative to pinned parents and verify pre-open identity."""
 
@@ -286,49 +297,69 @@ class NativeFS:
     _navigation_fd = None
     _navigation_path = None
 
+    _root_volume = None
+
     def navigation_stat(self, root, anchor):
-        base, base_key, target_key = anchor
+        base, base_key, target_key, authorized = anchor
         relative = Path(root).relative_to(base)
         changed = getattr(errno, "ESTALE", errno.EIO)
 
-        def check(st, key=None):
+        def check(st, key=None, volume=None):
             if (
-                not stat.S_ISDIR(st.st_mode)
-                or getattr(st, "st_file_attributes", 0) & 0x400
+                not (stat.S_ISDIR(st.st_mode) or volume)
+                or (getattr(st, "st_file_attributes", 0) & 0x400 and not volume)
                 or key
                 and tuple(key) != (st.st_dev, st.st_ino)
             ):
                 raise OSError(changed, "Navigation directory changed")
             return st
 
+        def check_boundary(prefix, boundary, st, volume=None):
+            approved = authorized.get(prefix)
+            if bool(approved) != bool(boundary):
+                raise OSError(errno.EXDEV, "Navigation encountered a different mount boundary")
+            if approved:
+                if approved.get("volume") != volume:
+                    raise OSError(changed, "Mounted volume changed")
+                check(st, approved["object_key"], volume)
+
         if not self.anchored:
             current = Path(base)
-            first = check(os.lstat(current), base_key)
+            previous = self.root_stat(base)
+            check(previous, base_key)
             for part in relative.parts:
                 current /= part
-                st = check(os.lstat(current))
-                if first.st_dev and st.st_dev and st.st_dev != first.st_dev:
-                    raise OSError(errno.EXDEV, "Navigation crossed a filesystem boundary")
-            return check(os.lstat(current), target_key)
+                st = os.lstat(current)
+                volume = mounted_volume(current, st)
+                check(st, volume=volume)
+                boundary = volume or (previous.st_dev and st.st_dev and st.st_dev != previous.st_dev)
+                check_boundary(current.relative_to(base).as_posix(), boundary, st, volume)
+                previous = os.stat(current) if volume else st
+                self._root_volume = volume
+            return check(previous, target_key)
 
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open(base, flags)
         try:
-            first = check(os.fstat(fd), base_key)
+            previous = check(os.fstat(fd), base_key)
             if sys.platform.startswith("linux"):
                 resolved = Path(os.readlink(f"/proc/self/fd/{fd}"))
                 _, mounts = mount_view([resolved], descendants=True)
-                if any(parent.as_posix() in mounts for parent in (relative, *relative.parents)):
-                    raise OSError(errno.EXDEV, "Navigation crossed a mount boundary")
             else:
-                resolved = Path(os.path.realpath(base))
+                resolved, mounts = Path(os.path.realpath(base)), set()
+            prefix = Path()
             for part in relative.parts:
+                prefix /= part
+                key = prefix.as_posix()
+                if key in mounts and key not in authorized:
+                    raise OSError(errno.EXDEV, "Navigation crossed a mount boundary")
                 child = os.open(part, flags, dir_fd=fd)
                 os.close(fd)
                 fd = child
-                if os.fstat(fd).st_dev != first.st_dev:
-                    raise OSError(errno.EXDEV, "Navigation crossed a filesystem boundary")
-            st = check(os.fstat(fd), target_key)
+                st = os.fstat(fd)
+                check_boundary(key, key in mounts or st.st_dev != previous.st_dev, st)
+                previous = st
+            st = check(previous, target_key)
             self._navigation_path = str(resolved / relative)
             self._navigation_fd, fd = fd, None
             return st
@@ -337,6 +368,7 @@ class NativeFS:
                 os.close(fd)
 
     def close_navigation(self):
+        self._root_volume = None
         if self._navigation_fd is not None:
             os.close(self._navigation_fd)
             self._navigation_fd = self._navigation_path = None
@@ -377,7 +409,9 @@ class NativeFS:
         return set(), "device_only", "unknown"
 
     def root_stat(self, root):
-        return os.lstat(root)
+        st = os.lstat(root)
+        self._root_volume = mounted_volume(root, st)
+        return os.stat(root) if self._root_volume else st
 
     def volume(self, root):
         if self._navigation_fd is not None and hasattr(os, "fstatvfs"):
@@ -406,6 +440,10 @@ class NativeFS:
                 raise OSError(getattr(errno, "ESTALE", errno.EIO), "Directory changed")
             return os.scandir(fd)
         actual = os.lstat(absolute)
+        if parent is None and self._root_volume:
+            if mounted_volume(absolute, actual) != self._root_volume:
+                raise OSError(getattr(errno, "ESTALE", errno.EIO), "Mounted volume changed")
+            actual = os.stat(absolute)
         # Windows DirEntry may report zero IDs when enumeration metadata has no
         # file index. Never treat that as a reliable identity or volume mismatch.
         changed = (
@@ -439,6 +477,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
     biggest = Bounded(request.largest_files, request.max_path_bytes // 4)
     # The root gets the full final candidate budget. Other frames share a fixed pool.
     pool = request.max_path_bytes // 8
+    mount_rows = Bounded(min(request.max_nodes, 1024), min(pool, 128 << 10))
     reasons, exclusions, counters = Counter(), Counter(), Counter()
     shapes = (
         request.distribution
@@ -626,17 +665,38 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                     f.skipped += 1
                     exclusions["PLACEHOLDER"] += 1
                     continue
+                volume = None
                 if stat.S_ISLNK(item.st_mode) or attr & 0x400:
                     kind = "link"
+                    if getattr(item, "st_reparse_tag", 0) == 0xA0000003:
+                        volume = mounted_volume(os.path.join(request.root, rel), item)
                 elif stat.S_ISDIR(item.st_mode):
                     kind = "directory"
                 elif stat.S_ISREG(item.st_mode):
                     kind = "file"
                 else:
                     kind = "special"
-                if (item.st_dev and root_device and item.st_dev != root_device) or rel in boundaries:
+                if (
+                    volume
+                    or (item.st_dev and root_device and item.st_dev != root_device)
+                    or rel in boundaries
+                ):
                     f.skipped += 1
                     exclusions["FILESYSTEM_BOUNDARY"] += 1
+                    if kind == "directory" or volume:
+                        f.direct_mounts += 1
+                        if f.depth < request.aggregation_depth:
+                            mount_rows.add(
+                                {
+                                    "path": rel,
+                                    "mount_boundary": True,
+                                    "volume": volume,
+                                    "object_key": (item.st_dev, item.st_ino)
+                                    if getattr(item, "st_ino", 0)
+                                    else None,
+                                },
+                                -f.depth,
+                            )
                     continue
                 if feature:
                     feature.observe(
@@ -762,7 +822,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         if feature:
             ext = feature.finish(summary["coverage"])
     finally:
-        if navigation and isinstance(fs, NativeFS):
+        if isinstance(fs, NativeFS):
             fs.close_navigation()
         if feature:
             feature.close()
@@ -821,6 +881,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         **snapshot(),
         summary=summary,
         nodes=nodes,
+        mounts=mount_rows.rows(),
         candidates=candidates,
         candidate_count=terminal.candidate_count,
         candidate_bytes=terminal.candidate_bytes,
@@ -834,6 +895,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             excludes=list(request.excludes),
             links="excluded",
             filesystems=boundary_method,
+            mount_scope=max(navigation[3], key=len, default=None) if navigation else None,
             size_metric="logical regular file bytes per path",
         ),
         profile=request.profile,

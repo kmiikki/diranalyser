@@ -176,9 +176,12 @@ class TableModel(C.QAbstractTableModel):
         if role == ROLE:
             return row["key"]
         if role == Qt.ItemDataRole.ToolTipRole:
-            return "<p>" + html.escape(row["label"] + f" · {row['bytes']:,} bytes") + "</p>"
+            detail = row["coverage"] if row.get("mount_boundary") else f"{row['bytes']:,} bytes"
+            return "<p>" + html.escape(row["label"] + " · " + detail) + "</p>"
         if role == READ:
             val = row.get(self.fields[index.column()])
+            if row.get("mount_boundary") and index.column() not in (0, 4):
+                return "N/A"
             if index.column() >= 5:
                 if row["key"] == "\0files" and index.column() == 6:
                     return "N/A"
@@ -250,16 +253,18 @@ class DirectoryChart(W.QWidget):
         p.setRenderHint(G.QPainter.RenderHint.Antialiasing)
         self.hit = []
         p.fillRect(self.rect(), G.QColor("#fbfcfa"))
+        measured = [row for row in self.rows if not row.get("mount_boundary")]
         ranked = (
-            self.rows
+            measured
             if getattr(self, "preserve_order", False)
-            else sorted(self.rows, key=self.amount, reverse=True)[: self.limit]
+            else sorted(measured, key=self.amount, reverse=True)[: self.limit]
         )
         if not ranked:
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No directory bars")
+            p.end()
             return
         total = (
-            self.denominator if self.denominator is not None else sum(self.amount(r) for r in self.rows)
+            self.denominator if self.denominator is not None else sum(self.amount(r) for r in measured)
         )
         pct = self.chart_metric.endswith("%")
         if pct and not total:
@@ -363,7 +368,7 @@ class DirectoryChart(W.QWidget):
     def mouseMoveEvent(self, event):
         row = self.row_at(event)
         if row:
-            total = sum(self.amount(r) for r in self.rows)
+            total = sum(self.amount(r) for r in self.rows if not r.get("mount_boundary"))
             amount = self.amount(row)
             share = f"{amount / total:.2%}" if total else "N/A"
             unit = (
@@ -927,7 +932,7 @@ class Window(W.QMainWindow):
         self.table.sortByColumn(1, Qt.SortOrder.DescendingOrder)
         self.table.verticalHeader().hide()
         self.table.setAlternatingRowColors(True)
-        for column, width in enumerate((154, 84, 52, 76, 80, 156, 156, 156)):
+        for column, width in enumerate((154, 84, 52, 76, 210, 156, 156, 156)):
             self.table.setColumnWidth(column, width)
         self.table.doubleClicked.connect(lambda idx: self.navigate(idx.data(ROLE)))
         self.table.selectionModel().currentChanged.connect(self.table_selection)
@@ -2051,6 +2056,7 @@ class Window(W.QMainWindow):
             self.open_files(immediate=True)
             return
         if self.session.needs_navigation(key):
+            mount = self.session.mount_boundary(key)
             scope = (
                 literal(Path(self.session.base.root, key))
                 if self.named_display()
@@ -2058,17 +2064,25 @@ class Window(W.QMainWindow):
             )
             answer = W.QMessageBox.question(
                 self,
-                "Collect directory detail",
-                f"The child directories of {scope} are missing from the session cache. "
-                "Scan this branch to collect its details? This may take time. "
-                "You can cancel while the scan runs.",
+                "Scan mounted filesystem" if mount else "Collect directory detail",
+                (
+                    f"{scope} is a mount boundary. Scan the mounted filesystem as a separate observation?"
+                    if mount
+                    else f"The child directories of {scope} are missing from the session cache. "
+                    "Scan this branch to collect its details?"
+                )
+                + " This may take time. You can cancel while the scan runs.",
                 W.QMessageBox.StandardButton.Yes | W.QMessageBox.StandardButton.No,
                 W.QMessageBox.StandardButton.No,
             )
             if answer != W.QMessageBox.StandardButton.Yes:
                 return
             try:
-                request = self.session.navigation_request(key, self.current)
+                request = (
+                    self.session.navigation_request(key, self.current, enter_mount=True)
+                    if mount
+                    else self.session.navigation_request(key, self.current)
+                )
                 self.pending_navigation = key, move
                 self.navigation_cancelled = False
                 self.run(request)
@@ -3362,7 +3376,7 @@ class Window(W.QMainWindow):
         menu = W.QMenu(self)
         menu.addAction("Open", lambda: self.navigate(key))
 
-        if key == "\0files":
+        if key == "\0files" or self.model.rows[index.row()].get("mount_boundary"):
             menu.exec(self.table.viewport().mapToGlobal(pos))
             return
 

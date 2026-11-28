@@ -1,6 +1,6 @@
 # Implemented architecture and decisions
 
-Version 0.1.7 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
+Version 0.1.8 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
 
 | Boundary | Implementation and ownership |
 |---|---|
@@ -43,6 +43,10 @@ Use acceptance.md as the status ledger. Physical Windows, ARM64, real network cr
 ### Storage navigation
 
 Directory navigation chooses one cached observation for the selected directory and its immediate children. Missing detail can trigger a confirmed, cancellable branch scan. A separate three-observation cache holds these results without replacing explicit analyses or re-reducing ancestor totals. Older branches can be collected again after eviction. The scan preserves the original exclusion scope and stays within the original root and filesystem boundary. On Linux it opens branch components relative to pinned directory handles. The source editor is independent of the active directory. It is changed by explicit input, including **Use current directory**.
+
+### Mount boundaries
+
+The scanner stores excluded mounted directory markers separately from measured nodes. Size and object counts remain unavailable for a marker. A separate cap of 1,024 marker paths and up to 128 KiB of accounted path bytes keeps marker retention bounded. Linux recognizes mount-table and device boundaries. Windows uses device boundaries and confirms volume-mounted folders with the native volume API. Symbolic links and ordinary junctions retain their exclusion rules. Opening a marker requires explicit approval for a separate observation. Branch requests validate approved crossings and preserve the source root. Mount observations never contribute to the ancestor filesystem's totals.
 
 ### Permission selection
 

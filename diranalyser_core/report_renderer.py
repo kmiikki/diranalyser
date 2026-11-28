@@ -465,6 +465,15 @@ def chart_file(view, kind, fmt, path):
     fig.savefig(path, format="pdf" if fmt == "chart-pdf" else fmt, dpi=160)
 
 
+def mount_exclusion_note(view):
+    count = view.get("exclusions", {}).get("FILESYSTEM_BOUNDARY", 0)
+    if not count:
+        return ""
+    return (
+        f"Filesystem boundary entries skipped: {count:,}. Their contents are excluded from the totals."
+    )
+
+
 def pdf_file(v, path):
     from reportlab import __file__ as reportlab_path
     from reportlab.lib import colors
@@ -619,6 +628,8 @@ def pdf_file(v, path):
         p(title, "title"),
         p(f"{v['status'].upper()}   /   {v['coverage'].upper()} COVERAGE", "num"),
     ]
+    if note := mount_exclusion_note(v):
+        story.append(p(note))
     if v["profile"] == "performance":
         primary = (
             ("elapsed_seconds", "objects"),
@@ -1181,6 +1192,7 @@ header{border-bottom:3px solid #206357;padding-bottom:20px}small{color:#36574f}h
 table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{background:#214e49;color:white}tr:nth-child(even){background:#f0f5f3}
 #chart{height:{{ height }}px}caption{text-align:left;font-size:1.1rem;font-weight:bold;padding:1em 0 .3em}button{padding:.45rem .8rem}</style></head>
 <body><main><header><small>DIRANALYSER</small><h1>{{ report_title }}</h1><strong>{{ status }} / {{ coverage }} coverage</strong></header>
+{% if mount_note %}<p>{{ mount_note }}</p>{% endif %}
 {% if limitations %}<p>{{ limitations }}</p><p>{{ next_steps }}</p>{% endif %}
 <h2>{{ chart_title }}</h2>{% if has_data %}<button id="order" type="button">Reverse chart order</button><div id="chart" role="img" aria-label="{{ chart_title }}"></div>{% else %}<p>No applicable observations.</p>{% endif %}
 {% if criteria %}<h2>Scan criteria</h2><p>{{ criteria }}</p>{% endif %}
@@ -1218,6 +1230,7 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         status=view["status"].upper(),
         coverage=view["coverage"],
         limitations=view.get("limitations", view.get("interpretation")),
+        mount_note=mount_exclusion_note(view),
         next_steps=view.get("next_steps", ""),
         chart_title=title,
         has_data=bool(data),

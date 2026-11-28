@@ -4,6 +4,8 @@ from pathlib import PurePosixPath
 
 from .cli import printable, size
 
+MOUNT_COVERAGE = "Mount boundary – not scanned"
+
 
 def directory_rows(session, path):
     """Return selectable child rows and synthetic, non-navigable buckets."""
@@ -14,7 +16,14 @@ def directory_rows(session, path):
 def storage_rows(node, children):
     """Project immediate directory buckets for one supplied population."""
     rows = []
+    mounts = []
+    directories = []
     for child in children:
+        if child.get("mount_boundary"):
+            mounts.append(child)
+        else:
+            directories.append(child)
+    for child in directories:
         key = child["path"]
         rows.append(
             {
@@ -44,16 +53,43 @@ def storage_rows(node, children):
                 "coverage": node["coverage"],
             }
         )
-    if node["direct_directories"] > len(children) and not node.get("stale"):
-        omitted = node["direct_directories"] - len(children)
+    if node["direct_directories"] > len(directories) and not node.get("stale"):
+        omitted = node["direct_directories"] - len(directories)
         rows.append(
             {
                 "key": None,
                 "label": f"Other directories ({omitted:,})",
                 "bytes": max(0, node["logical_bytes"] - sum(r["bytes"] for r in rows)),
                 "files": max(0, node["files"] - sum(r["files"] for r in rows)),
-                "directories": max(0, node["directories"] - sum(c["directories"] + 1 for c in children)),
+                "directories": max(
+                    0, node["directories"] - sum(c["directories"] + 1 for c in directories)
+                ),
                 "coverage": "detail not retained",
+            }
+        )
+    for mount in mounts:
+        rows.append(
+            {
+                "key": mount["path"],
+                "label": printable(PurePosixPath(mount["path"]).name),
+                "bytes": None,
+                "files": None,
+                "directories": None,
+                "coverage": MOUNT_COVERAGE,
+                "mount_boundary": True,
+            }
+        )
+    omitted_mounts = node.get("direct_mounts", 0) - len(mounts)
+    if omitted_mounts > 0:
+        rows.append(
+            {
+                "key": None,
+                "label": f"Other mount boundaries ({omitted_mounts:,})",
+                "bytes": None,
+                "files": None,
+                "directories": None,
+                "coverage": MOUNT_COVERAGE,
+                "mount_boundary": True,
             }
         )
     return rows
@@ -120,6 +156,10 @@ def batch_findings(
                 lines.append(
                     f"  {name}  {size(row.get('logical_bytes', row.get('size', row.get('bytes'))), system)}"
                 )
+    if count := result["exclusions"].get("FILESYSTEM_BOUNDARY"):
+        lines.append(
+            f"Filesystem boundary entries skipped: {count:,}. Their contents are excluded from the totals."
+        )
     ext = result.get("extensions", {})
     paths = ext.get("compatibility")
     if paths:

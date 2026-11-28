@@ -181,3 +181,14 @@ def account_name(sid):
         return f"{domain.value}\\{name.value}" if domain.value else name.value
     finally:
         api["free"](ptr)
+
+
+def mounted_volume_name(path):
+    """Return the native volume GUID only for a mounted folder recognized by Windows."""
+    api = C.WinDLL("kernel32", use_last_error=True).GetVolumeNameForVolumeMountPointW
+    api.argtypes = [W.LPCWSTR, W.LPWSTR, W.DWORD]
+    api.restype = W.BOOL
+    name = C.create_unicode_buffer(64)
+    if api(str(path).rstrip("\\/") + "\\", name, len(name)):
+        return name.value.casefold()
+    return None

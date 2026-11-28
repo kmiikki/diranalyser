@@ -53,6 +53,10 @@ The offline `report` command regenerates the profile retained in the saved Execu
 
 The synthetic report suite generates and reads real PDF, HTML, XLSX, CSV, PNG, SVG and JSON. It verifies IDs, detached digests, immutable destinations, partial status, saved input restrictions, extension handling, literal strings and hidden identifiers. pypdf checks text, bookmarks and page counts. All four demonstration PDFs were rasterized and visually inspected on Linux for header/footer alignment, labels, readable values and complete table rows. The source repository includes four synthetic PDFs, Executive JSON, a detached manifest and Storage, Findings and Reports screenshots under docs/examples. See acceptance.md for release gates and actual offline browser evidence.
 
+## Filesystem boundaries
+
+Boundary exclusions are recorded as `FILESYSTEM_BOUNDARY` counts. PDF and HTML explain that the skipped contents are outside the totals. A separately approved mount scan has its own scope, observation interval and Result ID.
+
 ## Permission evidence and measurement scope
 
 The Executive Summary gives observed object counts, retained owner/group cardinalities and applicable disabled, expired or unresolved ownership findings. These populations can overlap. The Standard Report adds bounded ownership and group summaries with representative affected objects. The Technical Report includes native descriptors and authorized lookup facts for retained principals. The original and current policies must both allow identifiers, identified reports, ACLs, file findings and inventory before identifiable principal detail can be exported. Interactive name resolution alone does not authorize persistence. The report states when detail export is restricted. Saved evidence is reprojected on import and when pseudonymised.

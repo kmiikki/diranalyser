@@ -71,16 +71,18 @@ class Browser:
     def rows(self):
         if not self.session:
             raise ValueError("Select a source with scan PATH")
-        return sorted(directory_rows(self.session, self.path), key=lambda r: (-r["bytes"], r["label"]))
+        return sorted(
+            directory_rows(self.session, self.path),
+            key=lambda r: (r["bytes"] is None, -(r["bytes"] or 0), r["label"]),
+        )
 
     def listing(self, limit=None):
         if not self.policy.aggregates:
             print("Aggregate output restricted by policy.")
             return
         rows = self.rows()
-        total = sum(r["bytes"] for r in rows)
+        total = sum(r["bytes"] or 0 for r in rows)
         for i, row in enumerate(rows[:limit], 1):
-            share = row["bytes"] / total if total else 0
             name = (
                 row["label"]
                 if self.policy.identifiers
@@ -88,9 +90,13 @@ class Browser:
                 and not self.settings.values["pseudonymise"]
                 else f"Item {i}"
             )
-            print(
-                f"{i:4}  {name}  {size(row['bytes'], display_unit(self.settings))}  {share:6.1%}  {'#' * round(share * 20)}"
-            )
+            if row.get("mount_boundary"):
+                print(f"{i:4}  {name}  N/A  ·  {printable(row['coverage'])}")
+            else:
+                share = row["bytes"] / total if total else 0
+                print(
+                    f"{i:4}  {name}  {size(row['bytes'], display_unit(self.settings))}  {share:6.1%}  {'#' * round(share * 20)}"
+                )
 
     def navigate(self, key):
         if key == "\0files":
@@ -116,13 +122,18 @@ class Browser:
             self.listing()
             return
         if self.session.needs_navigation(key):
-            reply = input(
-                "Collect missing directory detail in this branch? "
-                "This may take time. Ctrl+C cancels the scan. [y/N] "
+            mount = self.session.mount_boundary(key)
+            question = (
+                "Scan the mounted filesystem as a separate observation?"
+                if mount
+                else "Collect missing directory detail in this branch?"
             )
+            reply = input(question + " This may take time. Ctrl+C cancels the scan. [y/N] ")
             if reply.strip().lower() != "y":
                 return
-            result, _ = wait_job(self.session.navigation_request(key, self.path), quiet=False)
+            result, _ = wait_job(
+                self.session.navigation_request(key, self.path, enter_mount=bool(mount)), quiet=False
+            )
             if not self.session.integrate(result):
                 from .output import scan_issue
 

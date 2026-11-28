@@ -1,10 +1,18 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.1.7 is the local navigation correction to the Linux-tested 0.1.6 release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.1.8 is the local mount boundary correction to the Linux-tested release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.1.8 mount boundary correction
+
+The Linux suite passed 116 of 117 tests. The native Windows fixture was skipped.
+
+- Synthetic mount-table and device fixtures confirm that mounted directories appear in Storage with unavailable counts, while their contents remain outside the original totals. Tests cover decline, separate collection after approval, Parent, cached reopening, nested mounts, changed boundaries and PDF/HTML exclusions.
+- Windows volume identification, exclusion of links and junctions, and approved path-based crossing were exercised with simulated providers. Native Windows, NTFS, SMB and the other platform gates remain open. A real Linux mount was checked through read-only mount metadata. Its contents were outside the verification scope.
+- The one-million-record Quick comparison used 1.166 s and 28,952 KiB in 0.1.7 and 1.148 s and 29,724 KiB in 0.1.8. Each retained one node. Peak RSS stayed at the same measured level from the 10,000-record warm-up through one million records within each version.
 
 ## 0.1.7 navigation correction
 
-The Linux suite passed 109 of 110 tests. The native Windows fixture was skipped.
+The maintainer manually tested and accepted **Use current directory** on Linux in 0.1.7. The automated Linux suite passed 109 of 110 tests. The native Windows fixture was skipped.
 
 - Offscreen Qt tests navigate a 12-level synthetic directory tree with Quick and Detailed, then return to the original root. Back, Forward and Parent reuse available detail. Tests verify scoped requests, independent observations, retained analyses, bounded cache eviction, decline and cancellation.
 - **Use current directory** fills the source editor without a scan. Regression tests retain the copied path through navigation, Parent, Refresh, tab and profile changes, and scan completion. Pressing Scan uses the copied path and selected profile for the new session.

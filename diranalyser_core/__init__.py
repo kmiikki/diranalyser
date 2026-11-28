@@ -1,3 +1,3 @@
 """Read-only storage analysis for interactive and batch use."""
 
-__version__ = "0.1.7"
+__version__ = "0.1.8"
