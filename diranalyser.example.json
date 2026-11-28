@@ -1,6 +1,12 @@
 {
   "schema_version": 1,
   "resolve_os_names": true,
+  "permission_scope": "directories",
+  "permission_limit": 1000,
+  "permission_page_size": 100,
+  "permission_detail_bytes": 4194304,
+  "permission_minimum": "0",
+  "permission_size_unit": "B",
   "permission_columns": {},
   "profile": "quick",
   "aggregation_depth": 2,

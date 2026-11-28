@@ -173,7 +173,7 @@ class Ownership(Fixture):
                     }
                 return {"status": "NOT_FOUND_IN_SCOPE"}
 
-        req = self.request(acl=True, identity=True, directory_service=True)
+        req = self.request(acl=True, identity=True, directory_service=True, options={"acl_scope": "all"})
         p = Permissions(req, Provider())
         with (
             patch("diranalyser_core.permissions.native_descriptor", side_effect=self.descriptor),
@@ -185,6 +185,7 @@ class Ownership(Fixture):
                 ("b", 320, "file", 17),
             ):
                 p.observe(name, name, SimpleNamespace(st_uid=owner, st_size=n), kind)
+        p.leave(".", 140, True)
         return p.result()
 
     def test_roles_scopes_cache_and_independent_flags(self):
@@ -233,7 +234,9 @@ class Ownership(Fixture):
             self.assertNotIn("identity_owned_expired_objects", view["additional_findings"])
 
     def test_principal_and_descriptor_caps_disclose_omissions(self):
-        p = Permissions(self.request(acl=True, identity=False, options={"acl_scope": "all"}))
+        p = Permissions(
+            self.request(acl=True, identity=False, options={"acl_scope": "all", "permission_limit": 256})
+        )
         with patch("diranalyser_core.permissions.native_descriptor", side_effect=self.descriptor):
             for i in range(300):
                 p.observe(str(i), str(i), SimpleNamespace(st_uid=10000 + i, st_size=7), "file")

@@ -1,6 +1,6 @@
 # Implemented architecture and decisions
 
-Version 0.1.5 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
+Version 0.1.6 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
 
 | Boundary | Implementation and ownership |
 |---|---|
@@ -38,3 +38,8 @@ Version 0.1.5 runs from one source tree. The normative target is the unchanged r
 ## Target and remaining work
 
 Use acceptance.md as the status ledger. Physical Windows, ARM64, real network credentials, directory service and organizational acceptance require separately authorized environments. Optional content hashing, dependency/usage evidence, PDF/A, cost modelling and full sync/topology analysis are deferred P2. No executor, file-level deletion manifest or deletion register belongs in this project.
+
+
+### Permission selection
+
+Permission predicates use the evidence acquired once per object in the metadata stream. Files enter the size ranking immediately. The directory frame exit supplies the observed recursive size from the post-order reducer. Active matching directory records have a separate bounded staging allowance. A count and serialized-byte budget bound the retained records. Under byte pressure the ranking keeps a prefix and discloses the missing rows. The root has a separate reserved portion of the byte budget. Directory and file ranks split the remaining count and byte allowances when collected together. Sorting and paging are projections of the sealed selection. Ordinary Quick Scan instantiates no permission collector.

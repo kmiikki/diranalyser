@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.1.6 — local portable correction
+
+- Rank permission results by logical size across the observed scope. Show recursive directory size, individual file size, and the scan root separately.
+- Apply ownership, principal, account, native ACL and minimum-size filters before ranking. Distinguish confirmed matches, unknown evidence and omissions.
+- Configure retained results, bytes and page size through the desktop and CLI. Page and sort retained rows without another scan. Permission reports include selection and coverage.
+
 ## 0.1.5 — local portable correction
 
 - Save the OS name resolution preference even when an unchanged report directory is temporarily unavailable. Preserve explicit OFF across restarts.

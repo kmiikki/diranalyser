@@ -103,7 +103,7 @@ def parser():
     scan.add_argument("--compatibility", help="Target profile ID")
     scan.add_argument("--custom-profile", type=Path, help="Custom compatibility rule JSON")
     scan.add_argument("--media-capacity-bytes", type=int)
-    scan.add_argument("--acl-scope", choices=("directories", "all"), default="all")
+    permission_arguments(scan)
     scan.add_argument("--ldap-host", help="Explicit LDAPS hostname")
     scan.add_argument("--ldap-base", help="Authorized directory search base")
     scan.add_argument(
@@ -247,6 +247,72 @@ def desktop():
     )
 
 
+def permission_arguments(parser):
+    from .permission_selection import ACCOUNT_STATES, LIMITS, SCOPES
+
+    parser.add_argument("--acl-scope", choices=SCOPES, help="Permission scope (default: directories)")
+    for key, help_text in (
+        ("permission_limit", "Maximum retained permission rows, plus root"),
+        ("permission_page_size", "Retained permission rows per output page"),
+        ("permission_detail_bytes", "Byte budget for retained permission detail"),
+    ):
+        default, low, high = LIMITS[key]
+        parser.add_argument(
+            "--" + key.replace("_", "-"),
+            type=int,
+            metavar=f"{low}..{high}",
+            help=f"{help_text} (default: {default})",
+        )
+    parser.add_argument(
+        "--permission-page", type=int, default=1, help="Page of retained permission findings"
+    )
+    parser.add_argument("--permission-owner", help="Owning user, exact name, UID or SID")
+    parser.add_argument("--permission-group", help="Owning group, exact name, GID or SID")
+    parser.add_argument("--permission-principal", help="UID/GID/SID in ownership or ACL")
+    parser.add_argument("--permission-acl-principal", help="Principal referenced by the native ACL")
+    parser.add_argument("--permission-account-status", choices=ACCOUNT_STATES)
+    parser.add_argument(
+        "--permission-native",
+        metavar="CRITERION",
+        help="Octal mode, acl-present, acl-absent, dacl-empty/null/absent or ace-allow/deny",
+    )
+    parser.add_argument("--permission-minimum", help="Minimum observed logical size")
+    parser.add_argument("--permission-size-unit", choices=UNITS[3:])
+
+
+def permission_options(args, settings):
+    from .findings import exact_bytes
+    from .permission_selection import CRITERIA, LIMITS
+
+    effective = {}
+    for key, (_, low, high) in LIMITS.items():
+        value = getattr(args, key)
+        effective[key] = settings.values[key] if value is None else value
+        if not low <= effective[key] <= high:
+            raise ValueError(f"{key} must be from {low} to {high}")
+    if args.permission_page < 1:
+        raise ValueError("Permission page must be positive")
+    filters = {
+        key: getattr(args, "permission_" + key)
+        for key in CRITERIA
+        if key != "minimum_bytes" and getattr(args, "permission_" + key)
+    }
+    minimum = (
+        args.permission_minimum
+        if args.permission_minimum is not None
+        else settings.values["permission_minimum"]
+    )
+    filters["minimum_bytes"] = exact_bytes(
+        minimum, args.permission_size_unit or settings.values["permission_size_unit"]
+    )
+    return dict(
+        acl_scope=args.acl_scope or settings.values["permission_scope"],
+        permission_filters=filters,
+        permission_limit=effective["permission_limit"],
+        permission_detail_bytes=effective["permission_detail_bytes"],
+    ), effective["permission_page_size"]
+
+
 def make_request(args, policy, settings):
     from .model import ScanRequest
 
@@ -385,10 +451,12 @@ def make_request(args, policy, settings):
         if val is not None:
             opts[key] = val
     extra = {
-        "acl_scope": args.acl_scope,
+        "acl_scope": args.acl_scope or "all",
         "nested_groups": args.nested_groups,
         "query_quota": args.query_quota,
     }
+    if opts["acl"]:
+        extra.update(permission_options(args, settings)[0])
     for key in ("ldap_host", "ldap_base", "media_capacity_bytes"):
         if getattr(args, key) is not None:
             extra[key] = getattr(args, key)
@@ -552,6 +620,9 @@ def main(argv=None):
                     request,
                     args.unit or display_unit(settings),
                     identified=args.identified and args.report != "performance",
+                    permission_page=args.permission_page,
+                    permission_page_size=args.permission_page_size
+                    or settings.values["permission_page_size"],
                 )
             )
         if args.output and not interrupted and result["status"] == "completed":

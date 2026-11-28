@@ -141,6 +141,7 @@ def generate(dest):
             directory_service=True,
             options={
                 "custom_profile": {"max_component": 22, "unit": "utf8_bytes"},
+                "acl_scope": "all",
                 "ldap_host": "fixture.invalid",
                 "ldap_base": "dc=fixture,dc=invalid",
                 "path_statistics": {"limit": 25, "unit": "codepoints", "basis": "relative"},
@@ -232,11 +233,7 @@ def generate(dest):
         grab(win, "permission-identifiers")
         settings.values["permission_columns"] = {}
         win.show_findings()
-        for idx in range(win.find_table.rowCount()):
-            if win.find_table.item(idx, 0).text() == ".":
-                win.find_table.setCurrentCell(idx, 0)
-                break
-        modal(win.finding_detail, "permissions")
+        modal(lambda: win.finding_detail("."), "permissions")
         win.tabs.setCurrentIndex(2)
         win.export_done(("bundle", manifest, json.loads(manifest.read_bytes())), "")
         grab(win, "reports")

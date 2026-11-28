@@ -127,8 +127,27 @@ class ScanRequest:
             self.policy.identifiers and self.policy.file_findings
         ):
             raise PermissionError("Session-only file inspection restricted by policy")
-        if self.options.get("acl_scope", "all") not in ("directories", "all"):
-            raise ValueError("Choose directories or all objects for permission collection")
+        if self.acl or self.identity or self.directory_service:
+            from .permission_selection import LIMITS, SCOPES, SELECTORS, validate_filters
+
+            if self.options.get("acl_scope", "directories") not in SCOPES:
+                raise ValueError("Select a permission scope")
+            for key in ("permission_limit", "permission_detail_bytes"):
+                default, low, high = LIMITS[key]
+                value = self.options.get(key, default)
+                if type(value) is not int or not low <= value <= high:
+                    raise ValueError(f"{key} must be an integer from {low} to {high}")
+            if self.options.get("acl_scope") == "all" and self.options.get("permission_limit") == 1:
+                raise ValueError("Retain at least two results to rank directories and files separately")
+            filters = self.options.get("permission_filters", {})
+            validate_filters(filters)
+            if any(key in filters for key in SELECTORS) and not self.policy.identifiers:
+                raise PermissionError("Principal filters are restricted by policy")
+            state = filters.get("account_status")
+            if state and (
+                not self.policy.identity or state != "unresolved" and not self.policy.enrichment
+            ):
+                raise PermissionError("Account status filters are restricted by policy")
         if self.directory_service and self.options.get("ldap_host"):
             from .identity import ActiveDirectory
 

@@ -41,6 +41,7 @@ MODULES = (
     "quota",
     "permissions",
     "permission_display",
+    "permission_selection",
     "policy",
     "presentation",
     "report_renderer",

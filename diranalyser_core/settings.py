@@ -8,11 +8,16 @@ from hashlib import sha256
 from pathlib import Path
 
 from .policy import check_output
+from .permission_selection import LIMITS, SCOPES
 
 DEFAULTS = dict(
     profile="quick",
     resolve_os_names=True,
     permission_columns={},
+    permission_scope="directories",
+    permission_minimum="0",
+    permission_size_unit="B",
+    **{key: spec[0] for key, spec in LIMITS.items()},
     aggregation_depth=2,
     size_unit="auto",
     size_system="SI",
@@ -41,6 +46,7 @@ DEFAULTS = dict(
     exact_csv=False,
 )
 OPTIONS = {
+    "permission_scope": set(SCOPES),
     "report_profile": {"executive", "standard", "technical", "performance"},
     "output_format": {"pdf", "json", "html", "csv", "xlsx", "png", "svg", "chart-pdf", "evidence"},
     "datetime_format": {"%Y%m%d-%H%M%S", "%Y-%m-%d_%H-%M-%S", "%Y%m%d"},
@@ -49,7 +55,12 @@ OPTIONS = {
     "size_unit": {"auto", "B", "kB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "PiB"},
     "size_system": {"SI", "IEC"},
 }
-RANGES = {"aggregation_depth": (1, 128), "largest_files": (0, 1000), "rate_limit": (0, 10000000)}
+RANGES = {
+    "aggregation_depth": (1, 128),
+    "largest_files": (0, 1000),
+    "rate_limit": (0, 10000000),
+    **{key: (low, high) for key, (_, low, high) in LIMITS.items()},
+}
 
 
 def valid_delimiter(value):
@@ -90,7 +101,11 @@ def validate(values):
             raise ValueError(f"Invalid {key} preference")
         if key in RANGES and (type(value) is not int or not RANGES[key][0] <= value <= RANGES[key][1]):
             raise ValueError(f"Invalid {key} preference")
-    return {**DEFAULTS, "permission_columns": {}, **values}
+    preferences = {**DEFAULTS, "permission_columns": {}, **values}
+    from .findings import exact_bytes
+
+    exact_bytes(preferences["permission_minimum"], preferences["permission_size_unit"])
+    return preferences
 
 
 class Settings:

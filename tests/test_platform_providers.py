@@ -138,7 +138,15 @@ class NativePermissionFixtures(unittest.TestCase):
                 "diranalyser_core.permissions.resolve_identifier",
                 side_effect=AssertionError("resolver invoked"),
             ):
-                result = scan(ScanRequest(str(root), policy=Policy.personal(), acl=True, identity=False))
+                result = scan(
+                    ScanRequest(
+                        str(root),
+                        policy=Policy.personal(),
+                        acl=True,
+                        identity=False,
+                        options={"acl_scope": "all"},
+                    )
+                )
             self.assertEqual(result["status"], "completed")
             details = {
                 item["path"]: item["descriptor"]
@@ -171,7 +179,15 @@ class NativePermissionFixtures(unittest.TestCase):
             target = nested / "synthetic-😀.txt"
             target.write_bytes(b"abc")
             self.assertGreater(len(str(target)), 260)
-            result = scan(ScanRequest(str(root), policy=Policy.personal(), acl=True, identity=False))
+            result = scan(
+                ScanRequest(
+                    str(root),
+                    policy=Policy.personal(),
+                    acl=True,
+                    identity=False,
+                    options={"acl_scope": "all"},
+                )
+            )
             self.assertEqual(result["coverage"], "complete")
             self.assertEqual(result["summary"]["files"], 1)
             self.assertEqual(result["summary"]["logical_bytes"], 3)

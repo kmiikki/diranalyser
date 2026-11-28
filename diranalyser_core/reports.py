@@ -378,6 +378,29 @@ def _lookup_json(facts, limit):
     return encode(compact)
 
 
+def _permission_selection(selection, *, named, identity, enrichment):
+    from .permission_selection import SELECTORS
+
+    if not selection:
+        return None
+    filters = selection["filters"]
+    state = filters.get("account_status")
+    if state and (not identity or state != "unresolved" and not enrichment):
+        return None
+    return {
+        **selection,
+        "lookup": {
+            key: value
+            for key, value in selection.get("lookup", {}).items()
+            if identity and (key != "enrichment" or enrichment)
+        },
+        "filters": {
+            key: value if named or key not in SELECTORS else "restricted"
+            for key, value in filters.items()
+        },
+    }
+
+
 def report_view(
     result, *, policy, profile="executive", identified=None, quota_bytes=None, generated_at=None
 ):
@@ -599,12 +622,42 @@ def report_view(
         if detail_allowed
         else "identifiable permission export restricted"
     )
+    if current.get("acl") and source.get("acl"):
+        selection = _permission_selection(
+            {**permissions["selection"], "lookup": permissions.get("lookup_status_counts", {})}
+            if permissions.get("selection")
+            else None,
+            named=bool(detail_allowed and profile != "executive"),
+            identity=lookup_allowed,
+            enrichment=enrichment_allowed,
+        )
+        if selection:
+            view["permission_selection"] = selection
+    selection_restricted = bool(permissions.get("selection")) and "permission_selection" not in view
+    if selection_restricted:
+        view["native_permissions"] = []
+        view["additional_findings"].pop("permissions_detail_count", None)
+        if detail_allowed and profile != "executive":
+            view["permission_detail_status"] = "identifiable permission export restricted"
+    if detail_allowed and view.get("permission_selection") and profile != "executive":
+        for kind in ("directory", "file"):
+            records = [row for row in permissions.get("details", []) if row["kind"] == kind]
+            for row in records[:12]:
+                view.setdefault("permission_matches", []).append(
+                    dict(
+                        label=_literal(row["path"])[:4096],
+                        kind=kind,
+                        logical_bytes=row["logical_bytes"],
+                        size_complete=row.get("size_complete", True),
+                    )
+                )
     view["principal_summaries"] = []
     view["identity_evidence"] = []
     if profile == "technical" and detail_allowed and lookup_allowed:
         referenced = {
             (p["type"], p["id"])
             for row in permissions.get("details", [])[:40]
+            if not selection_restricted
             for p in row.get("identities", [])
         }
         for i, entry in enumerate(permissions.get("accounts", [])):
@@ -650,7 +703,9 @@ def report_view(
                 if account:
                     facts["account"] = account
                 matching = [
-                    r["path"] for r in permissions["details"] if r["descriptor"].get(role) == row["id"]
+                    r["path"]
+                    for r in permissions["details"]
+                    if not selection_restricted and r["descriptor"].get(role) == row["id"]
                 ][:3]
                 view["principal_summaries"].append(
                     dict(
@@ -1306,10 +1361,89 @@ def load_view(path, policy):
         )
         _require(
             data.setdefault("permission_scope", "unknown")
-            in ("directories", "all", "unknown", "restricted", "not collected")
+            in ("directories", "files", "all", "unknown", "restricted", "not collected")
         )
         if not current.get("acl"):
             data["permission_scope"] = "restricted"
+        selection = data.get("permission_selection")
+        selection_restricted = False
+        required = ("identifiers", "acl", "inventory", "file_findings")
+        named_permissions = (
+            data["identified"] and profile != "executive" and all(current.get(k) for k in required)
+        )
+        if selection is not None:
+            from .permission_selection import COUNTS, SELECTORS, validate_filters
+
+            _require(
+                isinstance(selection, dict)
+                and set(selection) == {"order", "filters", "objects", "lookup"}
+            )
+            _require(selection["order"] == "Largest first" and isinstance(selection["filters"], dict))
+            validate_filters(
+                {
+                    key: value
+                    for key, value in selection["filters"].items()
+                    if key not in SELECTORS or value != "restricted"
+                }
+            )
+            lookup = selection["lookup"]
+            _fields(lookup, ("resolution", "enrichment"))
+            for counts in lookup.values():
+                _counts(
+                    counts,
+                    (
+                        "UNRESOLVED",
+                        "RESOLVED",
+                        "NOT_CHECKED",
+                        "BUDGET_LIMIT",
+                        "PROVIDER_UNAVAILABLE",
+                        "ENABLED",
+                        "DISABLED",
+                        "EXPIRED",
+                        "NOT_FOUND_IN_SCOPE",
+                        "UNKNOWN",
+                        "AVAILABLE",
+                    ),
+                )
+                _require(all(type(v) is int for v in counts.values()))
+            objects = selection["objects"]
+            _require(isinstance(objects, dict) and set(objects) == {"root", "directory", "file"})
+            for stats in objects.values():
+                _require(isinstance(stats, dict) and set(stats) == {*COUNTS, "limit", "byte_limit"})
+                _require(all(type(v) is int and 0 <= v < 2**63 for v in stats.values()))
+                _require(stats["matching"] + stats["unknown"] <= stats["checked"])
+                _require(
+                    stats["matching"]
+                    == stats["retained"]
+                    + sum(stats[key] for key in ("omitted_limit", "omitted_bytes", "omitted_policy"))
+                )
+            selection = _permission_selection(
+                selection,
+                named=named_permissions,
+                identity=current.get("identity"),
+                enrichment=current.get("enrichment"),
+            )
+            if selection and current.get("acl"):
+                data["permission_selection"] = selection
+            else:
+                data.pop("permission_selection", None)
+                data["additional_findings"].pop("permissions_detail_count", None)
+                selection_restricted = True
+        matches = data.get("permission_matches", [])
+        _require(isinstance(matches, list) and len(matches) <= 24)
+        for row in matches:
+            _require(
+                isinstance(row, dict) and set(row) == {"label", "kind", "logical_bytes", "size_complete"}
+            )
+            _require(row["kind"] in ("directory", "file") and type(row["size_complete"]) is bool)
+            _require(type(row["logical_bytes"]) is int and 0 <= row["logical_bytes"] < 2**63)
+            _require(
+                isinstance(row["label"], str)
+                and len(row["label"]) <= 4096
+                and _literal(row["label"]) == row["label"]
+            )
+        if not named_permissions or "permission_selection" not in data:
+            data.pop("permission_matches", None)
         identities = data.setdefault("identity_evidence", [])
         _require(
             isinstance(identities, list)
@@ -1382,6 +1516,8 @@ def load_view(path, policy):
                     for v in [row["identifier"], row["lookup"], *row["objects"]]
                 )
             )
+            if selection_restricted:
+                row["objects"] = []
             if not current.get("identity"):
                 row["lookup"] = ""
             elif not current.get("enrichment"):
@@ -1422,8 +1558,12 @@ def load_view(path, policy):
                         for k, cap in (("label", 4096), ("descriptor", 2048))
                     )
                 )
-            if not all(current.get(k) for k in ("identifiers", "acl", "inventory", "file_findings")):
+            if selection_restricted or not all(
+                current.get(k) for k in ("identifiers", "acl", "inventory", "file_findings")
+            ):
                 data["native_permissions"] = []
+                if selection_restricted and detail_status == "bounded authorized detail":
+                    data["permission_detail_status"] = "identifiable permission export restricted"
         periods = data.setdefault("period_bytes", {"monthly": {}, "yearly": {}})
         for periods in [periods] + (
             [data["local_period_bytes"]] if data.get("local_period_bytes") else []
@@ -1543,6 +1683,7 @@ def load_view(path, policy):
         if "local_period_bytes" in data:
             _require(isinstance(data["local_period_bytes"], dict))
             allowed.add("local_period_bytes")
+        allowed.update(data.keys() & {"permission_selection", "permission_matches"})
         _require(data.keys() == allowed)
     except TypeError, KeyError, AttributeError, RecursionError:
         raise ValueError("Invalid or unsupported saved summary.") from None
@@ -1575,6 +1716,11 @@ def export_saved(
     if identified and not view["identified"]:
         raise ValueError("Source identifiers were not retained.")
     if not identified:
+        view.pop("permission_matches", None)
+        if "permission_selection" in view:
+            view["permission_selection"] = _permission_selection(
+                view["permission_selection"], named=False, identity=True, enrichment=True
+            )
         view.update(
             identified=False,
             scope="Redacted scan scope",

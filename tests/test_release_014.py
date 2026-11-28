@@ -44,7 +44,10 @@ class IdentityAcceptance(unittest.TestCase):
         self.addCleanup(self.w.close)
 
     def observe(self, windows=False, **options):
-        request = ScanRequest(str(self.root), policy=self.policy, acl=True, **options)
+        source_options = {"acl_scope": "all", **options.pop("options", {})}
+        request = ScanRequest(
+            str(self.root), policy=self.policy, acl=True, options=source_options, **options
+        )
         native_ids = {"Fixture": 0, "small": 111, "middle": 112, "large": 113}
 
         def identifier(n):
@@ -119,6 +122,7 @@ class IdentityAcceptance(unittest.TestCase):
         self.assertTrue(self.w.session.integrate(result))
         self.w.last = result
         self.w.find_view.setCurrentText("Permissions and identity")
+        self.w.permission_kind.setCurrentText("Files")
         return result, resolver
 
     def cli_request(self, *flags, policy=None):
@@ -162,9 +166,9 @@ class IdentityAcceptance(unittest.TestCase):
         shell.session = object()
         with patch.object(shell, "scan") as start, patch.object(shell, "_details"):
             shell.execute(["permissions"])
-            start.assert_called_with(acl=True, identity=False)
+            self.assertFalse(start.call_args.kwargs["identity"])
             shell.execute(["permissions", "--identity"])
-            start.assert_called_with(acl=True, identity=True)
+            self.assertTrue(start.call_args.kwargs["identity"])
         self.cfg.restore()
         self.assertTrue(self.cfg.values["resolve_os_names"])
         self.cfg.target.write_text('{"schema_version":1,"size_unit":"B"}')
@@ -191,7 +195,7 @@ class IdentityAcceptance(unittest.TestCase):
         result, resolve = self.observe(identity=False)
         self.w.show_findings()
         self.assertFalse(resolve.called)
-        self.assertIn("UID 0", self.column(2))
+        self.assertIn("UID 111", self.column(2))
         self.assertIn("GID 111", self.column(3))
         self.assertTrue(
             all(
@@ -227,7 +231,7 @@ class IdentityAcceptance(unittest.TestCase):
             with patch.object(self.gui.W.QDialog, "exec", choose):
                 w.select_permission_columns()
             self.assertFalse(t.isColumnHidden(5) or t.isColumnHidden(6))
-            self.assertIn("0", self.column(5))
+            self.assertIn("111", self.column(5))
             w.settings_action("save")
             self.assertIn("GID", Settings(self.base).values["permission_columns"]["posix/Permissions"])
             w.permission_view.setCurrentText("Owners")

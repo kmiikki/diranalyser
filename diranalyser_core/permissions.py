@@ -2,6 +2,7 @@
 
 import errno
 import hashlib
+import heapq
 import json
 import os
 import stat
@@ -9,6 +10,9 @@ import struct
 import sys
 from collections import Counter
 from datetime import datetime, timezone
+
+from .engine import Bounded, Ranked
+from .permission_selection import COUNTS, LIMITS, acl_evidence, object_matches
 
 
 def _posix_acl(path, attribute):
@@ -74,6 +78,31 @@ def resolve_identifier(kind, identifier):
     return grp.getgrgid(identifier).gr_name
 
 
+class PermissionRank(Bounded):
+    """Keep a prefix of the true ranking even when a descriptor cannot be stored."""
+
+    def __init__(self, count, budget):
+        super().__init__(count, budget)
+        self.cutoff = None
+
+    def add(self, row, rank, cost, path):
+        if not self.count:
+            return
+        item = Ranked(rank, row if row is not None else {"path": path}, cost)
+        if self.cutoff is not None and not self.cutoff < item:
+            return
+        if len(self.heap) == self.count:
+            if not self.heap[0] < item:
+                return
+            self.used -= heapq.heappop(self.heap).size
+        heapq.heappush(self.heap, item)
+        self.used += cost
+        while self.used > self.budget:
+            removed = heapq.heappop(self.heap)
+            self.used -= removed.size
+            self.cutoff = Ranked(removed.rank, {"path": removed.row["path"]}, 0)
+
+
 class Permissions:
     def __init__(self, request, provider=None):
         self.resolve = request.identity
@@ -83,9 +112,36 @@ class Permissions:
         self.with_acl = request.acl
         self.identifiers = request.policy.identifiers
         self.file_findings = request.policy.file_findings
-        self.scope = request.options.get("acl_scope", "all")
-        if self.scope not in ("all", "directories"):
-            raise ValueError("Invalid permission scope")
+        self.scope = request.options.get("acl_scope", "directories")
+        self.filters = request.options.get("permission_filters", {})
+        self.limit = request.options.get("permission_limit", LIMITS["permission_limit"][0])
+        self.byte_limit = request.options.get(
+            "permission_detail_bytes", LIMITS["permission_detail_bytes"][0]
+        )
+        root_budget = min(256 << 10, self.byte_limit // 8) if self.scope != "files" else 0
+        row_budget = self.byte_limit - root_budget
+        file_limit = (
+            0
+            if self.scope == "directories"
+            else self.limit
+            if self.scope == "files"
+            else self.limit // 2
+        )
+        file_budget = (
+            0
+            if self.scope == "directories"
+            else row_budget
+            if self.scope == "files"
+            else row_budget // 2
+        )
+        self.ranks = {
+            "root": PermissionRank(int(self.scope != "files"), root_budget),
+            "directory": PermissionRank(self.limit - file_limit, row_budget - file_budget),
+            "file": PermissionRank(file_limit, file_budget),
+        }
+        self.selection = {k: dict.fromkeys(COUNTS, 0) for k in self.ranks}
+        self.pending = {}
+        self.pending_bytes = 0
         self.provider = provider
         if self.enrich and self.provider is None and request.options.get("ldap_host"):
             from .identity import ActiveDirectory
@@ -102,14 +158,13 @@ class Permissions:
         self.states = Counter()
         self.groups = {}
         self.cache = {}
-        self.retained_bytes = self.capped = 0
-        self.details = []
+        self.capped = 0
         self.owners = Counter()
         self.owners_capped = 0
         self.ownership = {"owner": {}, "group": {}}
         self.unattributed = Counter()
         self.impacts = {}
-        self.focus = request.options.get("permission_focus")
+        self.lookup_states = {"resolution": Counter(), "enrichment": Counter()}
         self.cache_hits = 0
 
     def principal(self, kind, identifier):
@@ -152,9 +207,13 @@ class Permissions:
         return item
 
     def observe(self, rel, path, st, kind):
-        if self.scope == "directories" and kind != "directory":
+        if kind not in ("directory", "file") or (
+            self.scope != "all" and kind != ("directory" if self.scope == "directories" else "file")
+        ):
             return
         self.checked += 1
+        bucket = self.selection["root" if rel == "." else kind]
+        bucket["checked"] += 1
         # Windows owner/group are part of the native descriptor. ACL acquisition is separately gated.
         if self.with_acl:
             try:
@@ -180,13 +239,15 @@ class Permissions:
         principals = {("user", descriptor["owner"])} if descriptor.get("owner") is not None else set()
         if descriptor.get("group") is not None:
             principals.add(("group", descriptor["group"]))
+        references = set()
         for row in descriptor.get("access_acl", []) + descriptor.get("default_acl", []):
             if row["tag"] in ("user", "group") and row["id"] is not None:
-                principals.add((row["tag"], row["id"]))
+                references.add((row["tag"], row["id"]))
         for ace in descriptor.get("aces", []):
             if ace.get("sid"):
-                principals.add(("sid", ace["sid"]))
-        identities = []
+                references.add(("sid", ace["sid"]))
+        principals.update(references)
+        observations = {}
         for principal in sorted(principals):
             if principal in self.owners or len(self.owners) < 256:
                 self.owners[principal] += 1
@@ -196,8 +257,9 @@ class Permissions:
             self.states[observation["resolution"]] += 1
             if self.enrich:
                 self.states[observation["enrichment"]] += 1
-            if self.identifiers:
-                identities.append({"type": principal[0], "id": principal[1], **observation})
+            for channel, counts in self.lookup_states.items():
+                counts[observation[channel]] += 1
+            observations[principal] = observation
         amount = st.st_size if kind == "file" else 0
         if kind in ("directory", "file"):
             for role, table in self.ownership.items():
@@ -232,19 +294,73 @@ class Permissions:
             self.groups[key] = 1
         else:
             self.capped += 1
-        if self.focus and not any(
-            str(identifier) == str(self.focus.get("id")) and typ == self.focus.get("type")
-            for typ, identifier in principals
-        ):
-            return
-        if self.identifiers and (kind == "directory" or self.file_findings) and len(self.details) < 128:
+        acquired = acl_evidence(descriptor)
+        bucket["acl_unavailable"] += not acquired
+        matches = object_matches(self.filters, descriptor, references, observations, acquired)
+        can_retain = self.identifiers and (kind == "directory" or self.file_findings)
+        row = None
+        cost = 0
+        if matches is True and can_retain:
             row = dict(
-                path=rel, kind=kind, logical_bytes=amount, descriptor=descriptor, identities=identities
+                path=rel,
+                kind=kind,
+                logical_bytes=amount,
+                descriptor=descriptor,
+                identities=[
+                    {"type": key[0], "id": key[1], **value} for key, value in observations.items()
+                ],
             )
-            n = len(json.dumps(row))
-            if self.retained_bytes + n <= 256 * 1024:
-                self.details.append(row)
-                self.retained_bytes += n
+            cost = len(json.dumps(row, ensure_ascii=True))
+        if kind == "directory":
+            # Directory size arrives when the existing traversal closes its frame.
+            if row is not None and self.pending_bytes + cost > self.byte_limit:
+                row, cost = None, 0
+            self.pending[rel] = (matches, can_retain, row, cost)
+            self.pending_bytes += cost
+        else:
+            self.select(kind, rel, amount, matches, can_retain, row, cost, True)
+
+    def leave(self, path, amount, complete):
+        pending = self.pending.pop(path, None)
+        if pending is None:
+            return
+        matches, can_retain, row, cost = pending
+        self.pending_bytes -= cost
+        if row is not None:
+            row["logical_bytes"] = amount
+            row["size_complete"] = complete
+            cost = len(json.dumps(row, ensure_ascii=True))
+        self.select(
+            "root" if path == "." else "directory",
+            path,
+            amount,
+            matches,
+            can_retain,
+            row,
+            cost,
+            complete,
+        )
+
+    def select(self, kind, path, amount, matches, can_retain, row, cost, complete):
+        minimum = self.filters.get("minimum_bytes", 0)
+        stats = self.selection[kind]
+        stats["partial_sizes"] += not complete
+        if matches is False:
+            return
+        if amount < minimum:
+            if not complete:
+                stats["unknown"] += 1
+            return
+        if matches is None:
+            stats["unknown"] += 1
+            return
+        stats["matching"] += 1
+        stats["largest_bytes"] = max(stats["largest_bytes"], amount)
+        if not can_retain:
+            stats["omitted_policy"] += 1
+            return
+        rank = self.ranks[kind]
+        rank.add(row, amount, cost if row is not None else rank.budget + 1, path)
 
     def result(self):
         # A Windows SID can occur both in the owner field and in an ACE.
@@ -265,7 +381,21 @@ class Permissions:
             "resolution": "BUDGET_LIMIT" if self.resolve else "NOT_CHECKED",
             "enrichment": "BUDGET_LIMIT" if self.enrich else "NOT_CHECKED",
         }
+        details = []
+        selection = {}
+        for kind, rank in self.ranks.items():
+            rows = rank.rows()
+            stats = dict(
+                self.selection[kind], retained=len(rows), limit=rank.count, byte_limit=rank.budget
+            )
+            eligible = stats["matching"] - stats["omitted_policy"]
+            stats["omitted_limit"] = max(0, eligible - rank.count)
+            stats["omitted_bytes"] = min(eligible, rank.count) - len(rows)
+            selection[kind] = stats
+            details.extend(rows)
         return {
+            "selection": {"order": "Largest first", "filters": self.filters, "objects": selection},
+            "lookup_status_counts": {key: dict(value) for key, value in self.lookup_states.items()},
             "unique_principals": {
                 state: len(keys)
                 for state, keys in affected.items()
@@ -307,9 +437,9 @@ class Permissions:
             ]
             if self.identifiers
             else [],
-            "detail_limit": 128,
-            "detail_bytes_limit": 256 * 1024,
-            "detail_count": len(self.details),
+            "detail_limit": self.limit,
+            "detail_bytes_limit": self.byte_limit,
+            "detail_count": len(details),
             "provider": getattr(self.provider, "label", "scoped LDAPS")
             if self.enrich and self.provider is not None
             else "unavailable"
@@ -331,7 +461,7 @@ class Permissions:
             "enrichment": ("PROVIDER_UNAVAILABLE" if self.provider is None else "REQUESTED")
             if self.enrich
             else "NOT_CHECKED",
-            "details": self.details,
+            "details": details,
             "limitations": [
                 "Parent traversal, share ACLs, group membership and token privileges may be unknown.",
                 "The mounted client may expose only a translated permission view.",

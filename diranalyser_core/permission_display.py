@@ -66,7 +66,8 @@ def layout(platform, view):
             group,
             "Native status",
         )
-        return columns if windows else (*columns, "Octal mode"), columns[:5]
+        columns = (*columns, "Logical size") if windows else (*columns, "Octal mode", "Logical size")
+        return columns, (*columns[:5], "Logical size")
     if view in ("Owners", "Groups"):
         role = "Owner" if view == "Owners" else "Group"
         columns = (role, "Directories", "Files", "Logical size", owner if role == "Owner" else group)
@@ -154,7 +155,8 @@ def permission_rows(perm, platform, view, query, format_size, local_time):
             )
             if platform != "windows":
                 cells += (mode_octal(desc.get("mode")),)
-            yield row["path"], cells, None
+            amount = row.get("logical_bytes")
+            yield row["path"], (*cells, format_size(amount)), amount
     else:
         for i, row in enumerate(perm.get("accounts", [])):
             if view == "Unresolved identities" and not any(

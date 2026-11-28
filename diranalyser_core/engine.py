@@ -65,9 +65,9 @@ class Ranked:
 
     __slots__ = ("rank", "row", "size")
 
-    def __init__(self, rank, row):
+    def __init__(self, rank, row, cost=None):
         self.rank, self.row = rank, row
-        self.size = len(os.fsencode(row["path"]))
+        self.size = len(os.fsencode(row["path"])) if cost is None else cost
 
     def __lt__(self, other):
         if self.rank != other.rank:
@@ -447,7 +447,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         f = stack.pop()
         fs.close(f)
         if feature:
-            feature.leave(f.rel, f.complete)
+            feature.leave(f.rel, f.complete, f.logical_bytes)
         f.assess(criteria)
         if stack:
             if shapes:

@@ -1,6 +1,19 @@
 # Acceptance, test evidence and open gates
 
-Local 0.1.5 portable correction. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Local 0.1.6 portable correction. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.1.6 permission selection
+
+| Priority | Verified workflow |
+|---|---|
+| P0 ranking and counts | A 301-descendant synthetic fixture places its largest branches last. Tests verify recursive sizes, deterministic ties, file rankings, one metadata read per entry and full-scope match counts. |
+| P0 identity and privacy | Late UID/GID and ACL matches survive the ownership summary cap. Synthetic unresolved, disabled and expired accounts stay distinct from unknown evidence. Quick Scan creates no permission collector. |
+| P1 retention and desktop | Separate root, row and byte accounting, honest incomplete ranking, GUI filters, paging and sorting without collection, and explicit settings persistence. |
+| P1 reports and portable | Authorized report snapshots preserve selection counts and verify detached evidence. The Executive selection redacts identifiers, and Performance carries aggregate-only work. |
+
+The Linux suite discovered 103 tests. It passed 102 and skipped the native Windows fixture. The six targeted tests also run against the extracted ZIP. The comparable one-million-record synthetic Quick run used 1.181 s and 29,112 KiB peak RSS in 0.1.5 and 1.144 s and 28,996 KiB in 0.1.6. Each retained one directory node. This is a fixed-shape local check. Native Windows/NTFS, SMB, real AD/LDAP and Raspberry Pi/lab314 acceptance remain open.
+
+For a focused manual check, select a synthetic tree with differently sized branches. Collect directory permissions and check that the largest descendant leads the table. Set a smaller retention limit and collect again. Then select an owner before collection and compare the confirmed and retained counts. For an entirely local exercise, turn off OS name resolution and use the fixture UID or GID.
 
 ## 0.1.5 portable correction
 

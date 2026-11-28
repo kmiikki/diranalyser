@@ -10,7 +10,7 @@ from .presentation import directory_rows
 from .session import Session
 
 HELP = """scan PATH | refresh | pwd | ls | open ID | cd NAME | up | summary
-largest files N | largest dirs N | inactive AGE | permissions [--no-identity|--identity] | compatibility PROFILE
+largest files N | largest dirs N | inactive AGE | permissions [OPTIONS] | permission-page N | compatibility PROFILE
 quota BYTES | report pdf|html|evidence|json|csv|xlsx|svg DESTINATION
 policy FILE (tighten and clear session) | settings | load FILE | reload | defaults | save | save-as FILE | help | exit
 Permission analysis resolves OS names by default and may contact directory services.
@@ -189,25 +189,56 @@ class Browser:
         elif action == "inactive" and len(p) == 1:
             self.scan(inactive=p[0])
             self._details("candidates")
-        elif action == "permissions" and p in ([], ["--identity"], ["--no-identity"]):
+        elif action == "permissions":
+            import argparse
+            from .cli import permission_arguments, permission_options
+
+            parser = argparse.ArgumentParser(prog="permissions")
+            permission_arguments(parser)
+            parser.add_argument("--identity", action=argparse.BooleanOptionalAction)
+            parser.add_argument("--directory-service", action="store_true")
+            parser.add_argument("--ldap-host")
+            parser.add_argument("--ldap-base")
+            parser.add_argument("--nested-groups", type=int, choices=range(33), default=0)
+            try:
+                args = parser.parse_args(p)
+            except SystemExit as exc:
+                if exc.code:
+                    raise ValueError("Invalid permission options. See scan --help.") from None
+                return
+            options, page_size = permission_options(args, self.settings)
             resolve = (
-                p == ["--identity"]
-                if p
-                else self.settings.values["resolve_os_names"] and self.policy.identity
+                self.settings.values["resolve_os_names"] and self.policy.identity
+                if args.identity is None
+                else args.identity
             )
-            self.scan(acl=True, identity=resolve)
-            self._details("extensions")
+            self.scan(
+                acl=True,
+                identity=resolve,
+                directory_service=args.directory_service,
+                options={
+                    **options,
+                    **{
+                        key: getattr(args, key)
+                        for key in ("ldap_host", "ldap_base", "nested_groups")
+                        if getattr(args, key) is not None
+                    },
+                },
+            )
+            self.permission_page_size = page_size
+            self.permission_page(args.permission_page)
             if (
                 self.result
                 and self.policy.acl
                 and self.policy.identifiers
+                and self.policy.identified_reports
                 and not self.settings.values["pseudonymise"]
             ):
                 from .permission_display import principal
 
                 perm = self.result.get("extensions", {}).get("permissions", {})
                 for role, entries in perm.get("ownership", {}).items():
-                    print(role.title(), "| Directories | Files | Logical size")
+                    print(role.title(), "| Directories | Files | Logical size (scope totals)")
                     for row in entries:
                         name = principal(
                             "user" if role == "owner" else "group", row["id"], row["identity"]
@@ -219,6 +250,8 @@ class Browser:
                             size(row["logical_bytes"], display_unit(self.settings)),
                             sep=" | ",
                         )
+        elif action == "permission-page" and len(p) == 1 and int(p[0]) > 0:
+            self.permission_page(int(p[0]))
         elif action == "compatibility" and len(p) == 1:
             self.scan(compatibility=p[0])
             self._details("extensions")
@@ -333,6 +366,32 @@ class Browser:
             "missing_file_mtimes",
         )
         print(json.dumps({k: row.get(k) for k in allowed}, ensure_ascii=True, indent=2))
+
+    def permission_page(self, page):
+        from .presentation import permission_page_lines
+
+        if not self.policy.acl or not self.policy.aggregates:
+            raise PermissionError("Permission output is restricted by policy")
+        perm = (self.result or {}).get("extensions", {}).get("permissions")
+        if not perm:
+            print("Permissions have not been collected.")
+            return
+        named = (
+            self.policy.identifiers
+            and self.policy.identified_reports
+            and not self.settings.values["pseudonymise"]
+        )
+        print(
+            "\n".join(
+                permission_page_lines(
+                    perm,
+                    display_unit(self.settings),
+                    page,
+                    getattr(self, "permission_page_size", self.settings.values["permission_page_size"]),
+                    named,
+                )
+            )
+        )
 
     def _details(self, key):
         from .reports import report_view

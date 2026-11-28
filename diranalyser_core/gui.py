@@ -28,6 +28,7 @@ else:
 from .output import filename, friendly_error, output_directory, publication_risk, validate_directory
 from .report_renderer import local_time, lookup_description
 from . import permission_display as pd
+from .permission_selection import ACCOUNT_STATES, LIMITS, MODES, SCOPES, SELECTORS, selection_lines
 from .cli import UNITS, size
 from .model import ScanRequest
 from .policy import literal, load_policy
@@ -1033,7 +1034,22 @@ class Window(W.QMainWindow):
         self.quota_value = W.QLineEdit()
         self.quota_unit = combo(list(UNITS[3:]))
         self.quota_apply = button("Apply quota", self.apply_quota)
-        self.acl_scope = combo(["directories", "all"])
+        self.acl_scope = combo(list(SCOPES))
+        self.acl_scope.currentTextChanged.connect(self.show_findings)
+        self.acl_scope.setToolTip("Both splits the row and byte limits between directories and files.")
+        self.permission_filters = {}
+        self.permission_page = 0
+        self.permission_order = ("Logical size", True)
+        self.permission_dataset = None
+        self.permission_options_button = button(
+            "Permission filters and limits…", self.configure_permissions
+        )
+        self.permission_kind = combo(["Directories", "Files"])
+        self.permission_kind.currentTextChanged.connect(lambda: self.change_permission_page(reset=True))
+        self.permission_prev = button("Previous page", lambda: self.change_permission_page(-1))
+        self.permission_next = button("Next page", lambda: self.change_permission_page(1))
+        self.permission_root = button("Inspect scan root", lambda: self.finding_detail("."))
+        self.permission_page_label = label()
         self.keep_acl = W.QCheckBox("Include permissions in combined scans")
         self.keep_acl.toggled.connect(self.permission_selection)
         self.keep_acl.setToolTip(
@@ -1103,6 +1119,15 @@ class Window(W.QMainWindow):
         self.permission_filter.setPlaceholderText("Filter by name or native identifier")
         self.permission_filter.textChanged.connect(self.show_findings)
         self.column_button = button("Select columns…", self.select_permission_columns)
+        perm_tools.addWidget(self.permission_options_button)
+        for control in (
+            self.permission_kind,
+            self.permission_prev,
+            self.permission_page_label,
+            self.permission_next,
+            self.permission_root,
+        ):
+            perm_tools.addWidget(control)
         perm_tools.addWidget(self.permission_filter)
         perm_tools.addStretch()
         perm_tools.addWidget(self.column_button)
@@ -1112,6 +1137,7 @@ class Window(W.QMainWindow):
         self.find_note.setWordWrap(True)
         findbox.addWidget(self.find_note)
         self.find_table = W.QTableWidget()
+        self.find_table.horizontalHeader().sectionClicked.connect(self.sort_permission_page)
         self.find_table.setAlternatingRowColors(True)
         self.find_table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.find_table.verticalHeader().hide()
@@ -1311,6 +1337,9 @@ class Window(W.QMainWindow):
         self.analysis_selection.clear()
         self.project_root.clear()
         self.keep_acl.setChecked(False)
+        self.permission_filters.clear()
+        self.permission_dataset = None
+        self.permission_page = 0
         self.permission_filter.clear()
         self.enrichment.setChecked(False)
         self.notice(
@@ -1456,6 +1485,103 @@ class Window(W.QMainWindow):
             for key in ("acl", "identity", "directory_service"):
                 self.options.pop(key, None)
 
+    def configure_permissions(self):
+        from .findings import exact_bytes
+        from .permission_selection import validate_filters
+
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("Permission filters and limits")
+        form = W.QFormLayout(dialog)
+        prefs = self.settings.values
+        fields = {}
+        for key, title in (
+            ("owner", "Owning user, name / UID / SID"),
+            ("group", "Owning group, name / GID / SID"),
+            ("principal", "Native UID, GID or SID (ownership or ACL)"),
+            ("acl_principal", "ACL reference, name / UID / GID / SID"),
+        ):
+            fields[key] = W.QLineEdit(self.permission_filters.get(key, ""))
+            fields[key].setMaxLength(1024)
+            fields[key].setEnabled(self.named_display())
+            form.addRow(title, fields[key])
+        status = combo(["", *ACCOUNT_STATES])
+        status.setCurrentText(self.permission_filters.get("account_status", ""))
+        status.setEnabled(self.policy.identity)
+        form.addRow("Any referenced identity status", status)
+        native = combo(["", *MODES])
+        native.setEditable(True)
+        native.setCurrentText(self.permission_filters.get("native", ""))
+        form.addRow("Native ACL criterion or octal mode", native)
+        minimum = W.QLineEdit(prefs["permission_minimum"])
+        units = combo(list(UNITS[3:]))
+        units.setCurrentText(prefs["permission_size_unit"])
+        form.addRow("Minimum logical size", minimum)
+        form.addRow("Minimum size unit", units)
+        limits = {}
+        for key, title in (
+            ("permission_limit", "Maximum retained results (+ separate root)"),
+            ("permission_page_size", "Results per page"),
+            ("permission_detail_bytes", "Permission detail byte budget"),
+        ):
+            control = W.QSpinBox()
+            control.setRange(*LIMITS[key][1:])
+            control.setValue(prefs[key])
+            form.addRow(title, control)
+            limits[key] = control
+        note = label("Collection applies the filters to the entire selected scope. Largest first.")
+        note.setWordWrap(True)
+        form.addRow(note)
+
+        def clear():
+            for field in fields.values():
+                field.clear()
+            status.setCurrentIndex(0)
+            native.setCurrentIndex(0)
+            minimum.setText("0")
+
+        def apply():
+            filters = {
+                key: field.text().strip()
+                for key, field in fields.items()
+                if field.isEnabled() and field.text().strip()
+            }
+            filters.update(
+                (key, field.currentText().strip())
+                for key, field in (("account_status", status), ("native", native))
+                if field.isEnabled() and field.currentText().strip()
+            )
+            try:
+                exact_bytes(minimum.text(), units.currentText())
+                validate_filters(filters)
+                if status.currentText() in ("disabled", "expired") and not self.policy.enrichment:
+                    raise PermissionError("Account status filters are restricted by policy")
+            except (OSError, ValueError) as exc:
+                note.setText(str(exc))
+                return
+            self.permission_filters = filters
+            prefs.update(
+                permission_minimum=minimum.text() or "0",
+                permission_size_unit=units.currentText(),
+                **{key: control.value() for key, control in limits.items()},
+            )
+            self.permission_page = 0
+            self.show_findings()
+            dialog.accept()
+
+        form.addRow(button("All objects", clear), button("Apply", apply, True))
+        dialog.exec()
+
+    def change_permission_page(self, step=0, *, reset=False):
+        self.permission_page = 0 if reset else max(0, self.permission_page + step)
+        self.show_findings()
+
+    def sort_permission_page(self, column):
+        if self.column_scope and self.column_scope[1] == "Permissions":
+            name = self.find_table.horizontalHeaderItem(column).text()
+            previous, desc = self.permission_order
+            self.permission_order = (name, not desc if previous == name else name == "Logical size")
+            self.change_permission_page(reset=True)
+
     def provider_settings(self):
         dialog = W.QDialog(self)
         dialog.setWindowTitle("Directory-service provider")
@@ -1534,7 +1660,7 @@ class Window(W.QMainWindow):
         dialog.exec()
 
     def collection_options(self, mode=None, advanced=False):
-        from .findings import DISTRIBUTIONS
+        from .findings import DISTRIBUTIONS, exact_bytes
 
         modes = self.analysis_selection | ({mode} if mode else set())
         opts = {k: v for k, v in self.options.items() if k not in ("listing", "inventory")}
@@ -1580,7 +1706,21 @@ class Window(W.QMainWindow):
                 identity=self.policy.identity and self.os_identity.isChecked(),
                 directory_service=self.enrichment.isChecked(),
             )
-            extra["acl_scope"] = self.acl_scope.currentText()
+            prefs = self.settings.values
+            filters = {
+                key: value
+                for key, value in self.permission_filters.items()
+                if self.named_display() or key not in SELECTORS
+            }
+            filters["minimum_bytes"] = exact_bytes(
+                prefs["permission_minimum"], prefs["permission_size_unit"]
+            )
+            extra.update(
+                acl_scope=self.acl_scope.currentText(),
+                permission_filters=filters,
+                permission_limit=prefs["permission_limit"],
+                permission_detail_bytes=prefs["permission_detail_bytes"],
+            )
         if opts.get("compatibility") != "custom":
             extra.pop("custom_profile", None)
         if not opts.get("directory_service"):
@@ -1611,6 +1751,11 @@ class Window(W.QMainWindow):
                     missing.append(key)
             elif key == "largest_files":
                 if collected.get(key, 0) < value:
+                    missing.append(key)
+            elif key in ("identity", "directory_service") and "permission_filters" in options.get(
+                "options", {}
+            ):
+                if bool(collected.get(key)) != value:
                     missing.append(key)
             elif (
                 key
@@ -2123,15 +2268,21 @@ class Window(W.QMainWindow):
                 found = [row for row in perm.get("details", []) if row["path"] == key]
             elif view in ("Owners", "Groups"):
                 role = "owner" if view == "Owners" else "group"
-                focus = {"id": key, "type": "user" if role == "owner" else "group"}
+                focus = (role, str(key))
                 found = [row for row in perm.get("details", []) if row["descriptor"].get(role) == key]
             elif view in ("Unresolved identities", "Account status"):
                 entry = perm["accounts"][key]
-                focus = {"id": entry["id"], "type": entry["type"]}
+                target = entry["id"]
+                selector = (
+                    f"{'UID' if entry['type'] == 'user' else 'GID'} {target}"
+                    if isinstance(target, int)
+                    else target
+                )
+                focus = ("principal", selector)
                 found = [entry] + [
                     row
                     for row in perm.get("details", [])
-                    if any(all(p.get(k) == v for k, v in focus.items()) for p in row["identities"])
+                    if any(p["id"] == target and p["type"] == entry["type"] for p in row["identities"])
                 ]
             else:
                 return
@@ -2177,6 +2328,10 @@ class Window(W.QMainWindow):
                         lines.append(
                             f"{role}: {literal(pd.observed_name(kind, identifier, index))}   ·   Native ID: {literal(identifier) if identifier is not None else 'Unavailable'}"
                         )
+                    lines.append(
+                        f"Logical size: {size(record.get('logical_bytes'), self.unit.currentText())}"
+                        + (" (partial)" if record.get("size_complete") is False else "")
+                    )
                     if "mode" in desc:
                         lines.append(
                             f"POSIX permissions: {pd.mode_text(desc['mode'])} ({pd.mode_octal(desc['mode'])})"
@@ -2272,12 +2427,14 @@ class Window(W.QMainWindow):
 
             objects.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             objects.customContextMenuRequested.connect(associated_menu)
-            if focus and len(perm.get("details", [])) < perm.get("objects_checked", 0):
+            if focus:
                 layout.addWidget(button("Scan this scope for matching principal detail", dialog.accept))
             layout.addWidget(button("Close", dialog.reject))
             if dialog.exec() and focus:
+                self.permission_filters = dict([focus])
+                self.permission_view.setCurrentText("Permissions")
                 opts = self.collection_options(mode, advanced=True)
-                opts["options"]["permission_focus"] = focus
+                opts["options"]["permission_filters"]["minimum_bytes"] = 0
                 self.refresh(**opts)
             return
         if mode == "Distributions":
@@ -2351,6 +2508,15 @@ class Window(W.QMainWindow):
         self.column_button.setVisible(
             permission_mode and self.permission_view.currentText() != "Summary"
         )
+        self.permission_options_button.setVisible(mode == "Permissions and identity" and self.policy.acl)
+        for control in (
+            self.permission_kind,
+            self.permission_prev,
+            self.permission_next,
+            self.permission_page_label,
+            self.permission_root,
+        ):
+            control.hide()
         self.column_scope = None
         rank_mode = mode.startswith(("Largest", "Longest"))
         size_mode = mode in ("Largest directories", "Largest files", "Inactivity")
@@ -2618,6 +2784,7 @@ class Window(W.QMainWindow):
                         "descriptors",
                         "principal_observation_counts",
                         "accounts",
+                        "selection",
                     )
                 }
                 rows = list(metric_rows(public))
@@ -2629,20 +2796,119 @@ class Window(W.QMainWindow):
                 platform = pd.platform_of(perm, "windows" if os.name == "nt" else "posix")
                 self.column_scope = (platform, view)
                 headings, _ = pd.layout(platform, view)
-                for key, cells, amount in pd.permission_rows(
-                    perm,
-                    platform,
-                    view,
-                    self.permission_filter.text().casefold(),
-                    lambda n: size(n, self.unit.currentText()),
-                    local_time,
-                ):
+                displayed = list(
+                    pd.permission_rows(
+                        perm,
+                        platform,
+                        view,
+                        self.permission_filter.text().casefold(),
+                        lambda n: size(n, self.unit.currentText()),
+                        local_time,
+                    )
+                )
+                if view == "Permissions" and perm.get("selection"):
+                    scope = perm["scope"]
+                    dataset = result["result_id"]
+                    if self.permission_dataset != dataset:
+                        self.permission_dataset, self.permission_page = dataset, 0
+                        self.permission_order = ("Logical size", True)
+                    kind = (
+                        ("directory" if self.permission_kind.currentIndex() == 0 else "file")
+                        if scope == "all"
+                        else ("directory" if scope == "directories" else "file")
+                    )
+                    self.permission_kind.setVisible(scope == "all")
+                    self.permission_root.setVisible(any(path == "." for path, _, _ in displayed))
+                    title, desc = self.permission_order
+                    j = headings.index(title) if title in headings else headings.index("Logical size")
+                    displayed = [r for r in displayed if r[0] != "." and r[1][1].lower() == kind]
+
+                    def key(row):
+                        value = row[1][j]
+                        return (
+                            row[2]
+                            if headings[j] == "Logical size"
+                            else ((value is not None, str(value).casefold()))
+                        )
+
+                    displayed.sort(key=key, reverse=desc)
+                    total = len(displayed)
+                    count = self.settings.values["permission_page_size"]
+                    self.permission_page = min(self.permission_page, max(0, (total - 1) // count))
+                    offset = self.permission_page * count
+                    displayed = displayed[offset : offset + count]
+                    self.permission_page_label.setText(
+                        f"Displayed: {offset + 1}–{offset + len(displayed)} / {total}"
+                        if displayed
+                        else "0 displayed"
+                    )
+                    self.permission_prev.setEnabled(offset > 0)
+                    self.permission_next.setEnabled(offset + count < total)
+                    for control in (
+                        self.permission_prev,
+                        self.permission_next,
+                        self.permission_page_label,
+                    ):
+                        control.show()
+                for key, cells, amount in displayed:
                     keys.append(key)
                     rows.append(cells)
                     sort_bytes.append(amount)
-            if perm and named:
+            if perm and "selection" in perm:
+                selection = perm["selection"]
+                notes = selection_lines(selection, named=named)
+                notes.append("Subtree sizes overlap. Do not sum ancestor and descendant sizes.")
+                if view == "Permissions":
+                    notes.append("Double-click a row to inspect retained permission details.")
+                if view in ("Owners", "Groups", "Account status", "Unresolved identities"):
+                    notes.append(
+                        "This view uses bounded identity summaries for the scan scope. Use a pre-scan permission filter for object matching."
+                    )
+                    unattributed = perm["unattributed_objects"]
+                    notes.append(
+                        f"Ownership omitted or unknown: {unattributed.get('owner', 0):,} owner observations, "
+                        f"{unattributed.get('group', 0):,} group observations. "
+                        f"Principal references outside the summary limit: {perm['principal_details_omitted']:,}."
+                    )
+                if any(perm.get("lookup_status_counts", {}).values()):
+                    notes.append(
+                        "Identity observations: "
+                        + " · ".join(
+                            channel
+                            + " "
+                            + ", ".join(
+                                f"{k.lower().replace('_', ' ')} {v:,}" for k, v in sorted(counts.items())
+                            )
+                            for channel, counts in perm["lookup_status_counts"].items()
+                        )
+                    )
+                if result["coverage"] != "complete":
+                    notes.append(
+                        "Traversal did not cover the entire scope. Ranking covers the observed data."
+                    )
+                if not named and view != "Summary":
+                    notes.append(
+                        "Identifying permission details disabled by policy or pseudonymisation."
+                    )
+                if (
+                    named
+                    and (pending := self.collection_options(mode, advanced=True)["options"])
+                    and any(
+                        result["collection"]["options"].get(key, expected) != expected
+                        for key in (
+                            "acl_scope",
+                            "permission_filters",
+                            "permission_limit",
+                            "permission_detail_bytes",
+                        )
+                        for expected in (pending[key],)
+                    )
+                ):
+                    notes.append("Selection changed. Analyse applies the new criteria and limits.")
+                self.find_note.setText("\n".join(notes))
+            elif perm and named:
                 self.find_note.setText(
-                    f"Scope: {perm['scope']} · Root included · {perm['objects_checked']} checked · {len(perm['details'])} native rows retained · Directory service: {perm.get('provider', '')} · Effective access unknown. Double-click for retained detail."
+                    f"Scope: {perm['scope']} · {perm['objects_checked']} checked · {len(perm['details'])} native rows retained"
                 )
         elif mode == "File listing":
             receipt = result.get("listing_receipt")
@@ -2798,8 +3064,12 @@ class Window(W.QMainWindow):
                 self.find_note.setText("No observations were collected for this capability.")
         scope = result["root"] if named else "Selected scope"
         note = self.find_note.text()
-        if not rows and not any(
-            w in note.lower() for w in ("not collected", "not requested", "disabled", "not retained")
+        if (
+            not rows
+            and mode != "Permissions and identity"
+            and not any(
+                w in note.lower() for w in ("not collected", "not requested", "disabled", "not retained")
+            )
         ):
             note = "No matches · " + note
         self.find_note.setText(
@@ -2821,7 +3091,9 @@ class Window(W.QMainWindow):
             for j, value in enumerate(values):
                 item = (
                     SizeItem(sort_bytes[i])
-                    if j == 3 and sort_bytes and sort_bytes[i] is not None
+                    if (j == 3 and not self.column_scope or headings[j] == "Logical size")
+                    and sort_bytes
+                    and sort_bytes[i] is not None
                     else W.QTableWidgetItem()
                 )
                 item.setData(
@@ -2843,14 +3115,25 @@ class Window(W.QMainWindow):
             self.apply_permission_columns(table, self.column_scope)
         table.resizeColumnsToContents()
         table.horizontalHeader().setSectionResizeMode(0, W.QHeaderView.ResizeMode.Stretch)
-        table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
-        table.setSortingEnabled(True)
+        if self.column_scope and self.column_scope[1] == "Permissions":
+            title, desc = self.permission_order
+            header = table.horizontalHeader()
+            header.setSectionsClickable(True)
+            header.setSortIndicator(
+                headings.index(title) if title in headings else -1,
+                Qt.SortOrder.DescendingOrder if desc else Qt.SortOrder.AscendingOrder,
+            )
+            header.setSortIndicatorShown(True)
+        else:
+            table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+            table.setSortingEnabled(True)
 
     def apply_permission_columns(self, table, scope):
         columns, defaults = pd.layout(*scope)
         visible = self.settings.values["permission_columns"].get("/".join(scope), defaults)
         for j, name in enumerate(columns):
-            table.setColumnHidden(j, name not in visible)
+            mandatory_size = scope[1] == "Permissions" and name == "Logical size"
+            table.setColumnHidden(j, name not in visible and not mandatory_size)
 
     def select_permission_columns(self, checked=False, *, table=None, scope=None):
         table = self.find_table if table is None else table
@@ -2865,7 +3148,7 @@ class Window(W.QMainWindow):
         for i, name in enumerate(columns):
             check = W.QCheckBox(name)
             check.setChecked(not table.isColumnHidden(i))
-            check.setEnabled(i != 0)
+            check.setEnabled(i != 0 and not (scope[1] == "Permissions" and name == "Logical size"))
             box.addWidget(check)
             checks.append(check)
         box.addWidget(button("Apply", dialog.accept))
@@ -3033,6 +3316,7 @@ class Window(W.QMainWindow):
         self.os_identity.setChecked(
             self.settings.values["resolve_os_names"] and self.policy.identity and self.policy.acl
         )
+        self.acl_scope.setCurrentText(self.settings.values["permission_scope"])
         self.timestamps.setChecked(self.settings.values["extended_listing"])
         values = self.settings.values
         self.exp_profile.setCurrentIndex(self.exp_profile.findData(values["report_profile"]))
@@ -3057,6 +3341,8 @@ class Window(W.QMainWindow):
             W.QLineEdit.EchoMode.Normal if self.named_display() else W.QLineEdit.EchoMode.Password
         )
         if not self.named_display():
+            for key in SELECTORS:
+                self.permission_filters.pop(key, None)
             self.list_files.setChecked(False)
             self.notice("Identifying labels are hidden.")
         self.controls()
@@ -3442,6 +3728,7 @@ class Window(W.QMainWindow):
             self.close()
 
     def persist_display(self):
+        self.settings.values["permission_scope"] = self.acl_scope.currentText()
         if self.policy.acl and self.policy.identity:
             self.settings.values["resolve_os_names"] = self.os_identity.isChecked()
         for key in ("aggregation_depth", "largest_files", "rate_limit"):

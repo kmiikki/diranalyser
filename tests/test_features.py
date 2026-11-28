@@ -120,6 +120,7 @@ class Rules(unittest.TestCase):
             self.assertEqual(d["default_acl"][1], {"tag": "mask", "rwx": 4, "id": None})
             perms = Permissions(ScanRequest(".", policy=PERSONAL, acl=True, identity=False))
             perms.observe("x", "/fictional", st, "directory")
+            perms.leave("x", 0, True)
             self.assertEqual(perms.result()["additional_principal_lookups"], 0)
             self.assertEqual(perms.result()["details"][0]["descriptor"]["owner"], 111)
             self.assertEqual(perms.result()["effective_access"], "UNKNOWN")
@@ -311,7 +312,13 @@ class Storage(unittest.TestCase):
         with self.assertRaises(ValueError):
             import_quota(q, self.work)
         result = scan(
-            self.request(quota_bytes=3, compatibility="windows-legacy", acl=True, identity=False)
+            self.request(
+                quota_bytes=3,
+                compatibility="windows-legacy",
+                acl=True,
+                identity=False,
+                options={"acl_scope": "all"},
+            )
         )
         self.assertGreater(result["extensions"]["quota"]["percent"], 100)
         self.assertEqual(result["extensions"]["permissions"]["objects_checked"], 4)

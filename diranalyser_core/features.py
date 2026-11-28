@@ -229,7 +229,9 @@ class Features:
             if self.output:
                 self.output.observe(relative_path, absolute_path, st)
 
-    def leave(self, relative_path, complete=True):
+    def leave(self, relative_path, complete=True, logical_bytes=0):
+        if self.permissions:
+            self.permissions.leave(relative_path, logical_bytes, complete)
         if self.paths:
             self.paths.leave(relative_path)
         if self.output:

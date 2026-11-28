@@ -187,6 +187,35 @@ def permission_sections(view):
         except TypeError, ValueError, RecursionError:
             return {}
 
+    selection = view.get("permission_selection")
+    if selection:
+        if __package__:
+            from .permission_selection import selection_lines
+        else:
+            from permission_selection import selection_lines
+        yield (
+            "Permission selection and coverage",
+            ("Observation",),
+            [(line,) for line in selection_lines(selection)]
+            + [
+                (
+                    "Directory sizes include observed descendants. Overlapping branches must not be summed.",
+                )
+            ],
+        )
+    for kind, caption in (
+        ("root", "Scan root"),
+        ("directory", "Retained matching directory examples"),
+        ("file", "Retained matching file examples"),
+    ):
+        rows = [
+            (r["label"], human_size(r["logical_bytes"]), "Complete" if r["size_complete"] else "Partial")
+            for r in view.get("permission_matches", [])
+            if ("root" if r["label"] == "." else r["kind"]) == kind
+        ]
+        if rows:
+            yield caption, ("Path", "Logical size", "Size coverage"), rows
+
     index = {}
     technical = view["profile"] == "technical"
     for role in ("owner", "group"):
@@ -1069,9 +1098,11 @@ def pdf_file(v, path):
             story.append(
                 p(
                     "Collection scope: "
-                    + {"directories": "directories only", "all": "directories and regular files"}.get(
-                        v.get("permission_scope"), "unknown or restricted"
-                    )
+                    + {
+                        "directories": "directories only",
+                        "files": "regular files only",
+                        "all": "directories and regular files",
+                    }.get(v.get("permission_scope"), "unknown or restricted")
                     + ". Account-state lookup: "
                     + ("requested." if v["features"].get("directory_service") else "not requested.")
                 )
@@ -1089,7 +1120,7 @@ def pdf_file(v, path):
                     "small",
                 )
             )
-        for title, columns, rows in permission_sections(v):
+        for section_title, columns, rows in permission_sections(v):
             widths = {
                 "Observed objects": 2.2,
                 "Principal": 1.6,
@@ -1099,7 +1130,7 @@ def pdf_file(v, path):
                 "Configured rights": 2.1,
             }
             weights = [widths.get(c, 1) for c in columns]
-            story.append(p(title, "h"))
+            story.append(p(section_title, "h"))
             story.append(table([columns, *rows], [width * w / sum(weights) for w in weights]))
     doc.build(story)
     marker = f"%Diranalyser {v['report_id']} {v['result_id']} {v['revision']}\n".encode("ascii")
@@ -1202,7 +1233,14 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
                 {
                     k: v
                     for k, v in view.items()
-                    if k not in ("principal_summaries", "identity_evidence", "native_permissions")
+                    if k
+                    not in (
+                        "principal_summaries",
+                        "identity_evidence",
+                        "native_permissions",
+                        "permission_selection",
+                        "permission_matches",
+                    )
                 }
             )
         ),

@@ -61,7 +61,9 @@ def storage_rows(node, children):
     return rows
 
 
-def batch_findings(result, request, system, identified=True):
+def batch_findings(
+    result, request, system, identified=True, *, permission_page=1, permission_page_size=100
+):
     lines = []
     # stdout is redirectable and subject to the export policy.
     current = request.policy.as_dict()
@@ -154,6 +156,16 @@ def batch_findings(result, request, system, identified=True):
                 lines.append(f"  Default ACL {printable(state)}: {count:,}")
             lines.append(f"  Retained descriptor groups: {permissions['descriptor_groups_retained']:,}")
             lines.append("  Effective access: UNKNOWN")
+            lines.extend(
+                permission_page_lines(
+                    permissions,
+                    system,
+                    permission_page,
+                    permission_page_size,
+                    identified and named,
+                    permitted_filters=permits("identifiers") and permits("identity"),
+                )
+            )
         if permits("identity") and (request.directory_service or request.identity):
             lines.append(f"  Directory enrichment: {printable(permissions['enrichment'])}")
             for state, count in sorted(permissions["identity_status_counts"].items()):
@@ -206,3 +218,44 @@ def feature_gaps(result):
         return True
     quota = ext.get("filesystem_quota")
     return bool(quota and quota.get("status") not in {"AVAILABLE", "NO_ACTIVE_QUOTA"})
+
+
+def permission_page_lines(permissions, system, page, page_size, named, *, permitted_filters=True):
+    from .cli import printable, size
+    from .permission_selection import selection_lines
+
+    selection = permissions.get("selection")
+    if not selection:
+        return []
+    lines = selection_lines(selection, named=bool(named and permitted_filters))
+    if not named:
+        return lines
+    for kind in ("root", "directory", "file"):
+        records = [
+            r for r in permissions["details"] if ("root" if r["path"] == "." else r["kind"]) == kind
+        ]
+        if not records:
+            continue
+        offset = 0 if kind == "root" else (page - 1) * page_size
+        displayed = records[offset : offset + page_size]
+        label = {"root": "Scan root", "directory": "Ranked directories", "file": "Ranked files"}[kind]
+        if not displayed:
+            lines.append(f"{label}: page {page} has no retained rows")
+            continue
+        lines.append(f"{label}: {offset + 1}–{offset + len(displayed)} of {len(records)} retained")
+        from .permission_display import identity_index, observed_name
+
+        for row in displayed:
+            index = identity_index(row["identities"])
+            desc = row["descriptor"]
+            names = (
+                observed_name("user", desc.get("owner"), index),
+                observed_name("group", desc.get("group"), index),
+            )
+            lines.append(
+                "  "
+                + " | ".join(
+                    (printable(row["path"]), size(row["logical_bytes"], system), *map(printable, names))
+                )
+            )
+    return lines
