@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.1.4 — local release candidate
+
+- Explicit ownership and ACL analysis now resolves OS names by default where policy permits. Save a different preference or use `--no-identity`. Ordinary Quick Scan, AD/LDAP enrichment and nested group defaults are unchanged.
+- Inspect name-first ownership tables with native ID fallback, view-specific optional columns, exact-byte sorting and name or identifier filters. Inspect native ACLs, masks, ordered ACEs and local lookup times directly. Technical JSON is available separately.
+- Authorized PDF and HTML profiles show readable names and native permission evidence. Executive evidence distinguishes affected accounts from objects and logical bytes.
+
 ## 0.1.3 — local release candidate
 
 - Preserve the selected observation through invalid requests, failed scans and cancellation. Scan and Analyse share ordinary selections. Reports show the selected interval and missing capabilities.

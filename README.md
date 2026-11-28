@@ -20,6 +20,8 @@ Create the approved output directory separately. Each evidence export gets its o
 
 In the desktop window, select **List all files (CSV)** beside **Scan** for a streaming list of absolute paths and byte sizes. On the Reports tab, **Export** uses the displayed output directory. **Export all reports** builds four PDFs and their evidence in one timestamped directory from the current observation. GUI, PDF, HTML and automatic names use system-local time. JSON evidence and extended CSV timestamps use UTC. Set a preferred directory in **Settings → Output and Reporting** and use **Save Settings** to keep it.
 
+Select **Permissions and identity** and press **Analyse** to inspect ownership. **Resolve OS names** starts enabled for this analysis. OS lookups may contact network directory services. Clear the checkbox for numeric IDs or SIDs, then use **Save Settings** to keep that choice. Ordinary Quick Scan performs no identity lookups. Directory-service enrichment and nested group resolution start disabled. Mandatory policy controls both lookup and export. See the [permission workflow](docs/guide.md#ownership-and-native-permissions).
+
 For complete interactive timestamps, select **Include modification times in CSV** before scanning. Choose ordinary statistics in Findings, inspect the combined selection in Reports, and verify the generated manifest. The [synthetic examples](docs/examples) include the Custom editor, file listing, ranked paths, ownership summaries, native ACL details, synthetic account status and four report profiles.
 
 ## Acceptance and development

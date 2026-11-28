@@ -1,6 +1,20 @@
 # Acceptance, test evidence and open gates
 
-Local 0.1.3 release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Local 0.1.4 release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.1.4 release candidate
+
+On Linux x86-64 the suite ran 96 tests. Ninety-five passed and one native Windows-only test was skipped. The acceptance suite exercises the actual offscreen Qt tables and dialogs. Synthetic names, SIDs and provider outcomes keep tests independent of local or network accounts. The existing 0.1.3 regression suite remains in use. The native platform and provider gates below remain open.
+
+| Priority | Verified workflow |
+|---|---|
+| P0 lookup boundary | A plain Quick Scan performs zero lookups. Explicit ACL selection enables bounded OS lookup when allowed. A saved opt-out, command override, legacy settings, budget exhaustion and mandatory policy denial are covered. AD/LDAP and nested group queries default off. |
+| P1 desktop | Name-first Linux and simulated Windows views, unresolved fallback, native ID zero, same-name principals, distinct UID/GID roles, exact-byte sorting, filtering, column selection and explicit persistence. Detail tabs preserve POSIX masks and ordered native ACE semantics. Local lookup times and the optional UTC technical JSON are exercised separately. |
+| P1 reports | Executive counts distinguish affected accounts and owned bytes. Standard shows readable labels. Technical retains authorized names, identifiers, masks and order. Policy-restricted reloads suppress identifying evidence. Performance carries only aggregate work. |
+
+The extracted portable tree passed its startup and streaming smoke test and seven focused acceptance tests covering conditional lookup, saved preferences, native presentation, sibling bundle collisions, both manifests and the historical daylight-saving transition. The four synthetic PDF profiles contain 2 Executive, 7 Standard, 10 Technical and 1 Performance pages. All 20 pages were rasterized and visually reviewed. The six owner, group and permission screenshots include separate default and numeric-column views. The generated one-million-record Quick workload retained one node, as in 0.1.3.
+
+Use the five permission and ownership views in Findings on an authorized synthetic tree. Compare **Resolve OS names** enabled and disabled in two explicitly collected observations. Toggle identifier columns, save, restart, and repeat. Check **Permissions**, **Owners**, **Groups**, **Account status** and an individual ACL against the same observation. The synthetic PNG and PDF examples in this release show these cases. Native Windows/NTFS/UNC/SMB, real AD/LDAP, Raspberry Pi/lab314, server quotas and offline HTML browser interaction still require acceptance in the corresponding environments.
 
 ## 0.1.3 release candidate
 
@@ -23,6 +37,7 @@ The local Linux x86-64 run discovered 91 tests. Ninety passed and the native Win
 | 0.1.1 | 1.149 s | 11.299 s | 29,060 KiB |
 | 0.1.2 | 1.133 s | 11.243 s | 29,404 KiB |
 | 0.1.3 | 1.140 s | 11.554 s | 29,028 KiB |
+| 0.1.4 | 1.143 s | Not repeated | 29,116 KiB |
 
 The fixed-shape Quick adapter retained one directory node at both sizes. The separate native fixture contained 10,000 files and 100 descendant directories. Wall time including worker startup was 0.0773 s for Quick, 0.1143 s for streaming CSV, 0.1262 s for extended CSV and 0.1421 s for all-object native permission acquisition without name resolution. Each made 10,100 traversal metadata calls with zero errors. Native ACL acquisition adds its separate native calls. Cache state was unmeasured. The Qt heartbeat test recorded a 0.101 s 95th percentile, 0.111 s maximum interval and 0.152 s until cancellation completed.
 
@@ -69,7 +84,7 @@ For manual acceptance, check local date/offset and directory names on the target
 | DIST / P0 | Source-only allowlisted ZIP, checksum, cross-CWD Unicode extraction and startup | Linux package tool exercises extracted files. Windows/RPi native package gate open |
 | PATH / P1 | Versioned Windows/POSIX/optical and custom simulations, bounded sibling collisions, capacity and feature-loss warnings | Rule and Unicode boundary tests; no transfer or physical mastering verification |
 | ACL / P1 | POSIX modes and ACLs including masks/default ACL, Windows descriptors and ACEs, bounded findings | Linux native plus synthetic. Windows native DACL evaluation and server share ACLs unverified |
-| ID / P1 | Separate numeric identifiers, opt-in OS resolution and scoped LDAPS/Kerberos adapter | Synthetic directory states/group cycles; actual AD/LDAP and Windows resolver NOT TESTED |
+| ID / P1 | Separate numeric identifiers, conditional OS resolution and scoped LDAPS/Kerberos adapter | Synthetic directory states/group cycles; actual AD/LDAP and Windows resolver NOT TESTED |
 | NET / P1 | Reuse established OS access, classify errors, preserve existing mappings, provide external authentication workflow | Alternate credential acquisition and direct SMB NOT SUPPORTED. Actual CIFS/NFS/UNC NOT TESTED |
 | INV / P1 | Stream listings and local SQLite, explicit partial handling, checkpoint reuse to a new destination, export from inventory | Native synthetic round trips, output authorization, comparison and resume |
 | HIST / P1 | Explicit saved observations, scope-compatible aggregate/file comparisons, conservative handling of missing observations | Local synthetic comparisons; redacted scopes cannot establish a compatible identified history |

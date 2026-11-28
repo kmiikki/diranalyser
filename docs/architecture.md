@@ -1,6 +1,6 @@
 # Implemented architecture and decisions
 
-Version 0.1.3 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
+Version 0.1.4 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
 
 | Boundary | Implementation and ownership |
 |---|---|
@@ -33,7 +33,7 @@ Version 0.1.3 runs from one source tree. The normative target is the unchanged r
 
 14. Build requests from the active view and explicit session selections. Validate Custom rules before starting a worker. Commit a proposed session only after validating a usable observation for the expected generation, policy and scope. Failed attempts have separate status. A focused file drill-down retains at most one additional observation and records its own interval. It never supplies totals to the selected report.
 15. Ordinary path rankings share the native stat stream with existing collectors and use separate bounded heaps by kind. The operator chooses the metric, path basis and requested limit. A byte cap and deterministic path tie-break bound the retained details. Compatibility retains its separate target-specific rule evidence.
-16. Group native object ownership independently from ACL references. Cache opt-in identity lookups by kind and native identifier. Reports project aggregates, operational summaries, native technical evidence and neutral performance context for distinct audiences. Legacy saved views remain readable.
+16. Group native object ownership independently from ACL references. Resolve OS names by default only during explicitly selected ownership or ACL collection, subject to saved preference and mandatory policy. Cache by native kind and identifier within one observation and provider scope. Additional AD enrichment and nested group queries require separate selections. Table and report projections use sealed evidence and perform no lookups. Optional identifier columns change only presentation. Windows ACE order and POSIX access/default masks remain provider-specific. Reports project aggregates, operational summaries, native technical evidence and neutral performance context for distinct audiences. Legacy saved views remain readable.
 
 ## Target and remaining work
 

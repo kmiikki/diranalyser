@@ -1,30 +1,30 @@
 {
   "schema_version": "diranalyser.report/1",
-  "application_version": "0.1.3",
+  "application_version": "0.1.4",
   "profile": "executive",
-  "report_id": "28fafb9b-4f8a-4110-a7c7-595a320093d1",
-  "result_id": "8de3edf4-6e14-4def-9cbc-7fb5e13a1cc2",
+  "report_id": "88feedaa-02e1-455b-8bf0-d34b3ee72b44",
+  "result_id": "8e94fca5-db01-4bf2-bd6a-c18a68558fe5",
   "revision": 1,
-  "elapsed_seconds": 0.02253613499487983,
-  "generated_at": "2026-11-28T17:00:18+00:00",
-  "started": "2026-11-28T17:00:18+00:00",
-  "ended": "2026-11-28T17:00:18+00:00",
+  "elapsed_seconds": 0.017381260004185606,
+  "generated_at": "2026-11-28T17:38:19+00:00",
+  "started": "2026-11-28T17:38:19+00:00",
+  "ended": "2026-11-28T17:38:19+00:00",
   "age_seconds_at_export": 0,
   "identified": true,
-  "scope": "/tmp/synthetic-survey-7i874eb0/Synthetic provider survey",
+  "scope": "/tmp/synthetic-survey-0_puj8rb/Synthetic provider survey",
   "policy_id": "f77f684b662a5737b166cf558a03255267402f949e262ad08f5e4cf1f4e6b2b9",
   "history_permitted": true,
-  "scope_definition_id": "0a01bd8a0538341ed15bbb6be9010ffcfc33a81a29d32747c33ac1db26eb1150",
-  "metric_id": "4d3bc11d97648b835b9f03c2b8f0b02c62de8c815b83a6a96b6a98313d06a843",
+  "scope_definition_id": "414112918f7894c1feb4c1b193b218ba1279f83b7fe954525b47500417721084",
+  "metric_id": "38824d5d31ec224904001da996a95882eddf918a11c2663ecb2c0fd91794c450",
   "status": "completed",
   "coverage": "complete",
   "freshness": "sealed",
   "criteria": {
-    "cutoff": "2021-11-28T17:00:18+00:00",
-    "reference": "2026-11-28T17:00:18+00:00",
+    "cutoff": "2021-11-28T17:38:19+00:00",
+    "reference": "2026-11-28T17:38:19+00:00",
     "departure": null,
     "earliest_review": null,
-    "cutoff_ns": 1638118818762902000,
+    "cutoff_ns": 1638121099529048000,
     "waiting_months": null,
     "eligible": null,
     "rule": "files_and_directories",
@@ -60,7 +60,7 @@
     "direct_files": 1,
     "direct_bytes": 22,
     "allocated_bytes": 4096,
-    "newest_mtime_ns": 1795885218703313364
+    "newest_mtime_ns": 1795887499476227063
   },
   "capacity": {
     "total": 1000000000,
@@ -74,7 +74,7 @@
       "logical_bytes": 630000,
       "files": 14,
       "directories": 0,
-      "newest_mtime_ns": 1795885218703281915,
+      "newest_mtime_ns": 1795887499476196295,
       "coverage": "complete"
     },
     {
@@ -82,7 +82,7 @@
       "logical_bytes": 602000,
       "files": 14,
       "directories": 0,
-      "newest_mtime_ns": 1795885218703270513,
+      "newest_mtime_ns": 1795887499476185144,
       "coverage": "complete"
     },
     {
@@ -152,17 +152,20 @@
     "permissions_group_count_retained": 2,
     "permissions_detail_count": 47,
     "effective_access": "unknown",
+    "identity_unique_disabled": 1,
+    "identity_unique_expired": 1,
+    "identity_unique_unresolved": 1,
     "identity_owned_unresolved_objects": 14,
     "identity_owned_unresolved_logical_bytes": 630000,
     "identity_owned_disabled_objects": 14,
     "identity_owned_disabled_logical_bytes": 574000,
     "identity_owned_expired_objects": 14,
     "identity_owned_expired_logical_bytes": 574000,
-    "identity_resolved": 80,
-    "identity_unresolved": 47,
+    "identity_resolved": 113,
+    "identity_unresolved": 14,
     "identity_enabled": 19,
-    "identity_disabled": 14,
-    "identity_not_found_in_scope": 47
+    "identity_disabled": 47,
+    "identity_not_found_in_scope": 14
   },
   "assessment": "review required",
   "physical_reclaimable_bytes": null,
@@ -250,19 +253,19 @@
   "principal_summaries": [],
   "identity_evidence": [],
   "protected_scopes": [
-    "/tmp/synthetic-survey-7i874eb0/Synthetic provider survey"
+    "/tmp/synthetic-survey-0_puj8rb/Synthetic provider survey"
   ],
   "reasons": {},
   "exclusions": {},
   "finality": "final for observed scope",
   "performance_metrics": {
     "paused_seconds": 0.0,
-    "active_seconds": 0.02253613499487983,
-    "objects_per_second": 2041.1663317800997,
-    "elapsed_seconds_per_object": 0.0004899159781495615,
-    "scanner_peak_bytes": 32858112,
-    "files_per_second": 1908.0467884031366,
-    "directories_per_second": 133.11954337696304
+    "active_seconds": 0.017381260004185606,
+    "objects_per_second": 2646.528501899326,
+    "elapsed_seconds_per_object": 0.000377853478351861,
+    "scanner_peak_bytes": 32886784,
+    "files_per_second": 2473.928816992848,
+    "directories_per_second": 172.59968490647776
   },
   "policy_profile": "Personal",
   "policy_source": "built-in",
@@ -287,7 +290,7 @@
     "rate_limit": 0,
     "candidate_limit": 100
   },
-  "direct_mtime_ns": 1795885218703313364,
+  "direct_mtime_ns": 1795887499476227063,
   "compatibility_profile": "custom",
   "compatibility_rules": {
     "max_component": 42
