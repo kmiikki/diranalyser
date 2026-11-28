@@ -1,0 +1,143 @@
+"""Versioned, portable preferences. Session paths and inventory are never serialized."""
+
+import errno
+import json
+import os
+import tempfile
+from hashlib import sha256
+from pathlib import Path
+
+from .policy import check_output
+
+DEFAULTS = dict(
+    profile="quick",
+    aggregation_depth=2,
+    size_unit="auto",
+    size_system="SI",
+    largest_files=0,
+    delimiter=";",
+    rate_limit=0,
+)
+OPTIONS = {
+    "profile": {"quick", "inactivity", "detailed", "lifecycle"},
+    "size_unit": {"auto", "B", "kB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "PiB"},
+    "size_system": {"SI", "IEC"},
+    "delimiter": {",", ";", "\t"},
+}
+RANGES = {"aggregation_depth": (1, 128), "largest_files": (0, 1000), "rate_limit": (0, 10000000)}
+
+
+def validate(values):
+    if not isinstance(values, dict) or values.keys() - DEFAULTS.keys():
+        raise ValueError("Unrecognized preference fields")
+    for key, value in values.items():
+        if key in OPTIONS and (type(value) is not str or value not in OPTIONS[key]):
+            raise ValueError(f"Invalid {key} preference")
+        if key in RANGES and (type(value) is not int or not RANGES[key][0] <= value <= RANGES[key][1]):
+            raise ValueError(f"Invalid {key} preference")
+    return {**DEFAULTS, **values}
+
+
+class Settings:
+    def __init__(self, directory, config=None, fallback=False):
+        self.default = Path(directory).absolute() / "diranalyser.json"
+        self.target = self.default if config is None else Path(config).absolute()
+        self.auto = config is None and not self.default.exists()
+        self.values = DEFAULTS.copy()
+        self.digest = None
+        self.warning = None
+        if not self.auto:
+            try:
+                self.reload()
+            except ValueError as exc:
+                if not fallback:
+                    raise
+                self.warning = str(exc)
+
+    def load(self, path):
+        path = Path(path).absolute()
+        # Hash exactly the bytes we validated, including original whitespace.
+        try:
+            with path.open("rb") as src:
+                raw = src.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("Preference file exceeds size limit")
+            doc = json.loads(raw.decode("utf-8"))
+            if (
+                not isinstance(doc, dict)
+                or type(doc.get("schema_version")) is not int
+                or doc.pop("schema_version") != 1
+            ):
+                raise ValueError("Invalid preference schema version")
+            values = validate(doc)
+        except (UnicodeError, OSError, json.JSONDecodeError, RecursionError) as exc:
+            raise ValueError("Cannot load preference JSON") from exc
+        self.values, self.digest = values, sha256(raw).hexdigest()
+        self.target, self.auto, self.warning = path, False, None
+
+    def reload(self):
+        self.load(self.target)
+
+    def restore(self):
+        self.values = DEFAULTS.copy()
+
+    def save(self, path=None, overwrite=False, roots=()):
+        target = check_output(path or self.target, roots)
+        data = {"schema_version": 1, **validate(self.values)}
+        raw = (json.dumps(data, indent=2) + "\n").encode()
+        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".diranalyser-settings-")
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Exclusive creation also serializes concurrent first exits.
+            try:
+                os.link(temporary, target)
+            except FileExistsError:
+                if not overwrite:
+                    raise
+                # Atomic sibling lock coordinates writers to this application-owned target.
+                lock = target.with_name("." + target.name + ".save-lock")
+                guard = lock.open("xb")
+                try:
+                    if target == self.target and self.digest is not None:
+                        with target.open("rb") as stream:
+                            current = stream.read(65537)
+                        if sha256(current).hexdigest() != self.digest:
+                            raise ValueError("Settings changed on disk; reload before saving")
+                    os.replace(temporary, target)
+                finally:
+                    guard.close()
+                    lock.unlink()
+            except OSError as exc:
+                # Some portable filesystems do not implement hard links. Exclusive
+                # creation preserves the no-overwrite guarantee on those volumes.
+                if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS) and getattr(
+                    exc, "winerror", None
+                ) not in (1, 50):
+                    raise
+                with target.open("xb") as stream:
+                    try:
+                        stream.write(raw)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    except OSError:
+                        stream.close()
+                        target.unlink(missing_ok=True)
+                        raise
+            self.digest = sha256(raw).hexdigest()
+            self.target, self.auto, self.warning = target, False, None
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+    def close(self, roots=()):
+        if self.auto:
+            try:
+                self.save(roots=roots)
+            except FileExistsError:
+                pass
+            except (ValueError, OSError) as exc:
+                self.warning = "Could not create default preferences: " + type(exc).__name__
+        self.auto = False
+        return self.warning

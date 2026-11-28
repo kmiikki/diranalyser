@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "profile": "quick",
+  "aggregation_depth": 2,
+  "size_unit": "auto",
+  "size_system": "SI",
+  "largest_files": 0,
+  "delimiter": ";",
+  "rate_limit": 0
+}

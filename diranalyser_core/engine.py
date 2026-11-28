@@ -1,0 +1,682 @@
+"""Single-pass iterative post-order scan; only isolated workers call native I/O."""
+
+import bisect
+import errno
+import fnmatch
+import heapq
+import os
+import platform
+import shutil
+import stat
+import sys
+import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from .model import month_shift, timestamp_ns, utc_now
+from .policy import NETWORK_TYPES, mount_view
+
+
+class Cancelled(Exception):
+    """Cooperative cancellation at an entry boundary."""
+
+
+def reason(exc):
+    return {
+        errno.EACCES: "ACCESS_DENIED",
+        errno.EPERM: "ACCESS_DENIED",
+        errno.ENOENT: "DISAPPEARED",
+        errno.ENOTDIR: "REPLACED",
+        errno.ELOOP: "REPLACED",
+        errno.EMFILE: "RESOURCE_LIMIT",
+        errno.ENFILE: "RESOURCE_LIMIT",
+        getattr(errno, "ESTALE", errno.EIO): "REPLACED",
+    }.get(getattr(exc, "errno", None), "IO_ERROR")
+
+
+def extreme(a, b, op):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return op(a, b)
+
+
+class Ranked:
+    """Worst row comes first, including reverse lexical order on equal sizes."""
+
+    __slots__ = ("rank", "row", "size")
+
+    def __init__(self, rank, row):
+        self.rank, self.row = rank, row
+        self.size = len(os.fsencode(row["path"]))
+
+    def __lt__(self, other):
+        if self.rank != other.rank:
+            return self.rank < other.rank
+        return self.row["path"] > other.row["path"]
+
+
+class Bounded:
+    def __init__(self, count, budget):
+        self.count, self.budget, self.used = count, budget, 0
+        self.heap = []
+        self.byte_capped = False
+
+    def add(self, row, rank):
+        if not self.count:
+            return
+        item = Ranked(rank, row)
+        if item.size > self.budget:
+            self.byte_capped = True
+            return
+        if len(self.heap) == self.count:
+            if not self.heap[0] < item:
+                return
+            self.used -= heapq.heappop(self.heap).size
+        heapq.heappush(self.heap, item)
+        self.used += item.size
+        while self.used > self.budget:
+            self.used -= heapq.heappop(self.heap).size
+            self.byte_capped = True
+
+    def rows(self):
+        return [v.row for v in sorted(self.heap, reverse=True)]
+
+
+def ns(st, field):
+    value = getattr(st, field, None)
+    return value if type(value) is int and -(1 << 63) <= value < (1 << 63) else None
+
+
+class Frame:
+    """Active directory and post-order reducer. Directory count excludes this frame."""
+
+    def __init__(self, rel, st, depth, candidate_k, candidate_budget, age_bin_count=0):
+        self.rel, self.depth = rel, depth
+        self.iterator = self.fd = None
+        self.logical_bytes = self.files = self.directories = self.direct_bytes = self.direct_files = 0
+        self.direct_dirs = self.entries = self.skipped = self.file_unknown = self.dir_unknown = 0
+        self.empty_dirs = self.no_file_dirs = 0
+        self.complete = True
+        self.dir_time = ns(st, "st_mtime_ns")
+        self.dir_unknown = int(self.dir_time is None)
+        self.newest_dir = self.oldest = self.dir_time
+        self.newest_file = None
+        self.oldest_birth = self.newest_birth = ns(st, "st_birthtime_ns")
+        self.birth_missing = int(self.oldest_birth is None)
+        self.allocated_observed = self.allocation_missing = 0
+        self.before_count = self.before_bytes = 0
+        self.has_cutoff = False
+        self.object_key = (getattr(st, "st_dev", 0), getattr(st, "st_ino", 0))
+        self.age_bins = [[0, 0] for _ in range(age_bin_count)]
+        self.oldest_access = self.newest_access = None
+        self.future_files = self.future_dirs = 0
+        self.candidate_count = self.candidate_bytes = 0
+        self.details = Bounded(candidate_k, candidate_budget)
+        self.observed_start = utc_now().isoformat()
+
+    def file(self, size, mtime):
+        self.logical_bytes += size
+        self.direct_bytes += size
+        self.files += 1
+        self.direct_files += 1
+        if mtime is None:
+            self.file_unknown += 1
+        else:
+            self.newest_file = extreme(self.newest_file, mtime, max)
+            self.oldest = extreme(self.oldest, mtime, min)
+
+    def merge(self, child):
+        for key in (
+            "logical_bytes",
+            "files",
+            "directories",
+            "skipped",
+            "file_unknown",
+            "dir_unknown",
+            "candidate_count",
+            "candidate_bytes",
+            "future_files",
+            "future_dirs",
+            "empty_dirs",
+            "no_file_dirs",
+        ):
+            setattr(self, key, getattr(self, key) + getattr(child, key))
+        if child.complete and child.entries == 0:
+            self.empty_dirs += 1
+        if child.complete and child.files == 0:
+            self.no_file_dirs += 1
+        for key in (
+            "birth_missing",
+            "allocated_observed",
+            "allocation_missing",
+            "before_count",
+            "before_bytes",
+        ):
+            setattr(self, key, getattr(self, key) + getattr(child, key))
+        for parent_pair, child_pair in zip(self.age_bins, child.age_bins):
+            parent_pair[0] += child_pair[0]
+            parent_pair[1] += child_pair[1]
+        self.complete &= child.complete
+        for key, op in (
+            ("newest_dir", max),
+            ("newest_file", max),
+            ("oldest", min),
+            ("oldest_birth", min),
+            ("newest_birth", max),
+            ("oldest_access", min),
+            ("newest_access", max),
+        ):
+            setattr(self, key, extreme(getattr(self, key), getattr(child, key), op))
+        self.details.byte_capped |= child.details.byte_capped
+        for row in child.details.rows():
+            self.details.add(row, row["logical_bytes"])
+
+    def assess(self, criteria):
+        threshold = criteria["cutoff_ns"]
+        if (
+            threshold is None
+            or criteria["eligible"] is False
+            or not self.complete
+            or self.skipped
+            or not self.files
+        ):
+            return
+        file_only = criteria["rule"] == "file_only"
+        observed = self.newest_file if file_only else extreme(self.newest_file, self.newest_dir, max)
+        if (
+            self.file_unknown
+            or self.future_files
+            or (not file_only and (self.dir_unknown or self.future_dirs))
+            or observed is None
+            or observed >= threshold
+        ):
+            return
+        self.candidate_count, self.candidate_bytes = 1, self.logical_bytes
+        self.details = Bounded(self.details.count, self.details.budget)
+        self.details.add(
+            dict(
+                path=self.rel,
+                logical_bytes=self.logical_bytes,
+                files=self.files,
+                newest_mtime_ns=observed,
+                classification="INACTIVITY_REVIEW_CANDIDATE",
+            ),
+            self.logical_bytes,
+        )
+
+    def row(self):
+        return dict(
+            path=self.rel,
+            object_key=self.object_key if self.object_key[1] else None,
+            logical_bytes=self.logical_bytes,
+            files=self.files,
+            directories=self.directories,
+            direct_files=self.direct_files,
+            direct_bytes=self.direct_bytes,
+            direct_directories=self.direct_dirs,
+            directory_mtime_ns=self.dir_time,
+            newest_file_mtime_ns=self.newest_file,
+            newest_directory_mtime_ns=self.newest_dir,
+            newest_mtime_ns=extreme(self.newest_file, self.newest_dir, max),
+            allocated_bytes=None
+            if self.allocation_missing or not self.complete
+            else self.allocated_observed,
+            observed_allocated_bytes=self.allocated_observed,
+            files_without_allocation=self.allocation_missing,
+            objects_without_birth_time=self.birth_missing,
+            age_oldest_first=self.age_bins or None,
+            files_before_cutoff=self.before_count if self.has_cutoff else None,
+            bytes_before_cutoff=self.before_bytes if self.has_cutoff else None,
+            oldest_mtime_ns=self.oldest,
+            oldest_birth_ns=self.oldest_birth,
+            newest_birth_ns=self.newest_birth,
+            oldest_access_ns=self.oldest_access,
+            newest_access_ns=self.newest_access,
+            missing_file_mtimes=self.file_unknown,
+            missing_directory_mtimes=self.dir_unknown,
+            future_mtimes=self.future_files + self.future_dirs,
+            excluded=self.skipped,
+            coverage="complete" if self.complete else "partial",
+            confirmed_empty=self.complete and self.entries == 0,
+            empty_directories=self.empty_dirs,
+            no_regular_file_directories=self.no_file_dirs,
+            observed_start=self.observed_start,
+            observed_end=utc_now().isoformat(),
+        )
+
+
+class NativeFS:
+    """Open POSIX directories relative to pinned parents and verify pre-open identity."""
+
+    anchored = (
+        os.name == "posix"
+        and os.scandir in os.supports_fd
+        and hasattr(os, "O_NOFOLLOW")
+        and os.open in os.supports_dir_fd
+    )
+
+    def boundaries(self, root):
+        if sys.platform.startswith("linux"):
+            try:
+                records, children = mount_view([os.path.realpath(root)], descendants=True)
+                access = "mounted-network" if records[0] and records[0][2] in NETWORK_TYPES else "local"
+                return children, "mount_table_and_device", access
+            except OSError:
+                return set(), "device_only_mount_table_unavailable", "unknown"
+        if os.name == "nt":
+            import ctypes
+            from pathlib import Path
+
+            drive_type = ctypes.windll.kernel32.GetDriveTypeW(Path(root).anchor)
+            access = (
+                "UNC"
+                if root.startswith(chr(92) * 2)
+                else "mounted-network"
+                if drive_type == 4
+                else "local"
+            )
+            return set(), "device_and_reparse_attributes", access
+        return set(), "device_only", "unknown"
+
+    def root_stat(self, root):
+        return os.lstat(root)
+
+    def volume(self, root):
+        return shutil.disk_usage(root)._asdict()
+
+    def open(self, frame, absolute, parent, name, st):
+        if self.anchored:
+            fd = os.open(
+                name if parent else absolute,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=parent.fd if parent else None,
+            )
+            frame.fd = fd
+            actual = os.fstat(fd)
+            if (st.st_dev, st.st_ino) != (actual.st_dev, actual.st_ino):
+                raise OSError(getattr(errno, "ESTALE", errno.EIO), "Directory changed")
+            return os.scandir(fd)
+        actual = os.lstat(absolute)
+        # Windows DirEntry may report zero IDs when enumeration metadata has no
+        # file index. Never treat that as a reliable identity or volume mismatch.
+        changed = st.st_ino and actual.st_ino and (actual.st_dev, actual.st_ino) != (st.st_dev, st.st_ino)
+        if (
+            not stat.S_ISDIR(actual.st_mode)
+            or getattr(actual, "st_file_attributes", 0) & 0x400
+            or changed
+        ):
+            raise OSError(getattr(errno, "ESTALE", errno.EIO), "Directory changed")
+        return os.scandir(absolute)
+
+    def close(self, frame):
+        if frame.iterator is not None:
+            frame.iterator.close()
+        if frame.fd is not None:
+            os.close(frame.fd)
+
+    def metadata(self, entry):
+        return entry.stat(follow_symlinks=False)
+
+
+def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=None):
+    fs = fs or NativeFS()
+    reference = utc_now()
+    now_ns = timestamp_ns(reference)
+    clock = time.monotonic()
+    criteria = request.criteria(reference)
+    retained = Bounded(request.max_nodes - 1, request.max_path_bytes // 2)
+    biggest = Bounded(request.largest_files, request.max_path_bytes // 4)
+    # The root gets the full final candidate budget. Other frames share a fixed pool.
+    pool = request.max_path_bytes // 8
+    reasons, exclusions, counters = Counter(), Counter(), Counter()
+    shapes = (
+        request.distribution
+        or request.profile in ("detailed", "lifecycle", "inactivity")
+        or bool(criteria["cutoff"])
+    )
+    age_bounds = [timestamp_ns(month_shift(reference, -n)) for n in reversed(request.age_months)]
+    age = [[0, 0] for _ in range(len(age_bounds) + 2)]
+    sizes = [[0, 0] for _ in range(6)]
+    file_types = Counter()
+    periods = {"monthly": {}, "yearly": {}}
+    # Valid signed 64-bit nanoseconds span fewer than 7,100 UTC calendar months.
+    # One conversion per distinct observed UTC day is unnecessary: cache the last day.
+    last_day = last_month = last_year = None
+    feature = None
+    cap = None
+    stack = []
+    status = "completed"
+    next_progress = 0
+    terminal = None
+    eligible_nodes = 0
+    ext = {}
+    boundaries, boundary_method, access_type = set(), "device_only", "unknown"
+
+    def snapshot():
+        elapsed = time.monotonic() - clock
+        return dict(
+            files=counters["files"],
+            directories=counters["directories"],
+            logical_bytes=counters["logical_bytes"],
+            elapsed_seconds=elapsed,
+            completed_branches=counters["completed_branches"],
+            errors=sum(reasons.values()),
+            access_denied=reasons["ACCESS_DENIED"],
+            file_rate=counters["files"] / elapsed if elapsed else None,
+        )
+
+    def enter(rel, st, depth, parent=None, name=None):
+        frame = Frame(
+            rel,
+            st,
+            depth,
+            request.candidate_limit,
+            pool if not depth else pool // request.max_frames,
+            len(age) if shapes else 0,
+        )
+        frame.has_cutoff = criteria["cutoff_ns"] is not None
+        frame.future_dirs = int(frame.dir_time is not None and frame.dir_time > now_ns)
+        stack.append(frame)
+        if len(stack) > request.max_frames or (
+            parent and sum(len(os.fsencode(f.rel)) for f in stack) > request.max_path_bytes
+        ):
+            reasons["RESOURCE_LIMIT"] += 1
+            frame.complete = False
+            return
+        if request.traversal_depth is not None and depth >= request.traversal_depth:
+            exclusions["DEPTH"] += 1
+            frame.skipped += 1
+            frame.complete = False
+            return
+        try:
+            absolute = os.path.join(request.root, rel.replace("/", os.sep)) if depth else request.root
+            frame.iterator = fs.open(frame, absolute, parent, name, st)
+        except OSError as exc:
+            reasons[reason(exc)] += 1
+            frame.complete = False
+
+    def finish_frame():
+        nonlocal eligible_nodes, terminal
+        f = stack.pop()
+        fs.close(f)
+        if feature:
+            feature.leave(f.rel, f.complete)
+        f.assess(criteria)
+        if stack:
+            if f.depth <= request.aggregation_depth:
+                eligible_nodes += 1
+                retained.add(f.row(), (-f.depth, f.logical_bytes))
+            stack[-1].merge(f)
+            if f.depth == 1 and f.complete:
+                counters["completed_branches"] += 1
+        else:
+            terminal = f
+
+    try:
+        try:
+            checkpoint()
+            st = fs.root_stat(request.root)
+            if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+                raise OSError(errno.ENOTDIR, "Root must be an ordinary directory")
+            root_device = st.st_dev
+            if hasattr(fs, "boundaries"):
+                boundaries, boundary_method, access_type = fs.boundaries(request.root)
+            try:
+                cap = fs.volume(request.root)
+            except OSError:
+                pass
+            if (
+                request.compatibility
+                or request.acl
+                or request.identity
+                or request.directory_service
+                or request.sink
+                or request.quota_bytes
+                or request.options.get("query_quota")
+            ):
+                from .features import Features
+
+                feature = Features(request)
+                feature.observe(".", request.root, st, "directory")
+            enter(".", st, 0)
+            while stack:
+                checkpoint()
+                t = time.monotonic()
+                if t >= next_progress:
+                    progress(snapshot())
+                    next_progress = t + 0.5
+                f = stack[-1]
+                try:
+                    entry = next(f.iterator) if f.iterator is not None else None
+                except StopIteration:
+                    entry = None
+                except OSError as exc:
+                    reasons[reason(exc)] += 1
+                    f.complete = False
+                    entry = None
+                if entry is None:
+                    finish_frame()
+                    continue
+                f.entries += 1
+                rel = entry.name if f.depth == 0 else f.rel + "/" + entry.name
+                if any(fnmatch.fnmatchcase(rel, pattern) for pattern in request.excludes):
+                    exclusions["PATTERN"] += 1
+                    f.skipped += 1
+                    continue
+                try:
+                    item = fs.metadata(entry)
+                    counters["metadata_calls"] += 1
+                except OSError as exc:
+                    reasons[reason(exc)] += 1
+                    f.complete = False
+                    continue
+                attr = getattr(item, "st_file_attributes", 0)
+                if attr & (0x1000 | 0x40000 | 0x400000):
+                    f.skipped += 1
+                    exclusions["PLACEHOLDER"] += 1
+                    continue
+                if stat.S_ISLNK(item.st_mode) or attr & 0x400:
+                    kind = "link"
+                elif stat.S_ISDIR(item.st_mode):
+                    kind = "directory"
+                elif stat.S_ISREG(item.st_mode):
+                    kind = "file"
+                else:
+                    kind = "special"
+                if (item.st_dev and root_device and item.st_dev != root_device) or rel in boundaries:
+                    f.skipped += 1
+                    exclusions["FILESYSTEM_BOUNDARY"] += 1
+                    continue
+                if feature:
+                    feature.observe(
+                        rel,
+                        os.path.join(request.root, rel.replace("/", os.sep)),
+                        item,
+                        kind,
+                        parent_fd=f.fd,
+                    )
+                if kind == "directory":
+                    f.directories += 1
+                    f.direct_dirs += 1
+                    counters["directories"] += 1
+                    enter(rel, item, f.depth + 1, f, entry.name)
+                elif kind == "file":
+                    size, mtime = item.st_size, ns(item, "st_mtime_ns")
+                    f.file(size, mtime)
+                    blocks = getattr(item, "st_blocks", None)
+                    if type(blocks) is int and blocks >= 0:
+                        f.allocated_observed += blocks * 512
+                    else:
+                        f.allocation_missing += 1
+                    birth = ns(item, "st_birthtime_ns")
+                    f.birth_missing += int(birth is None)
+                    if birth is not None:
+                        f.oldest_birth = extreme(f.oldest_birth, birth, min)
+                        f.newest_birth = extreme(f.newest_birth, birth, max)
+                    if (
+                        criteria["cutoff_ns"] is not None
+                        and mtime is not None
+                        and mtime <= now_ns
+                        and mtime < criteria["cutoff_ns"]
+                    ):
+                        f.before_count += 1
+                        f.before_bytes += size
+                    f.future_files += int(mtime is not None and mtime > now_ns)
+                    counters["files"] += 1
+                    counters["logical_bytes"] += size
+                    if request.largest_files:
+                        biggest.add(dict(path=rel, logical_bytes=size, mtime_ns=mtime), size)
+                    if shapes:
+                        # Oldest first. Exact calendar boundary belongs to the older age interval.
+                        ai = (
+                            len(age) - 1
+                            if mtime is None or mtime > now_ns
+                            else bisect.bisect_left(age_bounds, mtime)
+                        )
+                        si = bisect.bisect_right((1024, 1 << 20, 10 << 20, 100 << 20, 1 << 30), size)
+                        if ai == len(age) - 1:
+                            month, year = "unknown_or_future", "unknown_or_future"
+                        else:
+                            day = mtime // 86400000000000
+                            if day != last_day:
+                                date = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)
+                                last_year = f"{date.year:04d}"
+                                last_month = f"{last_year}-{date.month:02d}"
+                                last_day = day
+                            month, year = last_month, last_year
+                        for bucket in (
+                            age[ai],
+                            sizes[si],
+                            f.age_bins[ai],
+                            periods["monthly"].setdefault(month, [0, 0]),
+                            periods["yearly"].setdefault(year, [0, 0]),
+                        ):
+                            bucket[0] += 1
+                            bucket[1] += size
+                        ext_name = os.path.splitext(entry.name)[1].lower()
+                        category = (
+                            ext_name
+                            if len(ext_name) <= 32 and (ext_name in file_types or len(file_types) < 64)
+                            else "(other)"
+                        )
+                        file_types[category] += 1
+                        f.oldest_access = extreme(f.oldest_access, ns(item, "st_atime_ns"), min)
+                        f.newest_access = extreme(f.newest_access, ns(item, "st_atime_ns"), max)
+                else:
+                    f.skipped += 1
+                    exclusions[kind.upper()] += 1
+                if request.rate_limit:
+                    while (
+                        delay := clock
+                        + counters["metadata_calls"] / request.rate_limit
+                        - time.monotonic()
+                    ) > 0:
+                        checkpoint()
+                        time.sleep(min(delay, 0.1))
+        except Cancelled:
+            status = "cancelled"
+            reasons["CANCELLED"] += 1
+        except OSError as exc:
+            status = "failed"
+            reasons[reason(exc)] += 1
+        finally:
+            while stack:
+                stack[-1].complete = False
+                finish_frame()
+        if terminal is None:
+            terminal = Frame(".", None, 0, 0, 0)
+            terminal.complete = False
+        summary = terminal.row()
+        if feature:
+            ext = feature.finish(summary["coverage"])
+    finally:
+        if feature:
+            feature.close()
+
+    nodes = [summary] + retained.rows()
+    candidates = terminal.details.rows()
+    first = sum(r["path"] != "." and "/" not in r["path"] for r in nodes)
+    return dict(
+        schema_version=1,
+        job_id=request.job_id,
+        generation=request.generation,
+        result_id=str(uuid4()),
+        revision=1,
+        policy=request.policy.as_dict(),
+        policy_id=request.policy.id,
+        metric_id=request.metric_id(criteria),
+        access_type=access_type,
+        platform=platform.system(),
+        root=request.root,
+        source_scopes=list(request.source_scopes or (request.root,)),
+        status=status,
+        coverage=summary["coverage"],
+        reasons=dict(reasons),
+        exclusions=dict(exclusions),
+        started=reference.isoformat(),
+        ended=utc_now().isoformat(),
+        **snapshot(),
+        summary=summary,
+        nodes=nodes,
+        candidates=candidates,
+        candidate_count=terminal.candidate_count,
+        candidate_bytes=terminal.candidate_bytes,
+        largest_files=biggest.rows(),
+        capacity=cap,
+        criteria=criteria,
+        quota_bytes=request.quota_bytes,
+        scope=dict(
+            traversal_depth=request.traversal_depth,
+            aggregation_depth=request.aggregation_depth,
+            excludes=list(request.excludes),
+            links="excluded",
+            filesystems=boundary_method,
+            size_metric="logical regular file bytes per path",
+        ),
+        profile=request.profile,
+        features=dict(
+            inactivity=bool(criteria["cutoff"]),
+            largest_files=bool(request.largest_files),
+            distribution=shapes,
+            acl=request.acl,
+            identity=request.identity,
+            compatibility=request.compatibility,
+            inventory=bool((request.sink or {}).get("inventory")),
+            listing=bool((request.sink or {}).get("listing")),
+        ),
+        extensions=ext,
+        counters=dict(counters),
+        timestamp_provenance=dict(
+            mtime="stat modification time, signed Unix nanoseconds UTC; includes directory objects",
+            birth="native st_birthtime_ns when available; never inferred from ctime",
+            atime="regular-file st_atime_ns, detailed profiles only; access evidence is limited",
+        ),
+        allocated_size_source="reported st_blocks times 512 bytes per regular path, including repeated hard links",
+        histogram=dict(
+            age_months=list(request.age_months),
+            monthly=periods["monthly"],
+            yearly=periods["yearly"],
+            age_oldest_first=age,
+            size_upper_bounds=[1024, 1 << 20, 10 << 20, 100 << 20, 1 << 30],
+            size=sizes,
+            types=dict(file_types),
+        )
+        if shapes
+        else None,
+        detail=dict(
+            nodes_omitted=eligible_nodes + 1 - len(nodes),
+            first_level_omitted=summary["direct_directories"] - first,
+            candidates_omitted=terminal.candidate_count - len(candidates),
+            candidate_ranking="sample" if terminal.details.byte_capped else "largest",
+            largest_file_ranking="sample" if biggest.byte_capped else "largest",
+        ),
+        finality=(
+            "final_for_completed_scope"
+            if summary["coverage"] == "complete" and status == "completed"
+            else "completed_subtrees_only"
+        ),
+        freshness="sealed observation interval",
+    )

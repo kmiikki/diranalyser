@@ -1,0 +1,158 @@
+"""Immutable requests and calendar/time definitions used by every frontend."""
+
+import json
+import os
+import re
+from calendar import monthrange
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from uuid import uuid4
+
+from .policy import Policy
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def month_shift(date, count):
+    year, month = divmod(date.year * 12 + date.month - 1 + count, 12)
+    return date.replace(year=year, month=month + 1, day=min(date.day, monthrange(year, month + 1)[1]))
+
+
+def date_value(value):
+    if not isinstance(value, str):
+        raise ValueError("Specify a UTC date or ISO timestamp")
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def timestamp_ns(value):
+    return (value - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1) * 1000
+
+
+def cutoff(value, reference):
+    if not value:
+        return None
+    match = re.fullmatch(r"([0-9]{1,4})([ymdw])", value)
+    if match:
+        n = int(match[1])
+        if match[2] in ("m", "y"):
+            return month_shift(reference, -n * (12 if match[2] == "y" else 1))
+        return reference - timedelta(days=n * (7 if match[2] == "w" else 1))
+    return date_value(value)
+
+
+@dataclass(frozen=True)
+class ScanRequest:
+    root: str
+    profile: str = "quick"
+    policy: Policy = field(default_factory=Policy)
+    generation: int = 0
+    job_id: str = field(default_factory=lambda: str(uuid4()))
+    aggregation_depth: int = 2
+    traversal_depth: int | None = None
+    excludes: tuple = ()
+    largest_files: int = 0
+    inactive: str | None = None
+    file_only: bool = False
+    departure: str | None = None
+    waiting_months: int = 4
+    candidate_limit: int = 100
+    max_nodes: int = 4096
+    max_path_bytes: int = 1048576
+    max_frames: int = 64
+    rate_limit: int = 0
+    compatibility: str | None = None
+    projected_root: str | None = None
+    acl: bool = False
+    identity: bool = False
+    directory_service: bool = False
+    distribution: bool = False
+    quota_bytes: int | None = None
+    sink: dict | None = None
+    options: dict = field(default_factory=dict)
+    source_scopes: tuple = ()
+    age_months: tuple = (1, 3, 12, 24, 60, 120)
+
+    def __post_init__(self):
+        if not self.root or self.profile not in ("quick", "inactivity", "detailed", "lifecycle"):
+            raise ValueError("Invalid scope or scan profile")
+        object.__setattr__(self, "root", os.path.abspath(os.fspath(self.root)))
+        for key, low, high in [
+            ("aggregation_depth", 1, 128),
+            ("largest_files", 0, 1000),
+            ("candidate_limit", 0, 1000),
+            ("max_nodes", 1, 50000),
+            ("max_path_bytes", 128, 16 << 20),
+            ("max_frames", 1, 128),
+            ("waiting_months", 0, 1200),
+            ("rate_limit", 0, 10000000),
+        ]:
+            v = getattr(self, key)
+            if type(v) is not int or not low <= v <= high:
+                raise ValueError(f"{key} must be an integer from {low} to {high}")
+        if self.traversal_depth is not None and (
+            type(self.traversal_depth) is not int or self.traversal_depth < 0
+        ):
+            raise ValueError("Invalid traversal depth")
+        if self.quota_bytes is not None and (type(self.quota_bytes) is not int or self.quota_bytes <= 0):
+            raise ValueError("Quota must be a positive integer byte limit")
+        if len(self.excludes) > 128 or any(type(v) is not str or len(v) > 4096 for v in self.excludes):
+            raise ValueError("Invalid exclusion patterns")
+        if (
+            not 0 < len(self.age_months) <= 16
+            or any(type(n) is not int or not 1 <= n <= 1200 for n in self.age_months)
+            or tuple(sorted(set(self.age_months))) != tuple(self.age_months)
+        ):
+            raise ValueError("Age bin boundaries must be strictly increasing calendar months")
+        if self.largest_files and not self.policy.file_findings:
+            raise ValueError("Individual file findings are disabled by policy")
+        if self.identity or self.directory_service:
+            if not self.policy.identity:
+                raise ValueError("Identity resolution is disabled by policy")
+        if self.acl and not self.policy.acl:
+            raise ValueError("ACL acquisition is disabled by policy")
+        if self.sink and not (self.policy.inventory and self.policy.identifiers):
+            raise ValueError("Individual output is disabled by policy")
+        self.criteria(utc_now())
+
+    def criteria(self, reference):
+        value = (
+            self.inactive
+            or self.departure
+            or ("5y" if self.profile in ("inactivity", "lifecycle") else None)
+        )
+        limit = cutoff(value, reference)
+        review = month_shift(date_value(self.departure), self.waiting_months) if self.departure else None
+        return dict(
+            cutoff=limit.isoformat() if limit else None,
+            cutoff_ns=timestamp_ns(limit) if limit else None,
+            reference=reference.isoformat(),
+            rule="file_only" if self.file_only else "files_and_directories",
+            predicate="NO_OBSERVED_MTIME_AT_OR_AFTER_CUTOFF" if limit else None,
+            comparison="strictly_before",
+            departure=self.departure,
+            earliest_review=review.isoformat() if review else None,
+            waiting_months=self.waiting_months if review else None,
+            eligible=(reference >= review) if review else None,
+        )
+
+    def metric_id(self, criteria):
+        doc = [
+            self.root,
+            self.profile,
+            self.traversal_depth,
+            self.excludes,
+            self.age_months,
+            criteria,
+            self.compatibility,
+            self.projected_root,
+            self.distribution,
+            self.acl,
+            self.identity,
+            self.policy.id,
+            "logical-path-bytes:no-follow:same-device:v1",
+        ]
+        return sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
