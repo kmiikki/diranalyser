@@ -1,8 +1,25 @@
 # Acceptance, test evidence and open gates
 
-Local 0.1.6 portable correction. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.1.6 is the first release candidate accepted by the maintainer after manual Linux testing. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
-## 0.1.6 permission selection
+## 0.1.6 release candidate
+
+### Maintainer acceptance on Linux
+
+The maintainer accepted the 0.1.6 portable build from commit `3cb58e3`. The SHA-256 of the ZIP before inclusion of this acceptance record was `83136b669929e501d74c6d95d1e67b41e24712ec379a3f0555d31c6315040951`.
+
+| Manual check | Result |
+|---|---|
+| Identification of the largest directories | PASS |
+| Adjustable permission result limits | PASS |
+| Permission result pagination | PASS |
+| Owner filtering | PASS |
+| OS name resolution | PASS |
+| Optional UID and GID columns | PASS |
+
+Native Windows, NTFS, SMB, real AD/LDAP, Raspberry Pi, enforced server quotas and offline HTML browser interaction remain open.
+
+### Automated permission selection verification
 
 | Priority | Verified workflow |
 |---|---|
