@@ -27,6 +27,8 @@ TOP = (
 MODULES = (
     "__init__",
     "cli",
+    "bundle",
+    "fileview",
     "compatibility",
     "engine",
     "features",
@@ -55,7 +57,17 @@ FILES = (
     *("docs/" + name for name in DOCS),
     *(
         "docs/examples/" + name
-        for name in ("executive.pdf", "storage.png", "findings.png", "reports.png")
+        for name in (
+            "executive.pdf",
+            "standard.pdf",
+            "technical.pdf",
+            "performance.pdf",
+            "summary.json",
+            "manifest.json",
+            "storage.png",
+            "findings.png",
+            "reports.png",
+        )
     ),
     "scripts/smoke.py",
 )

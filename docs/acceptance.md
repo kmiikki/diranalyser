@@ -1,6 +1,23 @@
 # Acceptance, test evidence and open gates
 
-Local 0.1.1 acceptance build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Local 0.1.2 acceptance candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.1.2 acceptance results
+
+The Linux x86-64 suite exercised 78 cases using Python 3.14. One Windows-only native extended-path/DACL case was skipped. The Qt desktop ran offscreen. Native filesystem fixtures were synthetic. Physical Windows, Raspberry Pi, network shares, production identities, enforced quotas and organizational acceptance remain open.
+
+| Area | Evidence |
+|---|---|
+| Storage and Findings | Immediate files, directory/file mtime separation, explicit non-recursive inspection, ordinary grouped collection, retained-data reuse, applicable criteria and exact SI/IEC quota conversion. Listing and report selections survive scan, failure and cancellation. |
+| Large listing | The Qt file dialog opened a generated one-million-row CSV with 100 visible rows. A global minimum-size filter and descending sort found the final twenty records. A separate million-row test checked continuation ordering. Page transitions stream the listing again and may be slower on remote storage. |
+| Output safety | Local in-tree CSV, TSV, nested SQLite and report outputs, exclusion of the current staged files, inclusion of pre-existing files, one observation per bundle, base preference stability, sibling collisions, reduced policy and redaction. An altered original listing aborts the export while preserving the observation and existing files. |
+| Time and identity | Tested real Helsinki zone rules for both sides of the autumn fold, historical winter time, local PDF/HTML output, UTC JSON/extended CSV and collision-safe local names. Verified new Report IDs and a shared Result ID/revision. |
+| Evidence | The four real PDFs share one synthetic lifecycle observation. All 14 pages were rasterized and visually inspected (Executive 2, Standard 5, Technical 5, Performance 2). Separate extracted-text assertions exercise long labels and billion-scale counts. Tests include tamper, missing artifacts, inconsistent IDs and malformed manifests. |
+| Package | Allowlisted ZIP with the example PDFs, JSON, manifest and GUI screenshots. Extracted-package smoke testing exercises Unicode paths, a different working directory, independent checksum and example-manifest verification. |
+
+The fixed-shape Quick adapter observed one million records in 1.133 s (883 thousand records/s) and ten million in 11.243 s (889 thousand/s). Linux in-process peak RSS was 29,404 KiB at both sizes with one retained node. Version 0.1.1 recorded 1.149 s, 11.299 s and 29,060 KiB. On a separate run over 10,000 native files, Quick took 0.0774 s and streaming CSV 0.1163 s including worker startup. Each made 10,100 metadata calls and recorded zero errors. Cache state was unmeasured. The generated benchmark measures the reducer, while the native benchmark includes filesystem and process costs.
+
+For manual acceptance, check local date/offset and directory names on the target OS, immediate-file navigation and readable tables at the intended screen size. Export two bundles into the same approved folder, verify both, inspect the source listing and check the four profiles against the decision being documented. On an authorized share, exercise a read-only destination, connection failure and retry. Repeat on native Windows and Raspberry Pi before platform sign-off.
 
 ## Requirement traceability
 

@@ -12,5 +12,7 @@
   "enrichment": false,
   "persistent_paths": false,
   "exact_csv": false,
-  "mandatory_pseudonymisation": false
+  "mandatory_pseudonymisation": false,
+  "in_scope_output": false,
+  "network_output": false
 }

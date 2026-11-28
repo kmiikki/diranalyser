@@ -32,8 +32,10 @@ def directory_rows(session, path):
     if direct:
         rows.append(
             {
-                "key": None,
-                "label": "Direct files",
+                "key": "\0files",
+                "label": "Files in current directory",
+                "newest_file_mtime_ns": node.get("direct_mtime_ns"),
+                "newest_mtime_ns": node.get("direct_mtime_ns"),
                 "bytes": node["direct_bytes"],
                 "files": direct,
                 "directories": 0,

@@ -143,21 +143,34 @@ class ScanRequest:
         )
 
     def metric_id(self, criteria):
-        doc = [
-            self.root,
-            self.profile,
-            self.traversal_depth,
-            self.excludes,
-            self.age_months,
-            criteria,
-            self.compatibility,
-            self.projected_root,
-            self.distribution,
-            self.acl,
-            self.identity,
-            self.policy.id,
-            "logical-path-bytes:no-follow:same-device:v1",
-        ]
+        # A reference instant affects calendar age semantics only when age data is requested.
+        age = self.distribution or self.profile != "quick" or bool(criteria["cutoff"])
+        doc = dict(
+            version=2,
+            size="regular logical bytes per path",
+            traversal="no-follow/same-filesystem",
+            scope=self.root,
+            profile=self.profile,
+            aggregation_depth=self.aggregation_depth,
+            traversal_depth=self.traversal_depth,
+            excludes=self.excludes,
+            age_months=self.age_months,
+            criteria=criteria if age else None,
+            largest_files=self.largest_files,
+            limits=[self.max_nodes, self.max_frames, self.max_path_bytes, self.candidate_limit],
+            compatibility=[
+                self.compatibility,
+                1,
+                self.projected_root,
+                self.options.get("custom_profile"),
+            ],
+            distribution=self.distribution,
+            acl=self.acl,
+            identity=self.identity,
+            enrichment=self.directory_service,
+            options=self.options,
+            stream_output=bool(self.sink),
+        )
         return sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
 
 

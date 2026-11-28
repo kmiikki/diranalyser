@@ -111,8 +111,9 @@ class OperatorTests(unittest.TestCase):
             validate_directory(approved, [self.root], policy)
             with self.assertRaises(PermissionError):
                 validate_directory(self.folder, [self.root], policy)
+            self.assertEqual(validate_directory(self.root, [self.root], self.policy), self.root)
             with self.assertRaises(ValueError):
-                validate_directory(self.root, [self.root], self.policy)
+                validate_directory(self.root, [self.root], Policy())
             cfg = Settings(self.folder, policy=policy)
             self.assertEqual(output_directory(cfg), Path.cwd())
             cfg.values["output_directory"] = str(approved)
@@ -202,8 +203,12 @@ class OperatorTests(unittest.TestCase):
         self.assertIn("Identified projects", normal.name)
         normal.touch()
         self.assertEqual(name().stem, normal.stem + "-2")
-        self.assertEqual(name(named=False).name, "diranalyser-executive-20261128-143800.pdf")
-        self.assertEqual(name("performance").name, "diranalyser-performance-20261128-143800.pdf")
+        self.assertEqual(
+            name(named=False).name, f"diranalyser-executive-{moment.astimezone():%Y%m%d-%H%M%S}.pdf"
+        )
+        self.assertEqual(
+            name("performance").name, f"diranalyser-performance-{moment.astimezone():%Y%m%d-%H%M%S}.pdf"
+        )
         self.assertTrue(component("CON.txt").startswith("_"))
         self.assertNotIn("/", component("a/<b:*"))
         prefs["custom_stem"] = "🗂" * 150
@@ -324,13 +329,13 @@ class DesktopWorkflow(unittest.TestCase):
             w.fmt.setCurrentText("evidence")
             w.exp_button.click()
             self.wait()
-            bundles = list(self.folder.glob("*-executive-*"))
+            bundles = list(self.folder.glob("diranalyser-Projects-*"))
             self.assertEqual(len(bundles), 1)
             self.assertTrue(verify_evidence(bundles[0]))
             from pypdf import PdfReader
 
             for profile in ("standard", "technical", "performance"):
-                (path,) = self.folder.glob("*-" + profile + "-*.pdf")
+                path = bundles[0] / (profile + ".pdf")
                 reader = PdfReader(path)
                 content = "\n".join(p.extract_text() for p in reader.pages)
                 if profile == "performance":
@@ -341,7 +346,8 @@ class DesktopWorkflow(unittest.TestCase):
                     self.assertIn("Simulation archive", content)
                     self.assertIn(str(self.root), content)
             self.picture("reports")
-            self.assertFalse(w.all_reports.isChecked())
+            self.assertTrue(w.all_reports.isChecked())
+            w.all_reports.setChecked(False)
             w.pseudonym.setChecked(True)
             self.assertNotIn("Documentation", [r["label"] for r in w.model.rows])
             w.fmt.setCurrentText("json")
@@ -370,7 +376,7 @@ class DesktopWorkflow(unittest.TestCase):
         once.mkdir()
 
         def edit(dialog):
-            form = dialog.layout()
+            form = dialog.findChild(QtWidgets.QFormLayout)
             field = next(
                 edit
                 for edit in dialog.findChildren(QtWidgets.QLineEdit)
@@ -415,10 +421,10 @@ class DesktopWorkflow(unittest.TestCase):
         w.list_files.setChecked(True)
         w.start.click()
         self.wait()
-        self.assertFalse(w.list_files.isChecked())
+        self.assertTrue(w.list_files.isChecked())
         (filelist,) = self.folder.glob("*.csv.gz")
         with gzip.open(filelist, "rt", encoding="utf-8-sig", newline="") as stream:
-            records = csv.DictReader(stream, delimiter=";")
+            records = csv.DictReader(stream)
             self.assertEqual(records.fieldnames, ["File", "Size"])
             rows = {row["File"]: int(row["Size"]) for row in records}
         self.assertEqual(rows[str(self.root / special)], 3)
@@ -436,7 +442,7 @@ class DesktopWorkflow(unittest.TestCase):
         self.wait()
         (path,) = self.folder.glob("*-compatibility-*.csv")
         with path.open(encoding="utf-8", newline="") as stream:
-            findings = list(csv.DictReader(stream, delimiter=";"))
+            findings = list(csv.DictReader(stream))
         self.assertTrue(
             any(row["Measurement"] == "component" and int(row["Excess"]) > 0 for row in findings)
         )
@@ -466,6 +472,113 @@ class DesktopWorkflow(unittest.TestCase):
             self.wait()
             (listing,) = self.folder.glob("*.csv")
             with listing.open(newline="") as stream:
-                rows = list(csv.DictReader(stream, delimiter=";"))
+                rows = list(csv.DictReader(stream))
             self.assertEqual(len(rows), 4)
             self.assertTrue(all(Path(row["File"]).is_absolute() for row in rows))
+
+    def test_direct_metadata_navigation_quota_and_analysis_reuse(self):
+        from diranalyser_core.gui import FileDialog, W
+        from diranalyser_core.findings import DIRECTORY_MODES, FILE_MODES
+
+        direct = self.root / "immediate.txt"
+        direct.write_bytes(b"only direct file")
+        os.utime(direct, (1609459200, 1609459200))
+        w = self.win
+        w.start.click()
+        self.wait()
+        direct_row = next(r for r in w.model.rows if r["key"] == "\0files")
+        self.assertEqual(direct_row["newest_mtime_ns"], 1609459200 * 10**9)
+        self.assertNotIn("directory_mtime_ns", direct_row)
+
+        def inspect(view):
+            while view.worker:
+                self.app.processEvents()
+                time.sleep(0.002)
+            self.assertEqual([Path(row[0]).name for row in view.shown], [direct.name])
+            view.reject()
+
+        with (
+            patch.object(W.QMessageBox, "question", return_value=W.QMessageBox.StandardButton.Yes),
+            patch.object(FileDialog, "exec", inspect),
+        ):
+            w.navigate(direct_row["key"])
+        with patch.object(w, "run", side_effect=AssertionError("unrequested scan")):
+            w.find_view.setCurrentText("Size / Quota")
+            w.quota_check.setChecked(True)
+            w.quota_value.setText("1")
+            w.quota_unit.setCurrentText("kB")
+            w.apply_quota()
+            self.assertEqual(w.settings.values["manual_quota"], 1000)
+            self.assertIn("%", w.metrics[-1].text())
+            w.find_view.setCurrentText("File size")
+            self.assertIn("Not collected", w.find_note.text())
+        w.analysis_selection = set((*DIRECTORY_MODES, *FILE_MODES))
+        w.analyse()
+        self.wait()
+        observed = w.last
+        self.assertTrue(observed["histogram"])
+        for feature in ("acl", "identity", "listing", "inventory"):
+            self.assertFalse(observed["features"][feature])
+        with patch.object(w, "run", side_effect=AssertionError("unnecessary scan")):
+            w.analyse()
+            self.assertIs(w.last, observed)
+            self.assertTrue(w.find_table.rowCount())
+
+    def test_million_row_file_dialog_global_filter_and_sort(self):
+        from diranalyser_core.gui import FileDialog
+        from diranalyser_core.reports import _digest
+
+        w = self.win
+        w.start.click()
+        self.wait()
+        listing = self.folder / "million.csv"
+        with listing.open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["File", "Size"])
+            prefix = str(self.root / "Synthetic-")
+            writer.writerows((prefix + str(n), n) for n in range(1_000_000))
+        result = {**w.last, "summary": {**w.last["summary"], "files": 1_000_000}}
+        result["listing_receipt"] = dict(
+            path=str(listing),
+            rows=1_000_000,
+            sha256=_digest(listing),
+            result_id=result["result_id"],
+            revision=result["revision"],
+        )
+        dialog = FileDialog(w, result, self.root, False, False)
+
+        def wait_page():
+            deadline = time.monotonic() + 45
+            while dialog.worker:
+                self.app.processEvents()
+                time.sleep(0.008)
+                self.assertLess(time.monotonic(), deadline)
+
+        wait_page()
+        self.assertEqual(dialog.table.rowCount(), 100)
+        dialog.sort.setCurrentText("Size")
+        dialog.order.setCurrentText("Descending")
+        dialog.minimum.setText("999980")
+        dialog.first()
+        wait_page()
+        self.assertEqual(dialog.shown[0][1], 999999)
+        self.assertEqual(dialog.table.rowCount(), 20)
+        self.assertIn("20 matching", dialog.note.text())
+        dialog.reject()
+
+    def test_failed_cancelled_and_new_source_keep_session_selections(self):
+        w = self.win
+        w.list_files.setChecked(True)
+        w.all_reports.setChecked(True)
+        w.options["rate_limit"] = 1
+        w.start.click()
+        w.cancel_job()
+        self.wait()
+        self.assertEqual(w.last["status"], "cancelled")
+        self.assertTrue(w.list_files.isChecked() and w.all_reports.isChecked())
+        w.address.setText(str(self.root / "missing source"))
+        w.profile.setCurrentText("detailed")
+        w.start.click()
+        self.wait()
+        self.assertNotEqual(w.last["status"], "completed")
+        self.assertTrue(w.list_files.isChecked() and w.all_reports.isChecked())

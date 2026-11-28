@@ -15,7 +15,13 @@ DEFAULTS = dict(
     size_unit="auto",
     size_system="SI",
     largest_files=0,
-    delimiter=";",
+    delimiter=",",
+    extended_listing=False,
+    bundle_subfolder=True,
+    bundle_source=True,
+    bundle_listing=True,
+    open_bundle=False,
+    manual_quota=0,
     rate_limit=0,
     output_directory="",
     report_profile="executive",
@@ -40,9 +46,23 @@ OPTIONS = {
     "profile": {"quick", "inactivity", "detailed", "lifecycle"},
     "size_unit": {"auto", "B", "kB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "PiB"},
     "size_system": {"SI", "IEC"},
-    "delimiter": {",", ";", "\t"},
 }
 RANGES = {"aggregation_depth": (1, 128), "largest_files": (0, 1000), "rate_limit": (0, 10000000)}
+
+
+def valid_delimiter(value):
+    return (
+        isinstance(value, str)
+        and len(value) == 1
+        and (
+            value == "\t"
+            or (value.isprintable() and not value.isalnum() and not value.isspace() and value != '"')
+        )
+    )
+
+
+def listing_extension(values):
+    return (".tsv" if values["delimiter"] == "\t" else ".csv") + (".gz" if values["compression"] else "")
 
 
 def validate(values):
@@ -55,6 +75,10 @@ def validate(values):
             raise ValueError("Select an absolute output directory")
         if key == "custom_stem" and len(value) > 200:
             raise ValueError("Use a shorter custom filename")
+        if key == "delimiter" and not valid_delimiter(value):
+            raise ValueError("Use a single punctuation character or tab as delimiter")
+        if key == "manual_quota" and not 0 <= value <= 2**63 - 1:
+            raise ValueError("Invalid analytical quota")
         if key in OPTIONS and (type(value) is not str or value not in OPTIONS[key]):
             raise ValueError(f"Invalid {key} preference")
         if key in RANGES and (type(value) is not int or not RANGES[key][0] <= value <= RANGES[key][1]):

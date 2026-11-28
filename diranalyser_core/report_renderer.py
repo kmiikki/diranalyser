@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import html
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -17,7 +18,7 @@ def formatted(value):
     if type(value) is int:
         return f"{value:,}"
     if type(value) is float:
-        return f"{value:,.2f}"
+        return f"{value:.7g}" if 0 < abs(value) < 0.01 else f"{value:,.2f}"
     return str(value)
 
 
@@ -30,12 +31,46 @@ def human_size(value):
         value /= 1000
 
 
-def utc_time(ns):
+def local_time(value):
+    """Convert each aware instant using the operating system's rules for that date."""
     from datetime import datetime, timezone
 
-    if ns is None:
+    if value is None or value == "":
         return "Unavailable"
-    return datetime.fromtimestamp(ns // 10**9, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, int):
+        from datetime import timedelta
+
+        value = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=value // 10**9)
+    elif isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    if value.tzinfo is None:
+        raise ValueError("A timestamp must have a timezone")
+    local = value.astimezone()
+    offset = local.strftime("%z")
+    value = offset[:3] + ":" + offset[3:5] + (":" + offset[5:] if len(offset) > 5 else "")
+    return f"{local:%Y-%m-%d %H:%M:%S %Z} (UTC{value})"
+
+
+def display_value(key, value):
+    if (
+        key
+        in {
+            "started",
+            "ended",
+            "generated_at",
+            "reference",
+            "cutoff",
+            "earliest_review",
+            "departure",
+            "cutoff_ns",
+            "reference_ns",
+            "departure_ns",
+        }
+        or key.endswith("_mtime_ns")
+        or key == "mtime_ns"
+    ):
+        return local_time(value)
+    return formatted(value)
 
 
 def criteria_text(criteria):
@@ -52,9 +87,9 @@ def criteria_text(criteria):
     ]
     if criteria.get("cutoff"):
         objects = "files" if criteria["rule"] == "file_only" else "files and directories"
-        lines.append(f"Review {objects} modified strictly before {criteria['cutoff']}.")
+        lines.append(f"Review {objects} modified strictly before {local_time(criteria['cutoff'])}.")
     if criteria.get("earliest_review"):
-        lines.append("Earliest review: " + criteria["earliest_review"] + ".")
+        lines.append("Earliest review: " + local_time(criteria["earliest_review"]) + ".")
     return " ".join(lines)
 
 
@@ -95,9 +130,11 @@ def chart_data(view, kind):
         return title, unit, list(view[field].items())
     if kind in ("monthly", "yearly"):
         return (
-            f"{kind.title()} file mtime distribution",
+            f"{kind.title()} file mtime distribution ("
+            + ("local calendar" if view.get("local_period_bytes") else "UTC calendar")
+            + ")",
             "Observed logical bytes",
-            sorted(view["period_bytes"][kind].items(), reverse=True),
+            sorted((view.get("local_period_bytes") or view["period_bytes"])[kind].items(), reverse=True),
         )
     if kind == "branch-age":
         return (
@@ -339,11 +376,31 @@ def pdf_file(v, path):
     )
 
     def table(rows, widths, header=True):
+        # Allocate measured width for numeric cells before laying out wrapped text.
+        widths = list(widths)
+        for col, w in enumerate(widths):
+            samples = [
+                str(row[col])
+                for row in rows[1:]
+                if re.fullmatch(r"[0-9][0-9,.]*(?: %|%)?", str(row[col]))
+            ]
+            need = max((pdfmetrics.stringWidth(v, "Evidence", 8) + 13 for v in samples), default=0)
+            if need > w:
+                donor = max((i for i in range(len(widths)) if i != col), key=widths.__getitem__)
+                extra = min(need - w, max(0, widths[donor] - 65))
+                widths[col] += extra
+                widths[donor] -= extra
+
+        def cell(value, header):
+            if not header and re.fullmatch(r"[0-9][0-9,.]*(?: %|%)?", str(value)):
+                return Paragraph(
+                    safe(value),
+                    ParagraphStyle("numeric", parent=styles["cell"], alignment=2, splitLongWords=0),
+                )
+            return p(str(value), "th" if header else "cell")
+
         t = LongTable(
-            [
-                [p(str(s), "th" if header and ix == 0 else "cell") for s in row]
-                for ix, row in enumerate(rows)
-            ],
+            [[cell(s, header and ix == 0) for s in row] for ix, row in enumerate(rows)],
             colWidths=widths,
             repeatRows=int(header),
             splitByRow=1,
@@ -373,10 +430,16 @@ def pdf_file(v, path):
     if v["profile"] == "performance":
         story += [
             p(v["interpretation"]),
+            p(
+                "Logical size: "
+                + human_size(v["logical_bytes"])
+                + ". Average elapsed time per object is derived from the total duration and population.",
+                "small",
+            ),
             table(
                 [("Metric", "Value")]
                 + [
-                    (heading(k), formatted(val))
+                    (heading(k), display_value(k, val))
                     for section, k, val in items(v)
                     if section == "Observation"
                     and k not in {"interpretation", "schema_version", "profile", "status", "coverage"}
@@ -386,7 +449,16 @@ def pdf_file(v, path):
         ]
         story += [
             p("Capability selection", "h"),
-            p(", ".join(k for k, val in v["features"].items() if val) or "Core metadata only"),
+            p(", ".join(heading(k) for k, val in v["features"].items() if val) or "Core metadata only"),
+        ]
+        story += [
+            p("Scope and limits", "h"),
+            p(
+                "Exclusions: "
+                + (", ".join(f"{heading(k)} {n:,}" for k, n in v["exclusions"].items()) or "none")
+                + ". Collection limits: "
+                + (", ".join(f"{heading(k)} {n:,}" for k, n in v["limits"].items()) or "unknown")
+            ),
         ]
         if v["file_size_counts"]:
             story += [
@@ -398,14 +470,14 @@ def pdf_file(v, path):
     else:
         story += [
             p(f"{v['finality'].capitalize()}. Scope: {shorten(v['scope'], 480)}"),
-            p(f"Observed {v['started'] or 'unknown'} to {v['ended'] or 'unknown'} (UTC).", "small"),
+            p(f"Observed {local_time(v['started'])} to {local_time(v['ended'])}.", "small"),
         ]
         totals = v["totals"]
         story += [
             p("Observed storage", "h"),
             table(
                 [
-                    ("Logical bytes", "Regular files", "Descendant directories"),
+                    ("Logical size (SI)", "Regular files", "Descendant directories"),
                     (
                         human_size(totals["logical_bytes"]),
                         formatted(totals["files"]),
@@ -425,6 +497,22 @@ def pdf_file(v, path):
                 "small",
             ),
         ]
+        quota = v["quota_bytes"]
+        if quota:
+            story.append(
+                p(
+                    f"Size / Quota: {human_size(totals['logical_bytes'])} / {human_size(quota)} ({totals['logical_bytes'] / quota:.2%}). Manual analytical target."
+                )
+            )
+        story.append(p("Analysis duration: " + formatted(v["elapsed_seconds"]) + " seconds."))
+        if v.get("compatibility_rules"):
+            story.append(
+                p(
+                    "Compatibility findings: "
+                    + ", ".join(f"{heading(k)} ({n:,})" for k, n in v["compatibility_rules"].items()),
+                    "small",
+                )
+            )
         chart_title, unit, data = chart_data(v, "size")
         data = data[:5]
         story += [p(chart_title, "h")]
@@ -470,6 +558,11 @@ def pdf_file(v, path):
                 + formatted(v["candidate_count"])
                 + ". Observed candidate logical bytes: "
                 + human_size(v["candidate_logical_bytes"])
+                + (
+                    ". Review: " + ", ".join(shorten(r["label"], 50) for r in v["candidates"][:3])
+                    if v["profile"] == "executive" and v["candidates"]
+                    else ""
+                )
                 + "."
             ),
             p(
@@ -490,14 +583,30 @@ def pdf_file(v, path):
         ]
         audit = [
             ("Report ID", v["report_id"]),
-            ("Result ID / revision", f"{v['result_id']} / {v['revision']}"),
-            ("Schema / application", v["schema_version"] + " / " + v["application_version"]),
-            ("Report generated (UTC)", v["generated_at"]),
-            ("Policy / metrics", v["policy_id"] + " / " + v["metric_id"]),
+            ("Result ID", v["result_id"]),
+            ("Result revision", v["revision"]),
+            ("Report schema", v["schema_version"]),
+            ("Application version", v["application_version"]),
+            ("Observation started (local)", local_time(v["started"])),
+            ("Observation completed (local)", local_time(v["ended"])),
+            ("Report generated (local)", local_time(v["generated_at"])),
+            ("Policy identifier (SHA-256)", v["policy_id"]),
+            ("Metric definition identifier (SHA-256)", v["metric_id"]),
+            ("Observation policy profile", v.get("policy_profile", "Unknown")),
+            ("Policy source", v.get("policy_source", "Unknown")),
+            (
+                "Effective policy permissions",
+                ", ".join(
+                    heading(k) + " " + ("permitted" if on else "restricted")
+                    for k, on in v.get("policy_permissions", {}).items()
+                )
+                or "Unknown",
+            ),
             (
                 "Observation status",
-                v["status"] + " / " + v["coverage"] + " / " + v["freshness"] + " / " + v["finality"],
+                v["status"],
             ),
+            ("Coverage", v["coverage"] + " · " + v["freshness"] + " · " + v["finality"]),
             ("Analysis duration (seconds)", formatted(v.get("elapsed_seconds"))),
             ("Age at export (seconds)", formatted(v["age_seconds_at_export"])),
             (
@@ -537,13 +646,50 @@ def pdf_file(v, path):
             ),
             ("Configured limit (bytes)", formatted(v["quota_bytes"])),
         ]
+        audit.append(
+            (
+                "Metric definition",
+                "Regular-file logical bytes per path. Directory counts exclude the scope root. Reference: "
+                + local_time(v["criteria"].get("reference"))
+                + ".",
+            )
+        )
+        if v["profile"] == "technical":
+            story += [
+                p("Collection methods and reproducibility", "h"),
+                p(
+                    "Iterative metadata traversal counts regular files per path and descendant directories. Symbolic links and mount boundaries are excluded. Times are displayed in the system time zone with the offset at each instant. File contents were not read."
+                ),
+                p(
+                    f"Exact logical bytes: {totals['logical_bytes']:,}. Compatibility profile: {v.get('compatibility_profile') or 'not selected'}; rule set version 1. Measurements distinguish Unicode code points, native bytes and UTF-16 units."
+                ),
+                p(
+                    "Collection limits: "
+                    + ", ".join(f"{heading(k)} {n:,}" for k, n in v.get("effective_limits", {}).items()),
+                    "small",
+                ),
+            ]
+        if v["profile"] != "executive":
+            metrics = v.get("performance_metrics", {})
+            keys = (
+                list(metrics)
+                if v["profile"] == "technical"
+                else ["files_per_second", "directories_per_second", "objects_per_second"]
+            )
+            story += [
+                p("Metadata processing rates", "h"),
+                p("Rates use elapsed wall seconds including recorded pauses."),
+                p(" · ".join(f"{heading(k)}: {formatted(metrics.get(k))}" for k in keys)),
+            ]
         story.append(table([("Field", "Observed value")] + audit, [width * 0.31, width * 0.69]))
         for field, title_ in (
             ("branches", "Directory summary"),
             ("candidates", "Candidate branches"),
             ("largest_files", "Largest files"),
         ):
-            if not v[field]:
+            if v["profile"] == "executive" and field != "branches":
+                continue
+            if not v[field] and field != "branches":
                 continue
             rows = [
                 (
@@ -551,21 +697,79 @@ def pdf_file(v, path):
                     human_size(r["logical_bytes"]),
                     formatted(r["files"]),
                     formatted(r["directories"]),
-                    utc_time(r.get("newest_mtime_ns")),
+                    local_time(r.get("newest_mtime_ns")),
                     r["coverage"],
                 )
                 for r in v[field]
             ]
+            if field == "branches":
+                direct = totals["direct_files"]
+                logical = totals["direct_bytes"]
+                if direct:
+                    rows.append(
+                        (
+                            "Files in current directory",
+                            human_size(logical),
+                            formatted(direct),
+                            "—",
+                            local_time(v.get("direct_mtime_ns")),
+                            "observed",
+                        )
+                    )
+                other = totals["logical_bytes"] - logical - sum(r["logical_bytes"] for r in v[field])
+                missing = totals["files"] - direct - sum(r["files"] for r in v[field])
+                remaining = totals["directories"] - sum(r["directories"] + 1 for r in v[field])
+                amounts = [r["logical_bytes"] for r in v[field]] + ([logical] if direct else [])
+                if other or missing or remaining:
+                    rows.append(
+                        (
+                            "Other observed branches",
+                            human_size(other),
+                            formatted(missing),
+                            formatted(remaining),
+                            "—",
+                            "omitted",
+                        )
+                    )
+                    amounts.append(other)
+                rows = [
+                    (
+                        r[0],
+                        r[1]
+                        + " ("
+                        + (f"{n / totals['logical_bytes']:.1%}" if totals["logical_bytes"] else "—")
+                        + ")",
+                        *r[2:],
+                    )
+                    for r, n in zip(rows, amounts)
+                ]
+            if field == "largest_files":
+                listing = [("Relative path", "Logical size", "Modified (local)")] + [
+                    (r[0], r[1], r[4]) for r in rows
+                ]
+                story.extend(
+                    [p(title_, "h"), table(listing, [width * 0.49, width * 0.16, width * 0.35])]
+                )
+                continue
+            if v["profile"] == "executive" and field == "branches":
+                compact = [("Directory", "Logical size and share", "Files", "Directories")] + [
+                    r[:4] for r in rows
+                ]
+                story[decision_table_index:decision_table_index] = [
+                    p(title_, "h"),
+                    table(compact, [width * f for f in (0.43, 0.25, 0.16, 0.16)]),
+                ]
+                continue
             section = [
                 p(title_, "h"),
                 table(
                     [
                         (
                             "Relative path",
-                            "Logical bytes (SI)",
+                            "Logical size (SI)",
                             "Files",
                             "Dirs",
-                            "Latest mtime (UTC)",
+                            "Latest mtime (local)",
                             "Coverage",
                         )
                     ]
@@ -577,6 +781,53 @@ def pdf_file(v, path):
                 story[decision_table_index:decision_table_index] = section
             else:
                 story.extend(section)
+        if v["profile"] != "executive":
+            story += [
+                p("Operational findings", "h"),
+                p(
+                    f"Candidate directories matching the activity rule: {formatted(v['candidate_count'])}. Displayed: {len(v['candidates'])}. Listed paths are bounded. Complete listings are separate explicitly generated artifacts."
+                ),
+            ]
+            for name, mapping in (
+                ("File size distribution", v["size_bins"]),
+                ("File age distribution", v["age_count_bins"]),
+                (
+                    "Modification month (logical size)",
+                    {
+                        k: human_size(n)
+                        for k, n in (v.get("local_period_bytes") or v["period_bytes"])["monthly"].items()
+                    },
+                ),
+            ):
+                if mapping:
+                    story += [
+                        p(name, "h"),
+                        table(
+                            [("Band", "Observed value")]
+                            + [(k, formatted(n)) for k, n in list(mapping.items())[:30]],
+                            [width * 0.55, width * 0.45],
+                        ),
+                    ]
+            if v.get("directory_age_counts"):
+                counts = v["directory_age_counts"]
+                story += [
+                    p("Directory age (own modification time)", "h"),
+                    table(
+                        [("Age", "Directories")]
+                        + list(zip(v["age_count_bins"], reversed(counts[:-1])))
+                        + [("Unknown or future", counts[-1])],
+                        [width * 0.6, width * 0.4],
+                    ),
+                ]
+            if v.get("operational_labels"):
+                story += [
+                    p("Retained object findings", "h"),
+                    table(
+                        [("Measurement", "Object", "Value")]
+                        + [(m, k, n if n is not None else "N/A") for m, k, n in v["operational_labels"]],
+                        [width * 0.32, width * 0.48, width * 0.20],
+                    ),
+                ]
         if v.get("native_permissions"):
             story.append(p("Native permissions · bounded technical detail", "h"))
             rows = [("Object", "Native descriptor (first 450 characters)")]
@@ -586,6 +837,13 @@ def pdf_file(v, path):
             )
             story.append(table(rows, [width * 0.3, width * 0.7]))
     doc.build(story)
+    marker = f"%Diranalyser {v['report_id']} {v['result_id']} {v['revision']}\n".encode("ascii")
+    with path.open("r+b") as stream:
+        stream.seek(-64, 2)
+        tail = stream.read()
+        start = tail.rindex(b"startxref")
+        stream.seek(start - len(tail), 2)
+        stream.write(marker + tail[start:])
 
 
 def html_file(view, path, kind):
@@ -630,8 +888,8 @@ table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{
 {% if limitations %}<p>{{ limitations }}</p><p>{{ next_steps }}</p>{% endif %}
 <h2>{{ chart_title }}</h2>{% if has_data %}<button id="order" type="button">Reverse chart order</button><div id="chart" role="img" aria-label="{{ chart_title }}"></div>{% else %}<p>No applicable observations.</p>{% endif %}
 {% if criteria %}<h2>Scan criteria</h2><p>{{ criteria }}</p>{% endif %}
-{% if directories %}<table><caption>Directories</caption><tr><th>Relative path</th><th>Size</th><th>Files</th><th>Directories</th><th>Latest modification (UTC)</th></tr>
-{% for row in directories %}<tr><td>{{ row.label }}</td><td>{{ human_size(row.logical_bytes) }}</td><td>{{ row.files }}</td><td>{{ row.directories }}</td><td>{{ utc_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
+{% if directories %}<table><caption>Directories</caption><tr><th>Relative path</th><th>Size</th><th>Files</th><th>Directories</th><th>Latest modification (local)</th></tr>
+{% for row in directories %}<tr><td>{{ row.label }}</td><td>{{ human_size(row.logical_bytes) }}</td><td>{{ row.files }}</td><td>{{ row.directories }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
 <table><caption>Observation record</caption><thead><tr><th>Section</th><th>Field</th><th>Value</th></tr></thead><tbody>
 {% for section,key,value in rows %}<tr><td>{{ section }}</td><td>{{ key }}</td><td>{{ value }}</td></tr>{% endfor %}</tbody></table>
 </main>{% if has_data %}<script>{{ library }}</script><script type="application/json" id="chart-values">{{ payload }}</script><script>
@@ -670,23 +928,23 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         criteria=criteria_text(view["criteria"]) if "criteria" in view else "",
         directories=view.get("branches", []),
         human_size=human_size,
-        utc_time=utc_time,
-        rows=((section, heading(k), formatted(val)) for section, k, val in items(view)),
+        local_time=local_time,
+        rows=((section, heading(k), display_value(k, val)) for section, k, val in items(view)),
         library=Markup(get_plotlyjs()) if data else "",
         payload=Markup(js),
     )
     path.write_text(page, encoding="utf-8")
 
 
-def tabular_file(view, fmt, path):
+def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
     def safe(value):
         if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
             return "'" + value
         return value
 
     if fmt == "csv":
-        with path.open("w", encoding="utf-8", newline="") as stream:
-            writer = csv.writer(stream)
+        with path.open("w", encoding=encoding, newline="") as stream:
+            writer = csv.writer(stream, delimiter=delimiter)
             writer.writerow(("Section", "Field", "Value"))
             for row in items(view):
                 writer.writerow(tuple(safe(x) for x in row))

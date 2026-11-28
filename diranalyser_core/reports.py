@@ -16,6 +16,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .output import publish_file as _publish_file
 from .policy import check_output
 
 SCHEMA = "diranalyser.report/1"
@@ -155,7 +156,52 @@ def _performance(result):
     seconds = _number(result.get("elapsed_seconds"))
     files = _number(summary.get("files"), integer=True)
     dirs = _number(summary.get("directories"), integer=True)
+    from . import __version__
+
+    paused = _number(result.get("paused_seconds"))
+    active = max(0, seconds - paused) if seconds is not None and paused is not None else None
+    objects = files + dirs if files is not None and dirs is not None else None
+    exclusions = result.get("exclusions", {})
     return {
+        "application_version": __version__,
+        "started": _time(result.get("started")),
+        "ended": _time(result.get("ended")),
+        "architecture": _enum(
+            platform.machine().lower(), {"amd64", "x86_64", "aarch64", "arm64", "armv7l", "i686"}
+        ),
+        "storage_protocol": _enum(result.get("storage_protocol"), {"SMB", "NFS", "local"}),
+        "cache_condition": "unknown",
+        "paused_seconds": paused,
+        "active_seconds": active,
+        "objects": objects,
+        "objects_per_second": objects / seconds if seconds and objects is not None else None,
+        "elapsed_seconds_per_object": seconds / objects if objects and seconds is not None else None,
+        "average_regular_file_bytes": summary["logical_bytes"] / files if files else None,
+        "scanner_peak_bytes": _number(result.get("scanner_peak_bytes")),
+        "memory_method": (
+            "worker peak working set (bytes)"
+            if result.get("platform") == "Windows"
+            else "worker process high-water RSS (bytes)"
+        )
+        if result.get("scanner_peak_bytes") is not None
+        else "Not measured",
+        "application_peak_bytes": None,
+        "excluded_links": exclusions.get("LINK", 0),
+        "exclusions": {
+            k: exclusions[k]
+            for k in (
+                "LINK",
+                "PATTERN",
+                "DEPTH",
+                "PLACEHOLDER",
+                "FILESYSTEM_BOUNDARY",
+                "SPECIAL",
+                "CURRENT_OUTPUT",
+            )
+            if k in exclusions
+        },
+        "limits": {k: v for k, v in result.get("limits", {}).items() if type(v) is int},
+        "resource_limit_events": result.get("reasons", {}).get("RESOURCE_LIMIT", 0),
         "schema_version": "diranalyser.performance/1",
         "profile": "performance",
         "platform": _enum(result.get("platform", platform.system()), {"Windows", "Linux", "Darwin"}),
@@ -173,7 +219,6 @@ def _performance(result):
         "directories_per_second": dirs / seconds if seconds and dirs is not None else None,
         "access_denied": _number(result.get("access_denied"), integer=True),
         "error_events": _number(result.get("errors"), integer=True),
-        "scope_limit_events": sum(result.get("exclusions", {}).values()),
         "file_size_counts": _histograms(result)[0],
         "interpretation": "Rates describe metadata processing. Actual physical I/O and network throughput were not measured.",
     }
@@ -260,13 +305,25 @@ def _criteria(raw):
     return safe
 
 
-def report_view(result, *, policy, profile="executive", identified=None, quota_bytes=None):
+def report_view(
+    result, *, policy, profile="executive", identified=None, quota_bytes=None, generated_at=None
+):
     """Create a bounded report payload from sealed observations without source filesystem calls."""
     if profile not in PROFILES:
         raise ValueError("Unknown report profile.")
     current, source = _safe_policy(policy), _safe_policy(result.get("policy"))
+    generated = generated_at or datetime.now(timezone.utc)
+    if generated.tzinfo is None:
+        raise ValueError("An export timestamp requires a timezone")
+    generated = generated.astimezone(timezone.utc)
     if profile == "performance":
-        return _performance(result)
+        return {
+            **_performance(result),
+            "generated_at": generated.isoformat(timespec="seconds"),
+            "report_id": str(uuid.uuid4()),
+            "result_id": _identifier(result["result_id"]),
+            "revision": result["revision"],
+        }
     allowed = all(p.get("identifiers") and p.get("identified_reports", True) for p in (current, source))
     if identified is None:
         identified = allowed
@@ -281,7 +338,6 @@ def report_view(result, *, policy, profile="executive", identified=None, quota_b
     quota = result.get("extensions", {}).get("quota", {})
     features = _features(result)
     features["largest_files"] &= bool(source.get("file_findings") and current.get("file_findings"))
-    generated = datetime.now(timezone.utc)
     ended = _time(result.get("ended"))
     detail = result.get("detail", {})
     size_bins, age_counts, age_bytes = _histograms(result)
@@ -410,6 +466,10 @@ def report_view(result, *, policy, profile="executive", identified=None, quota_b
         key: {label: pair[1] for label, pair in histogram.get(key, {}).items()}
         for key in ("monthly", "yearly")
     }
+    view["local_period_bytes"] = {
+        k: {label: pair[1] for label, pair in mapping.items()}
+        for k, mapping in histogram.get("local_periods", {}).items()
+    }
     view["branch_age_bytes"] = []
     if age_counts:
         for node in sorted(branch_nodes, key=lambda row: -row["logical_bytes"])[:limit]:
@@ -484,7 +544,16 @@ def report_view(result, *, policy, profile="executive", identified=None, quota_b
     view["exclusions"] = {
         k: v
         for k, v in result.get("exclusions", {}).items()
-        if k in {"PATTERN", "PLACEHOLDER", "FILESYSTEM_BOUNDARY", "DEPTH", "LINK", "SPECIAL"}
+        if k
+        in {
+            "PATTERN",
+            "PLACEHOLDER",
+            "FILESYSTEM_BOUNDARY",
+            "DEPTH",
+            "LINK",
+            "SPECIAL",
+            "CURRENT_OUTPUT",
+        }
     }
     other = sum(
         _number(v, integer=True) or 0
@@ -506,6 +575,76 @@ def report_view(result, *, policy, profile="executive", identified=None, quota_b
             for k, v in view["additional_findings"].items()
             if k.startswith(("compatibility_", "identity_"))
         }
+    view["performance_metrics"] = {
+        k: v
+        for k, v in _performance(result).items()
+        if k
+        in (
+            "files_per_second",
+            "directories_per_second",
+            "objects_per_second",
+            "elapsed_seconds_per_object",
+            "scanner_peak_bytes",
+            "paused_seconds",
+            "active_seconds",
+        )
+    }
+    from .policy import Policy, from_dict
+
+    observed_policy = from_dict(source)
+    view["policy_profile"] = (
+        "Administration"
+        if observed_policy == Policy.administration()
+        else "Personal"
+        if observed_policy == Policy.personal()
+        else "Restricted or custom"
+    )
+    view["policy_source"] = _enum(
+        result.get("policy_source"), {"built-in", "user-selected", "deployment-required"}
+    )
+    view["policy_permissions"] = {
+        k: bool(current.get(k) and source.get(k))
+        for k in (
+            "identifiers",
+            "file_listing",
+            "inventory",
+            "history",
+            "identity",
+            "enrichment",
+            "acl",
+            "in_scope_output",
+            "network_output",
+            "identified_reports",
+            "persistent_paths",
+        )
+    }
+    view["effective_limits"] = result.get("limits", {}).copy()
+    view["direct_mtime_ns"] = summary.get("direct_mtime_ns")
+    comp = result.get("extensions", {}).get("compatibility", {})
+    view["compatibility_profile"] = comp.get("profile")
+    view["compatibility_rules"] = {k: int(v["objects"]) for k, v in comp.get("rules", {}).items()}
+    view["directory_age_counts"] = (histogram.get("directory_age_counts") or [])[:32]
+    view["operational_labels"] = []
+    if (
+        profile != "executive"
+        and identified
+        and features["largest_files"] is not None
+        and current.get("file_findings")
+        and source.get("file_findings")
+    ):
+        for kind, entries in comp.get("longest_by_kind", {}).items():
+            for length, path in entries[:10]:
+                view["operational_labels"].append(
+                    ["Longest " + kind + " path (code points)", _literal(path), length]
+                )
+        for ext, count in histogram.get("types", {}).items():
+            view["operational_labels"].append(
+                ["File type (regular files)", _literal(ext) or "(no extension)", count]
+            )
+        for row in comp.get("details", [])[:20]:
+            view["operational_labels"].append(
+                ["Compatibility: " + row["rule"], _literal(row.get("path", "Unknown")), row.get("value")]
+            )
     return view
 
 
@@ -570,27 +709,29 @@ def _run_renderer(view, fmt, chart, stage, check):
     return target
 
 
-def _publish_file(source, dest):
-    # The final name is never opened for editing, including when a second writer races us.
-    if os.name == "nt":
-        os.rename(source, dest)
-    else:
-        os.link(source, dest)
-
-
 def _digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _write_view(view, destination, roots, fmt, chart, check, named_bundle=False):
+def _write_view(
+    view,
+    destination,
+    roots,
+    fmt,
+    chart,
+    check,
+    named_bundle=False,
+    artifact_policy=None,
+    csv_options=None,
+):
     if fmt not in FORMATS or chart not in CHARTS:
         raise ValueError("Unknown report format or chart.")
     if fmt == "evidence" and view["profile"] != "executive":
         raise ValueError("Decision evidence requires the Executive profile.")
     dest = Path(destination).absolute()
     if view["profile"] == "performance" and not re.fullmatch(
-        r"(?:diranalyser-)?performance(?:[-_][0-9]+)*\.(?:pdf|html|json|csv|xlsx|png|svg)",
+        r"(?:diranalyser-)?performance(?:-chart)?(?:[-_][0-9]+)*\.(?:pdf|html|json|csv|tsv|xlsx|png|svg)",
         dest.name,
         re.I,
     ):
@@ -599,7 +740,7 @@ def _write_view(view, destination, roots, fmt, chart, check, named_bundle=False)
         if not dest.is_dir():
             raise ValueError("Choose an existing local output directory.")
         dest = dest / ("decision-" + view["report_id"])
-    dest = check_output(dest, roots)
+    dest = check_output(dest, roots, artifact_policy=artifact_policy)
     _cancel(check)
     with tempfile.TemporaryDirectory(
         dir=dest.parent, prefix=".diranalyser-report-partial-"
@@ -641,6 +782,17 @@ def _write_view(view, destination, roots, fmt, chart, check, named_bundle=False)
             if fmt == "json":
                 staged = stage / "summary"
                 staged.write_bytes(_json(view))
+            elif fmt == "csv":
+                from .report_renderer import tabular_file
+                from .settings import valid_delimiter
+
+                prefs = csv_options or {}
+                delimiter = prefs.get("delimiter", ",")
+                encoding = prefs.get("encoding", "utf-8")
+                if not valid_delimiter(delimiter) or encoding not in ("utf-8", "utf-8-sig"):
+                    raise ValueError("Invalid CSV settings")
+                staged = stage / "summary.csv"
+                tabular_file(view, fmt, staged, delimiter, encoding)
             else:
                 staged = _run_renderer(view, fmt, chart, stage, check)
             staged.chmod(0o600)
@@ -661,6 +813,8 @@ def export_report(
     chart="size",
     quota_bytes=None,
     named_bundle=False,
+    receipt=False,
+    csv_options=None,
 ):
     from .policy import from_dict
 
@@ -669,7 +823,7 @@ def export_report(
     view = report_view(
         result, policy=policy, profile=profile, identified=identified, quota_bytes=quota_bytes
     )
-    return _write_view(
+    path = _write_view(
         view,
         destination,
         [result["root"], *result.get("source_scopes", [])],
@@ -677,6 +831,13 @@ def export_report(
         chart,
         cancelled,
         named_bundle,
+        policy.intersect(from_dict(result["policy"])),
+        csv_options=csv_options,
+    )
+    return (
+        ("report", path, {k: view[k] for k in ("report_id", "result_id", "revision")})
+        if receipt
+        else path
     )
 
 
@@ -694,7 +855,11 @@ def verify_evidence(bundle_or_manifest):
     try:
         path = Path(bundle_or_manifest)
         path = path / "manifest.json" if path.is_dir() else path
-        manifest = _read_json(path, 4096)
+        manifest = _read_json(path, 32768)
+        if manifest.get("schema_version") == "diranalyser.bundle/1":
+            from .bundle import verify_manifest
+
+            return verify_manifest(path, manifest)
         if manifest.get("schema_version") != "diranalyser.integrity/1":
             return False
         rows = manifest["artifacts"]
@@ -859,7 +1024,15 @@ def load_view(path, policy):
         )
         _counts(
             data["exclusions"],
-            ("PATTERN", "PLACEHOLDER", "FILESYSTEM_BOUNDARY", "DEPTH", "LINK", "SPECIAL"),
+            (
+                "PATTERN",
+                "PLACEHOLDER",
+                "FILESYSTEM_BOUNDARY",
+                "DEPTH",
+                "LINK",
+                "SPECIAL",
+                "CURRENT_OUTPUT",
+            ),
         )
         _counts(
             data["retained_detail"],
@@ -950,18 +1123,21 @@ def load_view(path, policy):
             if not all(current.get(k) for k in ("identifiers", "acl", "inventory", "file_findings")):
                 data["native_permissions"] = []
         periods = data.setdefault("period_bytes", {"monthly": {}, "yearly": {}})
-        _require(isinstance(periods, dict) and periods.keys() == {"monthly", "yearly"})
-        for period, pattern in (("monthly", r"[0-9]{4}-(?:0[1-9]|1[0-2])"), ("yearly", r"[0-9]{4}")):
-            mapping = periods[period]
-            _require(isinstance(mapping, dict) and len(mapping) <= 8192)
-            _require(
-                all(
-                    (re.fullmatch(pattern, label) or label == "unknown_or_future")
-                    and type(count) is int
-                    and count >= 0
-                    for label, count in mapping.items()
+        for periods in [periods] + (
+            [data["local_period_bytes"]] if data.get("local_period_bytes") else []
+        ):
+            _require(isinstance(periods, dict) and periods.keys() == {"monthly", "yearly"})
+            for period, pattern in (("monthly", r"[0-9]{4}-(?:0[1-9]|1[0-2])"), ("yearly", r"[0-9]{4}")):
+                mapping = periods[period]
+                _require(isinstance(mapping, dict) and len(mapping) <= 8192)
+                _require(
+                    all(
+                        (re.fullmatch(pattern, label) or label == "unknown_or_future")
+                        and type(count) is int
+                        and count >= 0
+                        for label, count in mapping.items()
+                    )
                 )
-            )
         series = data.setdefault("branch_age_bytes", [])
         _require(
             isinstance(series, list)
@@ -988,6 +1164,83 @@ def load_view(path, policy):
                      additional_findings assessment physical_reclaimable_bytes limitations next_steps reasons finality exclusions
                      scope_definition_id history_permitted excluded_patterns period_bytes branch_age_bytes native_permissions protected_scopes""".split()
         )
+        extra = {
+            "policy_source",
+            "policy_permissions",
+            "effective_limits",
+            "performance_metrics",
+            "direct_mtime_ns",
+            "compatibility_profile",
+            "compatibility_rules",
+            "directory_age_counts",
+            "operational_labels",
+        }
+        from .compatibility import PROFILES as TARGETS, EXPLANATIONS
+
+        if "policy_source" in data:
+            _require(
+                data["policy_source"] in {"built-in", "user-selected", "deployment-required", "unknown"}
+            )
+            _fields(data["policy_permissions"], set(current))
+            _require(all(type(v) is bool for v in data["policy_permissions"].values()))
+            _counts(
+                data["effective_limits"],
+                (
+                    "max_nodes",
+                    "max_frames",
+                    "max_path_bytes",
+                    "largest_files",
+                    "rate_limit",
+                    "candidate_limit",
+                ),
+            )
+            _fields(
+                data["performance_metrics"],
+                (
+                    "files_per_second",
+                    "directories_per_second",
+                    "objects_per_second",
+                    "elapsed_seconds_per_object",
+                    "scanner_peak_bytes",
+                    "paused_seconds",
+                    "active_seconds",
+                ),
+            )
+            _require(
+                all(v is None or _number(v) is not None for v in data["performance_metrics"].values())
+            )
+            _require(
+                data["direct_mtime_ns"] is None
+                or _metric_number("direct_mtime_ns", data["direct_mtime_ns"]) is not None
+            )
+            _require(data["compatibility_profile"] is None or data["compatibility_profile"] in TARGETS)
+            _counts(data["compatibility_rules"], EXPLANATIONS)
+            _require(
+                len(data["directory_age_counts"]) <= 32
+                and all(type(n) is int and n >= 0 for n in data["directory_age_counts"])
+            )
+            rows = data["operational_labels"]
+            _require(
+                isinstance(rows, list)
+                and len(rows) <= 128
+                and (data["identified"] or not rows)
+                and all(
+                    isinstance(row, list)
+                    and len(row) == 3
+                    and all(isinstance(v, str) and v == _literal(v) and len(v) <= 32768 for v in row[:2])
+                    and (row[2] is None or _number(row[2], integer=True) is not None)
+                    for row in rows
+                )
+            )
+            if not current.get("file_findings"):
+                rows.clear()
+            allowed.update(extra)
+        if "policy_profile" in data:
+            _require(data["policy_profile"] in {"Administration", "Personal", "Restricted or custom"})
+            allowed.add("policy_profile")
+        if "local_period_bytes" in data:
+            _require(isinstance(data["local_period_bytes"], dict))
+            allowed.add("local_period_bytes")
         _require(data.keys() == allowed)
     except TypeError, KeyError, AttributeError, RecursionError:
         raise ValueError("Invalid or unsupported saved summary.") from None
@@ -1028,6 +1281,8 @@ def export_saved(
             native_permissions=[],
             protected_scopes=[],
         )
+        if "operational_labels" in view:
+            view["operational_labels"] = []
         for key, prefix in (
             ("branches", "Branch"),
             ("candidates", "Candidate"),
@@ -1042,4 +1297,12 @@ def export_saved(
         view["age_seconds_at_export"] = max(
             0, int((now - datetime.fromisoformat(view["ended"])).total_seconds())
         )
-    return _write_view(view, destination, roots, format, chart, cancelled)
+    from dataclasses import replace
+
+    permissions = view.get("policy_permissions", {})
+    effective = replace(
+        policy,
+        in_scope_output=policy.in_scope_output and permissions.get("in_scope_output", False),
+        network_output=policy.network_output and permissions.get("network_output", False),
+    )
+    return _write_view(view, destination, roots, format, chart, cancelled, artifact_policy=effective)

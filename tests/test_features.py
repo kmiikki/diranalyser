@@ -177,8 +177,8 @@ class Storage(unittest.TestCase):
         self.assertEqual({r["size_bytes"] for r in rows}, {1, 3})
         with self.assertRaises(ValueError):
             list_inventory(dbpath, self.work / "denied.csv", Policy())
-        with self.assertRaises(ValueError):
-            list_inventory(dbpath, self.src / "denied.csv", PERSONAL)
+        list_inventory(dbpath, self.src / "authorized.csv", PERSONAL)
+        self.assertTrue((self.src / "authorized.csv").is_file())
         with self.assertRaises(ValueError):
             remove_inventory(dbpath, str(self.src), "not-a-confirmation", PERSONAL)
         remove_inventory(dbpath, str(self.src), result["result_id"], PERSONAL)
@@ -199,7 +199,9 @@ class Storage(unittest.TestCase):
         self.assertEqual(list(self.work.glob("*.partial")), [])
 
     def test_publish_race_and_disk_error(self):
-        req = self.request(sink={"listing": self.work / "new.csv", "inventory": self.work / "new.sqlite"})
+        req = self.request(
+            sink={"listing": self.work / "new.csv", "inventory": self.work / "new.sqlite"}
+        )
         options, handle = prepare_sink(req)
         result = scan(replace(req, sink=options))
         (self.work / "new.sqlite").write_text("unrelated")
@@ -248,7 +250,13 @@ class Storage(unittest.TestCase):
 
     def test_forbidden_paths_and_budget(self):
         with self.assertRaises(ValueError):
-            prepare_sink(self.request(sink={"listing": self.src / "bad.csv"}))
+            prepare_sink(
+                ScanRequest(
+                    str(self.src),
+                    policy=replace(PERSONAL, in_scope_output=False),
+                    sink={"listing": self.src / "bad.csv"},
+                )
+            )
         with self.assertRaises(ValueError):
             prepare_sink(self.request(sink={"listing": self.work / "list.xlsx"}))
         with self.assertRaises(ValueError):

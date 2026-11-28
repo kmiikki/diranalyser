@@ -3,6 +3,7 @@
 import csv
 import glob
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -63,6 +64,7 @@ def _formats(options):
         "bom",
         "absolute_paths",
         "basic",
+        "extended",
         "exact_csv",
         "budget_bytes",
         "retain_partial",
@@ -71,7 +73,7 @@ def _formats(options):
         raise ValueError("Unsupported listing option")
     if any(
         type(options.get(k, False)) is not bool
-        for k in ("absolute_paths", "bom", "retain_partial", "basic", "exact_csv")
+        for k in ("absolute_paths", "bom", "retain_partial", "basic", "extended", "exact_csv")
     ):
         raise ValueError("Invalid listing flag")
     if type(options.get("budget_bytes", 1)) is not int or options.get("budget_bytes", 1) < 1:
@@ -85,12 +87,14 @@ def _formats(options):
     ):
         raise ValueError("Invalid listing columns")
     delimiter = options.get("delimiter", ",")
-    if delimiter not in (",", ";", "\t", "|"):
+    from .settings import valid_delimiter
+
+    if not valid_delimiter(delimiter):
         raise ValueError("Invalid listing delimiter")
     if options.get("resume_from") and ("inventory" not in options or "listing" in options):
         raise ValueError("Resume requires a single new inventory destination")
     name = str(options.get("listing", "")).lower()
-    fmt = next((s for s in (".csv.gz", ".csv", ".tsv", ".jsonl") if name.endswith(s)), None)
+    fmt = next((s for s in (".csv.gz", ".tsv.gz", ".csv", ".tsv", ".jsonl") if name.endswith(s)), None)
     if options.get("listing") and not fmt:
         raise ValueError("File listing formats are CSV, TSV, CSV.gz and JSONL")
     return fmt
@@ -109,9 +113,14 @@ def prepare_sink(request):
         for field in ("listing", "inventory"):
             if field not in options:
                 continue
-            final = check_output(options[field], [request.root, *getattr(request, "source_scopes", ())])
+            final = check_output(
+                options[field],
+                [request.root, *getattr(request, "source_scopes", ())],
+                artifact_policy=request.policy,
+            )
             request.policy.destination(final)
-            _local_destination(final)
+            if field == "inventory":
+                _local_destination(final)
             if final in final_paths or final.exists():
                 raise ValueError("Choose a separate, new output filename for each artifact")
             final_paths.add(final)
@@ -143,6 +152,7 @@ def finish_sink(handle, result, publish):
         return []
     published = []
     retained = []
+    receipt = None
     try:
         counts = (result or {}).get("extensions", {}).get("sink", {})
         row_count = counts.get("rows")
@@ -168,13 +178,24 @@ def finish_sink(handle, result, publish):
                     )
                     db.execute("UPDATE metadata SET document=?", (json.dumps(current),))
             if publish:
-                if os.name == "nt":
-                    os.rename(staged, target)
-                else:
-                    os.link(staged, target)
+                if field == "listing" and result is not None:
+                    with open(staged, "rb") as src:
+                        digest = hashlib.file_digest(src, "sha256").hexdigest()
+                    receipt = dict(
+                        path=target,
+                        sha256=digest,
+                        result_id=result.get("result_id"),
+                        revision=result.get("revision"),
+                        rows=row_count,
+                    )
+                from .output import publish_file
+
+                publish_file(staged, target)
                 published.append((target, dev, ino))
             else:
                 retained.append(staged)
+        if receipt is not None:
+            result["listing_receipt"] = receipt
         return [item[0] for item in published] + retained
     except BaseException:
         for target, dev, ino in published:
@@ -221,6 +242,7 @@ def safe_csv_path(path):
 
 class Listing:
     def __init__(self, stack, path, fmt, options):
+        self.extended = options.get("extended", False)
         self.basic = options.get("basic", False)
         self.exact = options.get("exact_csv", False)
         self.columns = options.get("columns", ["path", "size_bytes"])
@@ -233,7 +255,7 @@ class Listing:
         )
         data = (
             stack.enter_context(gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0))
-            if fmt == ".csv.gz"
+            if fmt.endswith(".gz")
             else raw
         )
         self.text = stack.enter_context(
@@ -246,17 +268,40 @@ class Listing:
         self.jsonl = fmt == ".jsonl"
         if not self.jsonl:
             self.writer = csv.writer(
-                self.text, delimiter="\t" if fmt == ".tsv" else options.get("delimiter", ",")
+                self.text, delimiter="\t" if fmt.startswith(".tsv") else options.get("delimiter", ",")
             )
-            self.writer.writerow(("File", "Size") if self.basic else self.columns)
+            self.writer.writerow(
+                (("File", "Size", "Modified", "Extension") if self.extended else ("File", "Size"))
+                if self.basic
+                else self.columns
+            )
 
     def write(self, path, size, mtime, allocated):
         if self.basic and not self.jsonl:
             # An absolute path cannot start with this marker. Preserve native non-UTF-8
             # POSIX names reversibly without emitting invalid UTF-8 in the CSV stream.
+            ext = os.path.splitext(path)[1].lstrip(".")
             if any(0xDC80 <= ord(c) <= 0xDCFF for c in path):
                 path = "fsbytes:" + os.fsencode(path).hex()
-            self.writer.writerow([path if self.exact else safe_csv_path(path), size])
+            fields = [path if self.exact else safe_csv_path(path), size]
+            if self.extended:
+                stamp = (
+                    (
+                        datetime.fromtimestamp(mtime // 10**9, timezone.utc).strftime(
+                            "%Y-%m-%dT%H:%M:%S"
+                        )
+                        + f".{mtime % 10**9:09d}Z"
+                    )
+                    if mtime is not None
+                    else ""
+                )
+                fields += [
+                    stamp,
+                    (ext if self.exact else safe_csv_path(ext))
+                    if not path.startswith("fsbytes:")
+                    else literal(ext),
+                ]
+            self.writer.writerow(fields)
             return
         name = os.path.basename(path)
         row = dict(
@@ -289,7 +334,11 @@ class InventoryWriter:
         for field in ("listing", "inventory"):
             if field not in options:
                 continue
-            staged = check_output(options[field], [request.root, *getattr(request, "source_scopes", ())])
+            staged = check_output(
+                options[field],
+                [request.root, *getattr(request, "source_scopes", ())],
+                artifact_policy=request.policy,
+            )
             st = os.lstat(staged)
             if (
                 not staged.name.startswith(".diranalyser-")
@@ -563,7 +612,7 @@ def list_inventory(path, destination, policy, options=None):
         if not _complete(meta):
             raise ValueError("Deferred listing requires a complete inventory")
         request = SimpleNamespace(
-            policy=policy,
+            policy=policy.intersect(from_dict(meta["policy"])),
             root=meta["root"],
             source_scopes=meta["source_scopes"],
             sink={**(options or {}), "listing": str(destination)},

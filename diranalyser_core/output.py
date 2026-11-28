@@ -17,7 +17,7 @@ def validate_directory(directory, roots, policy):
     directory = Path(directory).resolve(strict=True)
     if not directory.is_dir():
         raise NotADirectoryError
-    check_output(directory / ".diranalyser-destination-check", roots)
+    check_output(directory / ".diranalyser-destination-check", roots, artifact_policy=policy)
     policy.destination(directory)
     if not os.access(directory, os.W_OK | os.X_OK):
         raise PermissionError
@@ -54,6 +54,14 @@ def component(text):
     return name
 
 
+def report_extension(fmt, delimiter):
+    if fmt == "evidence":
+        return ""
+    if fmt == "csv" and delimiter == "\t":
+        return ".tsv"
+    return ".pdf" if fmt == "chart-pdf" else "." + fmt
+
+
 def filename(directory, root, profile, extension, preferences, identified, moment, reserved=()):
     private = identified and profile != "performance"
     parts = []
@@ -72,7 +80,7 @@ def filename(directory, root, profile, extension, preferences, identified, momen
     if preferences["include_type"] or profile == "performance":
         parts.append(profile)
     if preferences["include_datetime"]:
-        parts.append(moment.strftime(preferences["datetime_format"]))
+        parts.append(moment.astimezone().strftime(preferences["datetime_format"]))
     stem = component("-".join(filter(None, parts))) or "report"
     stem = component(stem.encode("utf-8")[:210].decode("utf-8", "ignore")) or "report"
     for count in range(1, 100001):
@@ -83,11 +91,42 @@ def filename(directory, root, profile, extension, preferences, identified, momen
     raise FileExistsError
 
 
+def publish_file(source, dest):
+    """Publish recorded bytes exclusively, retaining their native object identity."""
+    if os.name == "nt":
+        os.rename(source, dest)
+        return
+    try:
+        os.link(source, dest)
+    except OSError as exc:
+        import sys
+
+        if not sys.platform.startswith("linux") or exc.errno not in (
+            errno.EPERM,
+            errno.EOPNOTSUPP,
+            errno.ENOSYS,
+        ):
+            raise
+        # Some FAT and network mounts support exclusive rename but not hard links.
+        import ctypes
+
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+        if rename is None:
+            raise
+        if rename(-100, os.fsencode(source), -100, os.fsencode(dest), 1) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+
+
 def friendly_error(exc):
     """Return actionable messages without rendering OS paths or arbitrary exception text."""
     message = str(exc).lower()
     code = getattr(exc, "errno", None)
     win = getattr(exc, "winerror", None)
+    if "verification failed" in message or "integrity check failed" in message:
+        return "Evidence verification failed. Review the manifest and original artifacts."
+    if "original listing" in message:
+        return "The original listing is unavailable or has changed. Restore the original or disable listing inclusion and retry."
     if "policy" in message or "restricted" in message:
         return "The active policy restricts this operation. Choose a permitted option or destination."
     if "scope" in message and ("inside" in message or "alias" in message):

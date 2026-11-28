@@ -25,11 +25,29 @@ class Policy:
     persistent_paths: bool = False
     exact_csv: bool = False
     enrichment: bool = True
+    in_scope_output: bool = False
+    network_output: bool = False
     output_roots: tuple | None = None
+
+    def __post_init__(self):
+        if self.output_roots is not None:
+            paths = sorted(set(Path(p).resolve() for p in self.output_roots))
+            object.__setattr__(
+                self,
+                "output_roots",
+                tuple(str(p) for p in paths if not any(a in paths for a in p.parents)),
+            )
 
     @classmethod
     def administration(cls):
-        return cls(identifiers=True, file_listing=True, persistent_paths=True, exact_csv=True)
+        return cls(
+            in_scope_output=True,
+            network_output=True,
+            identifiers=True,
+            file_listing=True,
+            persistent_paths=True,
+            exact_csv=True,
+        )
 
     @classmethod
     def personal(cls):
@@ -56,7 +74,7 @@ class Policy:
                     }
                 )
             )
-        return Policy(
+        merged = Policy(
             output_roots=roots,
             **{
                 f.name: getattr(self, f.name) and getattr(other, f.name)
@@ -64,6 +82,15 @@ class Policy:
                 if f.name != "output_roots"
             },
         )
+
+        object.__setattr__(
+            merged,
+            "_source",
+            "deployment-required"
+            if "deployment-required" in (getattr(self, "_source", None), getattr(other, "_source", None))
+            else "user-selected",
+        )
+        return merged
 
     def destination(self, path):
         if self.output_roots is not None and not any(
@@ -143,6 +170,15 @@ def load_policy(path=None, personal=False):
             required = adjacent
     if required is not None:
         requested = requested.intersect(from_dict(bounded_json(required)))
+    object.__setattr__(
+        requested,
+        "_source",
+        "deployment-required"
+        if required is not None
+        else "user-selected"
+        if path is not None
+        else "built-in",
+    )
     return requested
 
 
@@ -258,11 +294,13 @@ LOCAL_FILESYSTEMS = frozenset(
 )
 
 
-def _local_output(path, sources):
+def _local_output(path, sources, network=False):
     if sys.platform.startswith("linux"):
         entries, _ = mount_view([path, *sources])
         location, *scopes = entries
-        if location is None or location[2] not in LOCAL_FILESYSTEMS:
+        if location is None or location[2] not in (
+            LOCAL_FILESYSTEMS | (NETWORK_TYPES if network else set())
+        ):
             raise ValueError("Select a verified local output destination")
         for scope in scopes:
             if scope is None:
@@ -279,11 +317,13 @@ def _local_output(path, sources):
         if any(target.is_relative_to(_windows_output_namespace(scope)) for scope in sources):
             raise ValueError("Output aliases an analysed Windows scope")
         # DRIVE_UNKNOWN, NO_ROOT_DIR and DRIVE_REMOTE cannot authorize local output.
-        if ctypes.windll.kernel32.GetDriveTypeW(str(path.anchor)) not in (2, 3, 6):
+        if ctypes.windll.kernel32.GetDriveTypeW(str(path.anchor)) not in (
+            (2, 3, 4, 6) if network else (2, 3, 6)
+        ):
             raise ValueError("Select a verified local output drive")
 
 
-def check_output(destination, roots):
+def check_output(destination, roots, *, artifact_policy=None):
     """Require existing resolved parent outside all declared source scopes."""
     path = Path(destination).absolute()
     if not path.name or path.name in (".", ".."):
@@ -293,10 +333,16 @@ def check_output(destination, roots):
     try:
         path = path.parent.resolve(strict=True) / path.name
         sources = [Path(root).resolve(strict=False) for root in roots]
+        if artifact_policy is not None:
+            artifact_policy.destination(path)
+            if artifact_policy.in_scope_output:
+                sources = []
         for resolved in sources:
             if path == resolved or path.is_relative_to(resolved):
                 raise ValueError("Output is inside an analysed scope")
-        _local_output(path, sources)
+        _local_output(path, sources, network=bool(artifact_policy and artifact_policy.network_output))
+    except PermissionError:
+        raise
     except (RuntimeError, OSError) as exc:
         raise ValueError("Cannot verify destination") from exc
     return path

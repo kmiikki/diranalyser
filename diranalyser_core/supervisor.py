@@ -31,10 +31,11 @@ def _worker(request, channel, command, fs):
             raise ValueError("IPC message limit")
         channel.send_bytes(packet)
 
-    next_control_check = 0.0
+    next_control_check = paused_seconds = 0.0
+    pause_start = None
 
     def checkpoint():
-        nonlocal next_control_check
+        nonlocal next_control_check, paused_seconds, pause_start
         now = time.monotonic()
         if now < next_control_check:
             return
@@ -44,11 +45,16 @@ def _worker(request, channel, command, fs):
         while True:
             desired = command.recv_bytes(1)
             event("ack", desired[0])
+            if pause_start is not None and desired != b"\x01":
+                paused_seconds += time.monotonic() - pause_start
+                pause_start = None
             if desired == b"\x02":
                 raise Cancelled
             if desired == b"\x00":
                 event("state", "running")
                 return
+            if pause_start is None:
+                pause_start = time.monotonic()
             event("state", "paused")
             # Block for resume or cancellation while holding the directory iterator.
 
@@ -58,6 +64,24 @@ def _worker(request, channel, command, fs):
         result = scan(
             request, checkpoint, lambda value: event("progress", value), fs, reference=reference
         )
+        result["paused_seconds"] = paused_seconds
+        try:
+            import resource, sys
+
+            result["scanner_peak_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
+                1 if sys.platform == "darwin" else 1024
+            )
+        except ImportError:
+            if os.name == "nt":
+                try:
+                    import psutil
+
+                    result["scanner_peak_bytes"] = psutil.Process().memory_info().peak_wset
+                except ImportError, AttributeError, OSError:
+                    pass
+        if request.sink and "listing" in request.sink:
+            result["listing_extended"] = bool(request.sink.get("extended"))
+            result["listing_delimiter"] = request.sink.get("delimiter", ",")
         value = json.dumps(result, ensure_ascii=True, allow_nan=False).encode()
         if len(value) > _MAX_RESULT:
             raise ValueError("Result exceeds bounded transport")

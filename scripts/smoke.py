@@ -26,6 +26,7 @@ def run(*args):
 if __name__ == "__main__":
     print(run("--version").strip())
     assert json.loads(run("doctor", "--json"))["retention_default"] == "session only"
+    run("verify", APP.parent / "docs" / "examples" / "manifest.json")
     with tempfile.TemporaryDirectory(prefix="diranalyser-smoke-") as temp:
         root = Path(temp, "Synthetic Å tree")
         (root / "Branch").mkdir(parents=True)
@@ -43,6 +44,6 @@ if __name__ == "__main__":
         run("scan", root, "--list-all-files", "--output-directory", temp, "--approve-publication-risk")
         (listing,) = Path(temp).glob("*.csv")
         with listing.open(newline="", encoding="utf-8") as stream:
-            (row,) = csv.DictReader(stream, delimiter=";")
+            (row,) = csv.DictReader(stream)
         assert row == {"File": str(root / "Branch" / "example"), "Size": "4"}
     print("Startup, doctor, identified and pseudonymous quick scans and streaming CSV passed.")

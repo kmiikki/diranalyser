@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.1.2 — local acceptance candidate
+
+- Inspect immediate files and page through complete retained listings. The desktop retains listing and multi-report selections for the session. Findings can collect multiple ordinary statistics in one scan.
+- New installations use comma-delimited listings. Select a delimiter, optional extended UTC metadata, analytical quota and report bundle preferences.
+- Export four distinct PDFs, Executive JSON, a detached manifest and any authorized existing listing into one collision-safe timestamped directory.
+- Display each timestamp in the operating system's local zone with its historical offset. Machine-readable evidence keeps UTC. Reports describe observation identity, coverage, metric definitions, pause time and scanner memory.
+
 ## 0.1.1 — first acceptance corrections
 
 - Default administration sessions show real directory and source labels. Optional pseudonymisation, deployment restrictions, file listing and SQLite retention are independent.

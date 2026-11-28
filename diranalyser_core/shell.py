@@ -83,6 +83,25 @@ class Browser:
             )
 
     def navigate(self, key):
+        if key == "\0files":
+            if (
+                not self.policy.identifiers
+                or not self.policy.identified_reports
+                or not self.policy.file_findings
+                or self.settings.values["pseudonymise"]
+            ):
+                print("Identified file inspection restricted.")
+                return
+            from .fileview import filtered, page, retained_rows
+
+            result = self.session.latest(self.path)
+            rows, count, _ = page(
+                filtered(retained_rows(result, self.policy), Path(self.session.base.root, self.path))
+            )
+            for name, n, *_ in rows:
+                print(printable(name), n, "bytes")
+            print(f"{len(rows)} of {count} files")
+            return
         if key != self.path:
             self.quota = None
         self.path = key
@@ -198,7 +217,9 @@ class Browser:
                 if not prefs["automatic_filename"]:
                     raise ValueError("Specify a filename or enable automatic names")
                 directory = validate_directory(output_directory(self.settings), self.roots, self.policy)
-                ext = "" if p[0] == "evidence" else ".pdf" if p[0] == "chart-pdf" else "." + p[0]
+                from .output import report_extension
+
+                ext = report_extension(p[0], prefs["delimiter"])
                 target = filename(
                     directory, res["root"], profile, ext, prefs, named, datetime.now(timezone.utc)
                 )
@@ -216,6 +237,25 @@ class Browser:
                 != "y"
             ):
                 return
+            if p[0] == "evidence" and profile == "executive":
+                from .bundle import export_bundle
+
+                print(
+                    printable(
+                        export_bundle(
+                            res,
+                            directory,
+                            policy=self.policy,
+                            preferences=prefs,
+                            identified=named,
+                            moment=datetime.now(timezone.utc),
+                            all_reports=False,
+                            fmt="evidence",
+                            quota_bytes=self.quota,
+                        )
+                    )
+                )
+                return
             print(
                 printable(
                     export_report(
@@ -223,6 +263,7 @@ class Browser:
                         target,
                         policy=self.policy,
                         format=p[0],
+                        csv_options=prefs,
                         profile=profile,
                         named_bundle=len(p) == 1 and p[0] == "evidence",
                         quota_bytes=self.quota,

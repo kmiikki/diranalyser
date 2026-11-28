@@ -13,12 +13,12 @@ python diranalyser.py cli
 python diranalyser.py scan "./Synthetic tree" --inactive 5y --largest-files 10
 python diranalyser.py scan "./Synthetic tree" --format evidence --output "./Approved outputs"
 python diranalyser.py scan "./Synthetic tree" --report performance --format json --output "./Approved outputs/performance.json"
-python diranalyser.py verify "./Approved outputs/decision-REPORT-ID"
+python diranalyser.py verify "./Approved outputs/diranalyser-YYYYMMDD-HHMMSS"
 ```
 
-Create the approved output directory separately. Each evidence export gets its own directory and report ID. Scan only authorized sources. Administration is the default profile. Ordinary reports identify the source and its directories when policy permits. Select pseudonymisation for redacted output. Performance Summary always excludes identifying labels. Complete file listings require an explicit action for each scan. Refer to [the operator guide](docs/guide.md), [optional capabilities](docs/optional-capabilities.md) and [report evidence](docs/reports.md).
+Create the approved output directory separately. Each evidence export gets its own directory and report ID. Scan only authorized sources. Administration is the default profile. Ordinary reports identify the source and its directories when policy permits. Select pseudonymisation for redacted output. Performance Summary always excludes identifying labels. The session listing selection applies to subsequent explicit scans until cleared. Refer to [the operator guide](docs/guide.md), [optional capabilities](docs/optional-capabilities.md) and [report evidence](docs/reports.md).
 
-In the desktop window, select **List all files (CSV)** beside **Scan** for a streaming list of absolute paths and byte sizes. On the Reports tab, **Export** uses the displayed output directory. **Export all reports** builds four profiles from the current observation. Set a preferred folder in **Settings → Output and Reporting** and use **Save Settings** to keep it.
+In the desktop window, select **List all files (CSV)** beside **Scan** for a streaming list of absolute paths and byte sizes. On the Reports tab, **Export** uses the displayed output directory. **Export all reports** builds four PDFs and their evidence in one timestamped folder from the current observation. GUI, PDF, HTML and automatic names use system-local time. JSON evidence and extended CSV timestamps use UTC. Set a preferred folder in **Settings → Output and Reporting** and use **Save Settings** to keep it.
 
 Synthetic desktop and report examples are available in [docs/examples](docs/examples).
 

@@ -120,7 +120,7 @@ class Frame:
         self.dir_time = ns(st, "st_mtime_ns")
         self.dir_unknown = int(self.dir_time is None)
         self.newest_dir = self.oldest = self.dir_time
-        self.newest_file = None
+        self.direct_latest = self.newest_file = None
         self.oldest_birth = self.newest_birth = ns(st, "st_birthtime_ns")
         self.birth_missing = int(self.oldest_birth is None)
         self.allocated_observed = self.allocation_missing = 0
@@ -142,6 +142,8 @@ class Frame:
         if mtime is None:
             self.file_unknown += 1
         else:
+            if self.direct_latest is None or mtime > self.direct_latest:
+                self.direct_latest = mtime
             self.newest_file = extreme(self.newest_file, mtime, max)
             self.oldest = extreme(self.oldest, mtime, min)
 
@@ -236,6 +238,7 @@ class Frame:
             direct_files=self.direct_files,
             direct_bytes=self.direct_bytes,
             direct_directories=self.direct_dirs,
+            direct_mtime_ns=self.direct_latest,
             directory_mtime_ns=self.dir_time,
             newest_file_mtime_ns=self.newest_file,
             newest_directory_mtime_ns=self.newest_dir,
@@ -282,6 +285,16 @@ class NativeFS:
             try:
                 records, children = mount_view([os.path.realpath(root)], descendants=True)
                 access = "mounted-network" if records[0] and records[0][2] in NETWORK_TYPES else "local"
+                mount_type = records[0][2] if records[0] else ""
+                self.protocol = (
+                    "NFS"
+                    if mount_type.startswith("nfs")
+                    else "SMB"
+                    if mount_type in {"cifs", "smbfs", "smb3"}
+                    else "local"
+                    if access == "local"
+                    else "unknown"
+                )
                 return children, "mount_table_and_device", access
             except OSError:
                 return set(), "device_only_mount_table_unavailable", "unknown"
@@ -366,6 +379,15 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
     # Valid signed 64-bit nanoseconds span fewer than 7,100 UTC calendar months.
     # One conversion per distinct observed UTC day is unnecessary: cache the last day.
     last_day = last_month = last_year = None
+    local_periods = {"monthly": {}, "yearly": {}}
+    last_second = local_month = None
+    output_ids = set(map(tuple, (request.sink or {}).get("_stage_ids", {}).values()))
+    output_names = {
+        os.path.normcase(os.path.abspath(request.sink[k]))
+        for k in (request.sink or {}).get("_stage_ids", {})
+    }
+    dir_ages = [0] * len(age)
+    depths = Counter()
     feature = None
     cap = None
     stack = []
@@ -427,6 +449,13 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             feature.leave(f.rel, f.complete)
         f.assess(criteria)
         if stack:
+            if shapes:
+                depths[f.depth] += 1
+                dir_ages[
+                    -1
+                    if f.dir_time is None or f.dir_time > now_ns
+                    else bisect.bisect_left(age_bounds, f.dir_time)
+                ] += 1
             if f.depth <= request.aggregation_depth:
                 eligible_nodes += 1
                 retained.add(f.row(), (-f.depth, f.logical_bytes))
@@ -493,6 +522,15 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                 except OSError as exc:
                     reasons[reason(exc)] += 1
                     f.complete = False
+                    continue
+                if output_ids and (
+                    (item.st_ino and (item.st_dev, item.st_ino) in output_ids)
+                    or (
+                        not item.st_ino
+                        and os.path.normcase(os.path.join(request.root, rel)) in output_names
+                    )
+                ):
+                    exclusions["CURRENT_OUTPUT"] += 1
                     continue
                 attr = getattr(item, "st_file_attributes", 0)
                 if attr & (0x1000 | 0x40000 | 0x400000):
@@ -568,7 +606,27 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                                 last_month = f"{last_year}-{date.month:02d}"
                                 last_day = day
                             month, year = last_month, last_year
+                        if ai == len(age) - 1:
+                            local_label = "unknown_or_future"
+                        else:
+                            second = mtime // 10**9
+                            if second != last_second:
+                                local_month = (
+                                    (
+                                        datetime(1970, 1, 1, tzinfo=timezone.utc)
+                                        + timedelta(seconds=second)
+                                    )
+                                    .astimezone()
+                                    .strftime("%Y-%m")
+                                )
+                                last_second = second
+                            local_label = local_month
+                        local_year = (
+                            local_label[:4] if local_label != "unknown_or_future" else local_label
+                        )
                         for bucket in (
+                            local_periods["monthly"].setdefault(local_label, [0, 0]),
+                            local_periods["yearly"].setdefault(local_year, [0, 0]),
                             age[ai],
                             sizes[si],
                             f.age_bins[ai],
@@ -628,8 +686,32 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         revision=1,
         policy=request.policy.as_dict(),
         policy_id=request.policy.id,
+        policy_source=getattr(request.policy, "_source", "built-in"),
+        collection=dict(
+            distribution=shapes,
+            identity=request.identity,
+            directory_service=request.directory_service,
+            largest_files=request.largest_files,
+            compatibility=request.compatibility,
+            projected_root=request.projected_root,
+            options=request.options,
+            inactive=request.inactive or ("5y" if criteria["cutoff"] else None),
+            acl=request.acl,
+        ),
+        limits={
+            key: getattr(request, key)
+            for key in (
+                "max_nodes",
+                "max_frames",
+                "max_path_bytes",
+                "largest_files",
+                "rate_limit",
+                "candidate_limit",
+            )
+        },
         metric_id=request.metric_id(criteria),
         access_type=access_type,
+        storage_protocol=getattr(fs, "protocol", "unknown"),
         platform=platform.system(),
         root=request.root,
         source_scopes=list(request.source_scopes or (request.root,)),
@@ -677,6 +759,9 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         ),
         allocated_size_source="reported st_blocks times 512 bytes per regular path, including repeated hard links",
         histogram=dict(
+            directory_age_counts=dir_ages,
+            directory_depths=dict(depths),
+            local_periods=local_periods,
             age_months=list(request.age_months),
             monthly=periods["monthly"],
             yearly=periods["yearly"],

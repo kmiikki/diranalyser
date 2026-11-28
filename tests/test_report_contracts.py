@@ -210,7 +210,7 @@ class ReportContracts(unittest.TestCase):
         self.assertIn(literal, "\n".join(pages))
         self.assertIn("Collection-87", "\n".join(pages))
         self.assertTrue(any("Directory summary" in text for text in pages))
-        self.assertGreaterEqual(sum("Logical bytes" in p for p in pages), 3)
+        self.assertGreaterEqual(sum("Logical size" in p for p in pages), 3)
 
     def test_html_json_and_performance_exclude_hidden_names(self):
         html = self.export("html").read_text()
@@ -327,7 +327,11 @@ class ReportContracts(unittest.TestCase):
             export_report(self.result, target, policy=PERSONAL, cancelled=lambda: True)
         self.assertFalse(target.exists())
         with self.assertRaises(ValueError):
-            export_report(self.result, self.work / CANARY / "inside.pdf", policy=PERSONAL)
+            export_report(
+                self.result,
+                self.work / CANARY / "inside.pdf",
+                policy=replace(PERSONAL, in_scope_output=False),
+            )
         partial = {
             **self.result,
             "status": "cancelled",

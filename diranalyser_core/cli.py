@@ -134,6 +134,7 @@ def parser():
     scan.add_argument("--inventory", type=Path, help="Explicit new local SQLite inventory")
     scan.add_argument("--listing", type=Path, help="Explicit new CSV/TSV/gzip/JSONL listing")
     scan.add_argument("--list-all-files", action="store_true", help="Use --output for a file listing")
+    scan.add_argument("--extended-listing", action="store_true")
     scan.add_argument("--delimiter")
     scan.add_argument("--columns", help="Comma-separated listing column names")
     scan.add_argument("--bom", action="store_true")
@@ -253,12 +254,18 @@ def make_request(args, policy, settings):
         raise ValueError("Select one activity cutoff")
     if args.quota_file and args.quota_bytes:
         raise ValueError("Select one quota source")
-    quota = args.quota_bytes
+    quota = args.quota_bytes if args.quota_bytes is not None else settings.values["manual_quota"] or None
     if args.quota_file:
         from .features import import_quota
 
         quota = import_quota(args.quota_file, args.path)
-    from .output import filename, output_directory, publication_risk, validate_directory
+    from .output import (
+        filename,
+        output_directory,
+        publication_risk,
+        validate_directory,
+        report_extension,
+    )
     from datetime import datetime, timezone
 
     if args.output and args.output_directory:
@@ -285,7 +292,11 @@ def make_request(args, policy, settings):
     if args.list_all_files:
         if args.listing or args.format or args.chart:
             raise ValueError("Select a separate listing or report export")
-        ext = ".csv.gz" if settings.values["compression"] else ".csv"
+        from .settings import listing_extension
+
+        ext = listing_extension(
+            {**settings.values, "delimiter": args.delimiter or settings.values["delimiter"]}
+        )
         listing, args.output = (
             args.output
             or automatic("filelist", ext, policy.identifiers and not settings.values["pseudonymise"]),
@@ -294,7 +305,7 @@ def make_request(args, policy, settings):
     args.named_bundle = False
     if args.format and not args.output:
         args.named_bundle = args.format == "evidence"
-        ext = "" if args.named_bundle else ".pdf" if args.format == "chart-pdf" else "." + args.format
+        ext = report_extension(args.format, args.delimiter or settings.values["delimiter"])
         args.output = automatic(args.report, ext, args.identified)
     if args.output_directory and not (listing or args.format):
         raise ValueError("Select --list-all-files or an export format")
@@ -321,6 +332,7 @@ def make_request(args, policy, settings):
             delimiter=args.delimiter or settings.values["delimiter"],
             bom=args.bom or settings.values["encoding"] == "utf-8-sig",
             absolute_paths=args.absolute_paths or args.list_all_files,
+            extended=args.extended_listing or settings.values["extended_listing"],
             basic=args.list_all_files and not args.columns,
             exact_csv=args.exact_csv or (settings.values["exact_csv"] and policy.exact_csv),
         )
@@ -534,17 +546,37 @@ def main(argv=None):
         if args.output and not interrupted and result["status"] == "completed":
             from .reports import export_report
 
-            receipt = export_report(
-                result,
-                args.output,
-                policy=policy,
-                profile=args.report,
-                format=args.format or args.output.suffix.lstrip("."),
-                identified=args.identified,
-                chart=args.chart or "size",
-                quota_bytes=request.quota_bytes,
-                named_bundle=args.named_bundle,
-            )
+            if args.format == "evidence" and args.report == "executive":
+                from .bundle import export_bundle
+                from datetime import datetime, timezone
+
+                receipt = export_bundle(
+                    result,
+                    args.output.parent if args.named_bundle else args.output,
+                    policy=policy,
+                    preferences=settings.values,
+                    identified=args.identified,
+                    moment=datetime.now(timezone.utc),
+                    all_reports=False,
+                    fmt="evidence",
+                    quota_bytes=request.quota_bytes,
+                )
+            else:
+                receipt = export_report(
+                    result,
+                    args.output,
+                    policy=policy,
+                    profile=args.report,
+                    format=args.format or args.output.suffix.lstrip("."),
+                    identified=args.identified,
+                    chart=args.chart or "size",
+                    quota_bytes=request.quota_bytes,
+                    named_bundle=args.named_bundle,
+                    csv_options={
+                        **settings.values,
+                        "delimiter": args.delimiter or settings.values["delimiter"],
+                    },
+                )
             print("Report written to " + printable(receipt), file=sys.stderr)
         if interrupted or result["status"] == "cancelled":
             return 130
