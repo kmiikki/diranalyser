@@ -112,12 +112,32 @@ class Browser:
                 print(printable(name), n, "bytes")
             print(f"{len(rows)} of {count} files")
             return
-        if key != self.path:
-            self.quota = None
+        if key == self.path:
+            self.listing()
+            return
+        if self.session.needs_navigation(key):
+            reply = input(
+                "Collect missing directory detail in this branch? "
+                "This may take time. Ctrl+C cancels the scan. [y/N] "
+            )
+            if reply.strip().lower() != "y":
+                return
+            result, _ = wait_job(self.session.navigation_request(key, self.path), quiet=False)
+            if not self.session.integrate(result):
+                from .output import scan_issue
+
+                print(result["status"].title(), scan_issue(result["reasons"]))
+                return
+            from .report_renderer import local_time
+
+            print(
+                f"Branch observation: {local_time(result['started'])} – {local_time(result['ended'])}"
+                f" · {result['coverage']} coverage"
+            )
+        self.quota = None
+        self.session.visit(self.path)
         self.path = key
-        if self.session.children(key) is None:
-            print("Collecting missing directory detail in this branch.")
-            self.scan()
+        self.session.visit(key)
         self.listing()
 
     def execute(self, args):

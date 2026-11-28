@@ -32,7 +32,7 @@ from .permission_selection import ACCOUNT_STATES, LIMITS, MODES, SCOPES, SELECTO
 from .cli import UNITS, size
 from .model import ScanRequest
 from .policy import literal, load_policy
-from .presentation import directory_rows
+from .presentation import storage_rows
 from .output import report_extension
 from .settings import listing_extension
 from .session import Session
@@ -822,6 +822,8 @@ class Window(W.QMainWindow):
             self.inspection_cache
         ) = None
         self.history, self.forward = [], []
+        self.pending_navigation = None
+        self.navigation_cancelled = False
         self.setWindowTitle("Diranalyser")
         self.resize(1130, 740)
         container = W.QWidget()
@@ -895,6 +897,15 @@ class Window(W.QMainWindow):
         self.location = label("Select a source directory")
         self.location.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         bar.addWidget(self.location, 1)
+        self.use_current = button("Use current directory", self.use_current_directory)
+        self.use_current.setToolTip(
+            "Use the currently displayed directory as the source for the next scan."
+        )
+        bar.addWidget(self.use_current)
+        self.storage_observation = label()
+        self.storage_observation.setWordWrap(True)
+        self.storage_observation.hide()
+        grid.addWidget(self.storage_observation)
         self.unit = combo(list(UNITS))
         self.unit.setCurrentText(
             settings.values["size_system"]
@@ -1303,6 +1314,9 @@ class Window(W.QMainWindow):
         ) = None
         self.history.clear()
         self.forward.clear()
+        self.pending_navigation = None
+        self.storage_observation.clear()
+        self.storage_observation.hide()
         self.options.clear()
         self.settings.auto = False
         self.roots.clear()
@@ -1374,7 +1388,8 @@ class Window(W.QMainWindow):
         self.exp_button.setEnabled(not busy and self.last is not None)
         self.pause.setEnabled(self.job is not None)
         self.cancel.setEnabled(busy)
-        self.up.setEnabled(self.current != ".")
+        self.up.setEnabled(not busy and self.current != ".")
+        self.use_current.setEnabled(self.session is not None)
         self.pseudonym.setEnabled(not busy and self.policy.identifiers)
         self.profile.setEnabled(not busy)
         self.timestamps.setEnabled(not busy and self.named_display() and self.policy.file_listing)
@@ -1852,7 +1867,7 @@ class Window(W.QMainWindow):
             self.pause.setText("Resume")
 
     def attempt_failed(self, message):
-        previous = self.session.latest(self.current) if self.session else None
+        previous = self.session.view(self.current)[0] if self.session else None
         scope = literal(previous["root"]) if previous and self.named_display() else "selected scope"
         self.notice(
             str(message)
@@ -1862,7 +1877,7 @@ class Window(W.QMainWindow):
                 else " · No usable observation"
             )
         )
-        self.pending_session = self.pending_inspection = None
+        self.pending_session = self.pending_inspection = self.pending_navigation = None
         self.scan_outputs.clear()
 
     def completed(self, result):
@@ -1872,12 +1887,28 @@ class Window(W.QMainWindow):
             self.notice(f"Scan {result['status']}. Aggregate display restricted by policy.")
             return
         self.last_attempt = {k: result[k] for k in ("status", "coverage", "reasons")}
+        if self.pending_navigation and self.navigation_cancelled:
+            self.attempt_failed("Directory detail collection cancelled.")
+            return
         target = self.pending_session or self.session
         if not Session.usable(result):
             from .output import scan_issue
 
             state = "Source unavailable" if result["status"] == "completed" else result["status"].title()
             self.attempt_failed(state + " · " + scan_issue(result.get("reasons", {})))
+            return
+        if self.pending_navigation:
+            key, move = self.pending_navigation
+            self.pending_navigation = None
+            if target and target.integrate(result):
+                if not self.closing:
+                    self.finish_navigation(key, move)
+                    self.notice(
+                        f"Branch detail collected · {result['coverage']} coverage · "
+                        f"{result['errors']} errors · {local_time(result['ended'])}"
+                    )
+            else:
+                self.attempt_failed("Branch detail did not replace the current navigation view.")
             return
         permission_result = result.get("extensions", {}).get("permissions", {})
         if (
@@ -1943,6 +1974,7 @@ class Window(W.QMainWindow):
     def job_finished(self):
         self.job.deleteLater()
         self.job = None
+        self.pending_navigation = None
         self.activate_pending()
         self.controls()
         if self.pending_inspection and self.last and not self.closing:
@@ -1970,6 +2002,8 @@ class Window(W.QMainWindow):
 
     def cancel_job(self):
         if self.job:
+            if self.pending_navigation:
+                self.navigation_cancelled = True
             self.job.commands.put("cancel")
             self.notice("Cancellation requested")
         if self.exporter:
@@ -2006,30 +2040,67 @@ class Window(W.QMainWindow):
             except (ValueError, OSError) as exc:
                 self.attempt_failed(str(exc))
 
-    def navigate(self, key, record=True):
+    def use_current_directory(self):
+        if self.session and self.session.node(self.current):
+            self.address.setText(str(Path(self.session.base.root, self.current)))
+
+    def navigate(self, key, move="open"):
         if key is None or not self.session or self.job or self.exporter or key == self.current:
             return
         if key == "\0files":
             self.open_files(immediate=True)
             return
-        if record:
+        if self.session.needs_navigation(key):
+            scope = (
+                literal(Path(self.session.base.root, key))
+                if self.named_display()
+                else "the selected directory"
+            )
+            answer = W.QMessageBox.question(
+                self,
+                "Collect directory detail",
+                f"The child directories of {scope} are missing from the session cache. "
+                "Scan this branch to collect its details? This may take time. "
+                "You can cancel while the scan runs.",
+                W.QMessageBox.StandardButton.Yes | W.QMessageBox.StandardButton.No,
+                W.QMessageBox.StandardButton.No,
+            )
+            if answer != W.QMessageBox.StandardButton.Yes:
+                return
+            try:
+                request = self.session.navigation_request(key, self.current)
+                self.pending_navigation = key, move
+                self.navigation_cancelled = False
+                self.run(request)
+                self.notice("Collecting directory detail for this branch…")
+            except (OSError, ValueError) as exc:
+                self.attempt_failed(exc)
+            return
+        self.finish_navigation(key, move)
+
+    def finish_navigation(self, key, move):
+        if move == "back":
+            self.history.pop()
+            self.forward.append(self.current)
+        elif move == "forward":
+            self.forward.pop()
             self.history.append(self.current)
-            del self.history[:-256]
+        else:
+            self.history.append(self.current)
             self.forward.clear()
+        del self.history[:-256]
+        self.session.visit(self.current)
         self.current = key
+        self.session.visit(key)
         self.redraw()
-        if self.session.children(key) is None:
-            self.notice("Child detail was not retained. Select Refresh to scan this directory.")
 
     def back(self):
-        if self.history and not self.job and not self.exporter:
-            self.forward.append(self.current)
-            self.navigate(self.history.pop(), False)
+        if self.history:
+            self.navigate(self.history[-1], "back")
 
     def next(self):
-        if self.forward and not self.job and not self.exporter:
-            self.history.append(self.current)
-            self.navigate(self.forward.pop(), False)
+        if self.forward:
+            self.navigate(self.forward[-1], "forward")
 
     def go_up(self):
         self.navigate(str(PurePosixPath(self.current).parent))
@@ -2039,7 +2110,8 @@ class Window(W.QMainWindow):
             return
         selected = self.chart.key
         self.model.system = self.unit.currentText()
-        all_rows = directory_rows(self.session, self.current)
+        observation, node, children = self.session.view(self.current)
+        all_rows = storage_rows(node, children) if node else []
         if not self.named_display():
             for index, row in enumerate(all_rows, 1):
                 if row["key"] and row["key"] != "\0files":
@@ -2056,8 +2128,17 @@ class Window(W.QMainWindow):
         if selected:
             self.select_key(selected)
         self.chart_options()
-        node = self.session.node(self.current)
         if node:
+            interval = f"{local_time(observation['started'])} – {local_time(observation['ended'])}"
+            freshness = (
+                "Mixed counts after explicit branch refresh"
+                if node["mixed_counts"]
+                else node["freshness"]
+            )
+            self.storage_observation.setText(
+                f"Storage observation · {interval} · {node['coverage']} · {freshness}"
+            )
+            self.storage_observation.show()
             for widget, val in zip(
                 self.metrics,
                 (
@@ -2733,8 +2814,6 @@ class Window(W.QMainWindow):
                     )
                 )
             if mode == "Storage distribution":
-                from .presentation import storage_rows
-
                 buckets = storage_rows(
                     result["summary"],
                     [n for n in result["nodes"] if n["path"] != "." and "/" not in n["path"]],
@@ -3171,7 +3250,8 @@ class Window(W.QMainWindow):
         )
         self.chart.vertical = self.orient.currentText() == "Vertical"
         self.chart.limit = self.topn.value()
-        capacity = (self.last or {}).get("capacity") or {}
+        observation, node, _ = self.session.view(self.current) if self.session else (None, None, [])
+        capacity = (observation or self.last or {}).get("capacity") or {}
         quota = self.settings.values["manual_quota"]
         denom = {
             "Size / Capacity %": capacity.get("total"),
@@ -3179,7 +3259,6 @@ class Window(W.QMainWindow):
             "Size / Quota %": quota,
         }
         if self.chart.chart_metric == "Size / Total %" and self.session:
-            node = self.session.node(self.current)
             self.chart.denominator = node["logical_bytes"] if node else 0
         else:
             self.chart.denominator = (

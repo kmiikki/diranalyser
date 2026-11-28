@@ -75,6 +75,7 @@ class ScanRequest:
     sink: dict | None = None
     options: dict = field(default_factory=dict)
     source_scopes: tuple = ()
+    navigation_anchor: tuple | None = None
     age_months: tuple = (1, 3, 12, 24, 60, 120)
 
     def __post_init__(self):
@@ -210,6 +211,8 @@ class ScanRequest:
             options=self.options,
             stream_output=bool(self.sink),
         )
+        if self.navigation_anchor and self.excludes:
+            doc["exclusion_root"] = self.navigation_anchor[0]
         return sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
 
 

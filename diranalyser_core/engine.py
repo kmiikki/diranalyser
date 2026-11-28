@@ -12,6 +12,7 @@ import sys
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
 from .model import authentication_status, month_shift, timestamp_ns, utc_now
@@ -117,6 +118,7 @@ class Frame:
         self.direct_dirs = self.entries = self.skipped = self.file_unknown = self.dir_unknown = 0
         self.empty_dirs = self.no_file_dirs = 0
         self.complete = True
+        self.direct_complete = True
         self.dir_time = ns(st, "st_mtime_ns")
         self.dir_unknown = int(self.dir_time is None)
         self.newest_dir = self.oldest = self.dir_time
@@ -238,6 +240,7 @@ class Frame:
             direct_files=self.direct_files,
             direct_bytes=self.direct_bytes,
             direct_directories=self.direct_dirs,
+            direct_complete=self.direct_complete and self.iterator is not None,
             direct_mtime_ns=self.direct_latest,
             directory_mtime_ns=self.dir_time,
             newest_file_mtime_ns=self.newest_file,
@@ -280,10 +283,70 @@ class NativeFS:
         and os.open in os.supports_dir_fd
     )
 
+    _navigation_fd = None
+    _navigation_path = None
+
+    def navigation_stat(self, root, anchor):
+        base, base_key, target_key = anchor
+        relative = Path(root).relative_to(base)
+        changed = getattr(errno, "ESTALE", errno.EIO)
+
+        def check(st, key=None):
+            if (
+                not stat.S_ISDIR(st.st_mode)
+                or getattr(st, "st_file_attributes", 0) & 0x400
+                or key
+                and tuple(key) != (st.st_dev, st.st_ino)
+            ):
+                raise OSError(changed, "Navigation directory changed")
+            return st
+
+        if not self.anchored:
+            current = Path(base)
+            first = check(os.lstat(current), base_key)
+            for part in relative.parts:
+                current /= part
+                st = check(os.lstat(current))
+                if first.st_dev and st.st_dev and st.st_dev != first.st_dev:
+                    raise OSError(errno.EXDEV, "Navigation crossed a filesystem boundary")
+            return check(os.lstat(current), target_key)
+
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(base, flags)
+        try:
+            first = check(os.fstat(fd), base_key)
+            if sys.platform.startswith("linux"):
+                resolved = Path(os.readlink(f"/proc/self/fd/{fd}"))
+                _, mounts = mount_view([resolved], descendants=True)
+                if any(parent.as_posix() in mounts for parent in (relative, *relative.parents)):
+                    raise OSError(errno.EXDEV, "Navigation crossed a mount boundary")
+            else:
+                resolved = Path(os.path.realpath(base))
+            for part in relative.parts:
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                if os.fstat(fd).st_dev != first.st_dev:
+                    raise OSError(errno.EXDEV, "Navigation crossed a filesystem boundary")
+            st = check(os.fstat(fd), target_key)
+            self._navigation_path = str(resolved / relative)
+            self._navigation_fd, fd = fd, None
+            return st
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def close_navigation(self):
+        if self._navigation_fd is not None:
+            os.close(self._navigation_fd)
+            self._navigation_fd = self._navigation_path = None
+
     def boundaries(self, root):
         if sys.platform.startswith("linux"):
             try:
-                records, children = mount_view([os.path.realpath(root)], descendants=True)
+                records, children = mount_view(
+                    [self._navigation_path or os.path.realpath(root)], descendants=True
+                )
                 access = "mounted-network" if records[0] and records[0][2] in NETWORK_TYPES else "local"
                 mount_type = records[0][2] if records[0] else ""
                 self.protocol = (
@@ -317,14 +380,25 @@ class NativeFS:
         return os.lstat(root)
 
     def volume(self, root):
+        if self._navigation_fd is not None and hasattr(os, "fstatvfs"):
+            usage = os.fstatvfs(self._navigation_fd)
+            return dict(
+                total=usage.f_blocks * usage.f_frsize,
+                used=(usage.f_blocks - usage.f_bfree) * usage.f_frsize,
+                free=usage.f_bavail * usage.f_frsize,
+            )
         return shutil.disk_usage(root)._asdict()
 
     def open(self, frame, absolute, parent, name, st):
         if self.anchored:
-            fd = os.open(
-                name if parent else absolute,
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                dir_fd=parent.fd if parent else None,
+            fd = (
+                os.dup(self._navigation_fd)
+                if parent is None and self._navigation_fd is not None
+                else os.open(
+                    name if parent else absolute,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=parent.fd if parent else None,
+                )
             )
             frame.fd = fd
             actual = os.fstat(fd)
@@ -398,6 +472,12 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
     eligible_nodes = 0
     ext = {}
     boundaries, boundary_method, access_type = set(), "device_only", "unknown"
+    navigation = request.navigation_anchor
+    exclude_prefix = ""
+    if navigation and request.excludes:
+        relative = Path(request.root).relative_to(navigation[0])
+        if relative.parts:
+            exclude_prefix = relative.as_posix() + "/"
 
     def snapshot():
         elapsed = time.monotonic() - clock
@@ -469,7 +549,11 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
     try:
         try:
             checkpoint()
-            st = fs.root_stat(request.root)
+            st = (
+                fs.navigation_stat(request.root, navigation)
+                if navigation and isinstance(fs, NativeFS)
+                else fs.root_stat(request.root)
+            )
             if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
                 raise OSError(errno.ENOTDIR, "Root must be an ordinary directory")
             root_device = st.st_dev
@@ -508,14 +592,16 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                     entry = None
                 except OSError as exc:
                     reasons[reason(exc)] += 1
-                    f.complete = False
+                    f.complete = f.direct_complete = False
                     entry = None
                 if entry is None:
                     finish_frame()
                     continue
                 f.entries += 1
                 rel = entry.name if f.depth == 0 else f.rel + "/" + entry.name
-                if any(fnmatch.fnmatchcase(rel, pattern) for pattern in request.excludes):
+                if any(
+                    fnmatch.fnmatchcase(exclude_prefix + rel, pattern) for pattern in request.excludes
+                ):
                     exclusions["PATTERN"] += 1
                     f.skipped += 1
                     continue
@@ -524,7 +610,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                     counters["metadata_calls"] += 1
                 except OSError as exc:
                     reasons[reason(exc)] += 1
-                    f.complete = False
+                    f.complete = f.direct_complete = False
                     continue
                 if output_ids and (
                     (item.st_ino and (item.st_dev, item.st_ino) in output_ids)
@@ -667,7 +753,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             reasons[reason(exc)] += 1
         finally:
             while stack:
-                stack[-1].complete = False
+                stack[-1].complete = stack[-1].direct_complete = False
                 finish_frame()
         if terminal is None:
             terminal = Frame(".", None, 0, 0, 0)
@@ -676,6 +762,8 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         if feature:
             ext = feature.finish(summary["coverage"])
     finally:
+        if navigation and isinstance(fs, NativeFS):
+            fs.close_navigation()
         if feature:
             feature.close()
 

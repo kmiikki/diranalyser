@@ -1,6 +1,6 @@
 # Implemented architecture and decisions
 
-Version 0.1.6 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
+Version 0.1.7 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
 
 | Boundary | Implementation and ownership |
 |---|---|
@@ -39,6 +39,10 @@ Version 0.1.6 runs from one source tree. The normative target is the unchanged r
 
 Use acceptance.md as the status ledger. Physical Windows, ARM64, real network credentials, directory service and organizational acceptance require separately authorized environments. Optional content hashing, dependency/usage evidence, PDF/A, cost modelling and full sync/topology analysis are deferred P2. No executor, file-level deletion manifest or deletion register belongs in this project.
 
+
+### Storage navigation
+
+Directory navigation chooses one cached observation for the selected directory and its immediate children. Missing detail can trigger a confirmed, cancellable branch scan. A separate three-observation cache holds these results without replacing explicit analyses or re-reducing ancestor totals. Older branches can be collected again after eviction. The scan preserves the original exclusion scope and stays within the original root and filesystem boundary. On Linux it opens branch components relative to pinned directory handles. The source editor is independent of the active directory. It is changed by explicit input, including **Use current directory**.
 
 ### Permission selection
 

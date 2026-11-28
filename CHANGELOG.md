@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.1.7 — local navigation correction
+
+- Quick and Detailed reopen cached descendants and ask before collecting missing directory detail within the selected branch. Branch observations retain their own interval and preserve earlier analyses.
+- **Use current directory** fills the source field for the next scan. The field keeps that path during navigation, refresh and profile changes.
+
 ## 0.1.6 — local portable correction
 
 - Rank permission results by logical size across the observed scope. Show recursive directory size, individual file size, and the scan root separately.

@@ -1,6 +1,15 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.1.6 is the first release candidate accepted by the maintainer after manual Linux testing. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.1.7 is the local navigation correction to the Linux-tested 0.1.6 release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.1.7 navigation correction
+
+The Linux suite passed 109 of 110 tests. The native Windows fixture was skipped.
+
+- Offscreen Qt tests navigate a 12-level synthetic directory tree with Quick and Detailed, then return to the original root. Back, Forward and Parent reuse available detail. Tests verify scoped requests, independent observations, retained analyses, bounded cache eviction, decline and cancellation.
+- **Use current directory** fills the source editor without a scan. Regression tests retain the copied path through navigation, Parent, Refresh, tab and profile changes, and scan completion. Pressing Scan uses the copied path and selected profile for the new session.
+- Additional checks cover partial cached listings, the traversal-frame limit, original exclusions, interactive CLI confirmation and refusal to open a branch through a replaced symbolic-link ancestor. A separate authorized read-only Linux metadata check reproduced the missing child rows and verified recovery with a targeted scan while preserving the original observation.
+- The fixed-shape one-million-record Quick check retained one node in both versions. Version 0.1.6 took 1.146 s with 29,432 KiB peak RSS. Version 0.1.7 took 1.149 s with 29,632 KiB.
 
 ## 0.1.6 release candidate
 

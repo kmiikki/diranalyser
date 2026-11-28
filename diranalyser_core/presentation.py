@@ -7,10 +7,8 @@ from .cli import printable, size
 
 def directory_rows(session, path):
     """Return selectable child rows and synthetic, non-navigable buckets."""
-    node = session.node(path)
-    if not node:
-        return []
-    return storage_rows(node, session.children(path) or [])
+    _, node, children = session.view(path)
+    return storage_rows(node, children) if node else []
 
 
 def storage_rows(node, children):
