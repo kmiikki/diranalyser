@@ -1,8 +1,20 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.1.8 is the local mount boundary correction to the Linux-tested release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.1.8 is a release candidate accepted by the maintainer after manual Linux testing. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
-## 0.1.8 mount boundary correction
+## 0.1.8 release candidate
+
+### Maintainer acceptance on Linux
+
+The maintainer accepted the 0.1.8 build from commit `d8f84a2` on Linux.
+
+| Manual check | Result |
+|---|---|
+| Unscanned mount points are visible in Storage | PASS |
+| An approved mount scan creates a separate observation | PASS |
+| **Parent** returns to the original directory view from the mounted filesystem | PASS |
+
+### Automated mount boundary verification
 
 The Linux suite passed 116 of 117 tests. The native Windows fixture was skipped.
 
