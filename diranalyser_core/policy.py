@@ -41,6 +41,7 @@ class Policy:
     @classmethod
     def administration(cls):
         return cls(
+            identity=True,
             in_scope_output=True,
             network_output=True,
             identifiers=True,

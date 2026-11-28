@@ -117,6 +117,24 @@ class ScanRequest:
             raise ValueError("ACL acquisition is disabled by policy")
         if self.directory_service and not self.policy.enrichment:
             raise ValueError("Directory enrichment is disabled by policy")
+        if self.compatibility:
+            from .compatibility import Compatibility
+
+            Compatibility(self.compatibility, self.projected_root, self.options)
+        if "inspect_files" in self.options and not (
+            self.policy.identifiers and self.policy.file_findings
+        ):
+            raise PermissionError("Session-only file inspection restricted by policy")
+        if self.options.get("acl_scope", "all") not in ("directories", "all"):
+            raise ValueError("Choose directories or all objects for permission collection")
+        if self.directory_service and self.options.get("ldap_host"):
+            from .identity import ActiveDirectory
+
+            ActiveDirectory(self.options)  # Validates local settings without connecting.
+        if "path_statistics" in self.options:
+            from .compatibility import validate_ranking
+
+            validate_ranking(self.options["path_statistics"])
         if self.sink:
             self.policy.authorize_sink(self.sink)
         self.criteria(utc_now())

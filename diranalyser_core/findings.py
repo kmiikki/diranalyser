@@ -90,6 +90,7 @@ FILE_MODES = (
     "File size",
     "File type",
     "Longest file paths",
+    "Longest components",
     "File compatibility",
 )
 DISTRIBUTIONS = (
@@ -108,6 +109,7 @@ PATH_MODES = (
     "Longest paths",
     "Longest directory paths",
     "Longest file paths",
+    "Longest components",
 )
 
 
@@ -132,10 +134,14 @@ def categories(result, mode, named):
 
     hist = result.get("histogram") or {}
     sizes, ages, amounts = _histograms(result)
-    if mode == "Modification month":
+    if mode in ("Modification month", "Modification year"):
         return [
             (k, v[0], v[1])
-            for k, v in sorted(hist.get("local_periods", hist).get("monthly", {}).items())
+            for k, v in sorted(
+                hist.get("local_periods", hist)
+                .get("monthly" if mode.endswith("month") else "yearly", {})
+                .items()
+            )
         ]
     if mode == "File size":
         return [(k, n, pair[1]) for (k, n), pair in zip(sizes.items(), hist.get("size", []))]
@@ -145,7 +151,10 @@ def categories(result, mode, named):
         raw = hist.get("directory_age_counts", [])
         return [(k, n, None) for k, n in zip(ages, list(reversed(raw[:-1])) + raw[-1:])]
     if mode == "File type" and named:
-        return [(k or "(no extension)", n, None) for k, n in sorted(hist.get("types", {}).items())]
+        return [
+            (k or "(no extension)", n, hist.get("type_bytes", {}).get(k))
+            for k, n in sorted(hist.get("types", {}).items())
+        ]
     if mode == "Directory depth":
         return [
             (str(k), n, None)
@@ -179,13 +188,15 @@ def group_filter(result, mode, group):
                 int(modified[26:29]) if len(modified) == 30 else 0
             )
         unknown = ns is None or ns > timestamp_ns(ref)
-        if mode == "Modification month":
+        if mode in ("Modification month", "Modification year"):
             return (
                 "unknown_or_future"
                 if unknown
-                else date_value(modified).astimezone().strftime("%Y-%m")
+                else date_value(modified)
+                .astimezone()
+                .strftime("%Y-%m" if mode.endswith("month") else "%Y")
                 if "local_periods" in hist
-                else modified[:7]
+                else modified[: 7 if mode.endswith("month") else 4]
             ) == group
         return (
             "unknown or future" if unknown else labels[len(bounds) - bisect.bisect_left(bounds, ns)]

@@ -48,6 +48,8 @@ STATUS = {"completed", "cancelled", "failed", "termination_unresolved"}
 COVERAGE = {"complete", "partial", "unknown"}
 FEATURES = (
     "timestamps",
+    "path_statistics",
+    "directory_service",
     "age",
     "largest_files",
     "file_types",
@@ -151,6 +153,22 @@ def _histograms(result):
     return size_counts, counts, amounts
 
 
+OWNERSHIP_METRICS = (
+    "permissions_owner_count_retained",
+    "permissions_group_count_retained",
+    "permissions_unattributed_owner_objects",
+    "permissions_unattributed_group_objects",
+    "permissions_detail_count",
+    "permissions_access_denied",
+    "permissions_failures",
+    *(
+        f"identity_owned_{state}_{metric}"
+        for state in ("disabled", "expired", "unresolved")
+        for metric in ("objects", "logical_bytes")
+    ),
+)
+
+
 def _performance(result):
     summary = result["summary"]
     seconds = _number(result.get("elapsed_seconds"))
@@ -181,11 +199,29 @@ def _performance(result):
         "memory_method": (
             "worker peak working set (bytes)"
             if result.get("platform") == "Windows"
+            else "Linux worker VmHWM before result transport"
+            if result.get("memory_method") == "Linux worker VmHWM before result transport"
             else "worker process high-water RSS (bytes)"
         )
         if result.get("scanner_peak_bytes") is not None
         else "Not measured",
         "application_peak_bytes": None,
+        "permission_work": {
+            k: v
+            for k, v in result.get("extensions", {}).get("permissions", {}).items()
+            if k
+            in (
+                "scope",
+                "os_resolution_requested",
+                "directory_service_requested",
+                "lookup_budget",
+                "lookup_failures",
+                "lookup_cache_hits",
+                "additional_principal_lookups",
+                "detail_limit",
+                "detail_bytes_limit",
+            )
+        },
         "excluded_links": exclusions.get("LINK", 0),
         "exclusions": {
             k: exclusions[k]
@@ -268,6 +304,16 @@ def _extension_counts(result):
             if key in source:
                 fields[f"{prefix}_{key}"] = _number(source[key], integer=True)
     if acl:
+        for key in ("owner_count_retained", "group_count_retained", "detail_count"):
+            if key in acl:
+                fields["permissions_" + key] = acl[key]
+        for role, n in acl.get("unattributed_objects", {}).items():
+            fields[f"permissions_unattributed_{role}_objects"] = n
+        for key in ("ACCESS_DENIED", "FAILED"):
+            if key in acl.get("acl_status_counts", {}):
+                fields["permissions_" + ("failures" if key == "FAILED" else "access_denied")] = acl[
+                    "acl_status_counts"
+                ][key]
         fields["effective_access"] = "unknown"
     return fields
 
@@ -498,6 +544,80 @@ def report_view(
                     "capped": len(descriptor) > 2048,
                 }
             )
+    gates = ("identifiers", "acl", "inventory", "file_findings")
+    detail_allowed = identified and all(source.get(k) and current.get(k) for k in gates)
+    lookup_allowed = current.get("identity") and source.get("identity")
+    enrichment_allowed = lookup_allowed and current.get("enrichment") and source.get("enrichment")
+    view["permission_scope"] = (
+        permissions.get("scope", "not collected")
+        if current.get("acl") and source.get("acl")
+        else "restricted"
+    )
+    view["permission_detail_status"] = (
+        "not collected"
+        if not permissions
+        else "aggregate management view"
+        if profile == "executive"
+        else "bounded authorized detail"
+        if detail_allowed
+        else "identifiable permission export restricted"
+    )
+    view["principal_summaries"] = []
+    view["identity_evidence"] = []
+    if profile == "technical" and detail_allowed and lookup_allowed:
+        for entry in permissions.get("accounts", [])[:24]:
+            facts = {
+                k: entry[k]
+                for k in ("resolution", "name", "time", "current_process_group_member")
+                if k in entry
+            }
+            if enrichment_allowed:
+                facts.update({k: entry[k] for k in ("account", "enrichment") if k in entry})
+                facts["provider"] = permissions.get("provider", "unknown")
+            view["identity_evidence"].append(
+                [
+                    _literal(entry["type"]),
+                    _literal(str(entry["id"]))[:1024],
+                    _literal(json.dumps(facts, ensure_ascii=True))[:4096],
+                ]
+            )
+
+    if detail_allowed and profile != "executive":
+        for role, entries in permissions.get("ownership", {}).items():
+            for row in sorted(entries, key=lambda r: -r["logical_bytes"])[:8]:
+                identity = row["identity"] if lookup_allowed else {}
+                account = identity.get("account", {}) if enrichment_allowed else {}
+                facts = {
+                    k: identity[k]
+                    for k in ("name", "resolution", "time", "current_process_group_member")
+                    if k in identity
+                }
+                if enrichment_allowed and identity.get("enrichment"):
+                    facts["enrichment"] = identity["enrichment"]
+                if account:
+                    facts["account"] = account
+                matching = [
+                    r["path"] for r in permissions["details"] if r["descriptor"].get(role) == row["id"]
+                ][:3]
+                view["principal_summaries"].append(
+                    dict(
+                        role=role,
+                        identifier=_literal(str(row["id"]))[:1024],
+                        directories=row["directories"],
+                        files=row["files"],
+                        logical_bytes=row["logical_bytes"],
+                        lookup=_literal(json.dumps(facts, ensure_ascii=True))[:2048] if facts else "",
+                        objects=[_literal(v)[:4096] for v in matching],
+                    )
+                )
+    if lookup_allowed and current.get("acl") and source.get("acl"):
+        for state, metrics in permissions.get("owner_impacts", {}).items():
+            if not enrichment_allowed and (
+                state in ("disabled", "expired") or permissions.get("directory_service_requested")
+            ):
+                continue
+            for metric, value in metrics.items():
+                view["additional_findings"][f"identity_owned_{state}_{metric}"] = value
     view["protected_scopes"] = (
         [_literal(path) for path in result.get("source_scopes", [])[:4]] if identified else []
     )
@@ -520,7 +640,10 @@ def report_view(
             "BUDGET_LIMIT",
         ):
             count = permissions.get("identity_status_counts", {}).get(status)
-            if count is not None:
+            if count is not None and (
+                enrichment_allowed
+                or status in ("RESOLVED", "UNRESOLVED", "BUDGET_LIMIT", "PROVIDER_UNAVAILABLE")
+            ):
                 view["additional_findings"]["identity_" + status.lower()] = count
     reason_keys = {
         "ACCESS_DENIED",
@@ -632,11 +755,22 @@ def report_view(
         and current.get("file_findings")
         and source.get("file_findings")
     ):
-        for kind, entries in comp.get("longest_by_kind", {}).items():
-            for length, path in entries[:10]:
+        ranking = result.get("extensions", {}).get("path_statistics", {})
+        for kind, entries in ranking.get("groups", {}).items():
+            for row in entries[:8]:
                 view["operational_labels"].append(
-                    ["Longest " + kind + " path (code points)", _literal(path), length]
+                    [
+                        f"Longest {kind} ({ranking['basis']}, {ranking['unit']})",
+                        _literal(row["path"]),
+                        row["length"],
+                    ]
                 )
+        if not ranking:
+            for kind, entries in comp.get("longest_by_kind", {}).items():
+                for length, path in entries[:10]:
+                    view["operational_labels"].append(
+                        ["Longest " + kind + " path (code points)", _literal(path), length]
+                    )
         for ext, count in histogram.get("types", {}).items():
             view["operational_labels"].append(
                 ["File type (regular files)", _literal(ext) or "(no extension)", count]
@@ -983,6 +1117,9 @@ def load_view(path, policy):
         )
         _require(type(data["history_permitted"]) is bool)
         data["history_permitted"] &= bool(current.get("history"))
+        _require(isinstance(data["features"], dict))
+        for key in ("path_statistics", "directory_service"):
+            data["features"].setdefault(key, False)
         _fields(data["features"], FEATURES)
         _require(
             data["features"].keys() == set(FEATURES)
@@ -1056,6 +1193,7 @@ def load_view(path, policy):
                 "identity_expired",
                 "identity_not_found_in_scope",
                 "identity_budget_limit",
+                *OWNERSHIP_METRICS,
             ),
         )
         _require(findings.get("effective_access", "unknown") == "unknown")
@@ -1106,6 +1244,79 @@ def load_view(path, policy):
                 for scope in scopes
             )
         )
+        _require(
+            data.setdefault("permission_scope", "unknown")
+            in ("directories", "all", "unknown", "restricted", "not collected")
+        )
+        if not current.get("acl"):
+            data["permission_scope"] = "restricted"
+        identities = data.setdefault("identity_evidence", [])
+        _require(
+            isinstance(identities, list)
+            and len(identities) <= 24
+            and (not identities or profile == "technical" and data["identified"])
+        )
+        for row in identities:
+            _require(
+                isinstance(row, list)
+                and len(row) == 3
+                and row[0] in ("user", "group", "sid")
+                and all(isinstance(v, str) and _literal(v) == v and len(v) <= 4096 for v in row)
+            )
+        if not all(
+            current.get(k)
+            for k in ("identifiers", "acl", "inventory", "file_findings", "identity", "enrichment")
+        ):
+            identities.clear()
+        principal_rows = data.setdefault("principal_summaries", [])
+        detail_status = data.setdefault("permission_detail_status", "not collected")
+        _require(
+            detail_status
+            in (
+                "not collected",
+                "aggregate management view",
+                "bounded authorized detail",
+                "identifiable permission export restricted",
+            )
+        )
+        _require(
+            isinstance(principal_rows, list)
+            and len(principal_rows) <= 16
+            and (not principal_rows or data["identified"] and profile != "executive")
+        )
+        for row in principal_rows:
+            _require(
+                isinstance(row, dict)
+                and row.keys()
+                == {"role", "identifier", "directories", "files", "logical_bytes", "lookup", "objects"}
+                and row["role"] in ("owner", "group")
+            )
+            _require(
+                all(
+                    type(row[k]) is int and row[k] >= 0
+                    for k in ("directories", "files", "logical_bytes")
+                )
+            )
+            _require(
+                isinstance(row["objects"], list)
+                and len(row["objects"]) <= 3
+                and all(
+                    isinstance(v, str) and _literal(v) == v and len(v) <= 4096
+                    for v in [row["identifier"], row["lookup"], *row["objects"]]
+                )
+            )
+            if not all(current.get(k) for k in ("identity", "enrichment")):
+                row["lookup"] = ""
+        if not all(current.get(k) for k in ("identifiers", "acl", "inventory", "file_findings")):
+            principal_rows.clear()
+            if detail_status == "bounded authorized detail":
+                data["permission_detail_status"] = "identifiable permission export restricted"
+        if not current.get("enrichment") or not current.get("acl"):
+            for k in list(data["additional_findings"]):
+                if k.startswith(
+                    ("identity_owned_", "identity_disabled", "identity_enabled", "identity_expired")
+                ):
+                    del data["additional_findings"][k]
         native = data.setdefault("native_permissions", [])
         _require(isinstance(native, list) and len(native) <= 40)
         if native:
@@ -1162,7 +1373,7 @@ def load_view(path, policy):
                      criteria features totals capacity quota_bytes branches branch_rows_available display_cap retained_detail
                      candidates candidate_count candidate_logical_bytes largest_files size_bins age_count_bins age_byte_bins
                      additional_findings assessment physical_reclaimable_bytes limitations next_steps reasons finality exclusions
-                     scope_definition_id history_permitted excluded_patterns period_bytes branch_age_bytes native_permissions protected_scopes""".split()
+                     scope_definition_id history_permitted excluded_patterns period_bytes branch_age_bytes native_permissions principal_summaries identity_evidence permission_detail_status permission_scope protected_scopes""".split()
         )
         extra = {
             "policy_source",
@@ -1279,6 +1490,11 @@ def export_saved(
             scope_definition_id=None,
             excluded_patterns=[],
             native_permissions=[],
+            principal_summaries=[],
+            identity_evidence=[],
+            permission_detail_status="identifiable permission export restricted"
+            if view.get("principal_summaries") or view.get("native_permissions")
+            else view.get("permission_detail_status", "not collected"),
             protected_scopes=[],
         )
         if "operational_labels" in view:

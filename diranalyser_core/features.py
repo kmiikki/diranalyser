@@ -110,7 +110,8 @@ def compare_summaries(left, right):
     if left["scope"] != right["scope"] or left["scope_definition_id"] != right["scope_definition_id"]:
         raise ValueError("Saved observation scopes differ")
     complete = all(
-        view.get("coverage") == "complete" and view.get("status") == "completed" for view in (left, right)
+        view.get("coverage") == "complete" and view.get("status") == "completed"
+        for view in (left, right)
     )
 
     def delta(a, b):
@@ -151,7 +152,7 @@ def compare_summaries(left, right):
 
 
 class Features:
-    def __init__(self, request):
+    def __init__(self, request, criteria=None):
         self.request = request
         self.logical_bytes = 0
         self.paths = (
@@ -164,6 +165,27 @@ class Features:
             if request.compatibility
             else None
         )
+        from .compatibility import PathStatistics
+
+        self.ranks = PathStatistics(request) if "path_statistics" in request.options else None
+        self.inspection = request.options.get("inspect_files")
+        self.inspected, self.matches, self.inspection_bytes = [], 0, 0
+        self.match = None
+        self.inspect_before = None
+        if self.inspection is not None:
+            if not request.policy.file_findings or not request.policy.identifiers:
+                raise PermissionError("File inspection restricted by policy")
+            self.inspect_before = (
+                (criteria or {}).get("cutoff_ns")
+                if self.inspection.get("inactive_files")
+                else self.inspection.get("before_ns")
+            )
+            if self.inspection.get("group") is not None:
+                from .findings import group_filter
+
+                self.match = group_filter(
+                    self.inspection, self.inspection["mode"], self.inspection["group"]
+                )
         self.permissions = None
         if request.acl or request.identity or request.directory_service:
             from .permissions import Permissions
@@ -176,6 +198,8 @@ class Features:
             self.output = InventoryWriter(request)
 
     def observe(self, relative_path, absolute_path, st, kind, *, parent_fd=None):
+        if self.ranks:
+            self.ranks.observe(relative_path, absolute_path, kind)
         if self.paths:
             self.paths.observe(relative_path, absolute_path, st, kind)
         if self.permissions:
@@ -184,6 +208,23 @@ class Features:
                 acl_path = f"/proc/self/fd/{parent_fd}/" + relative_path.rpartition("/")[2]
             self.permissions.observe(relative_path, acl_path, st, kind)
         if kind == "file":
+            if self.inspection is not None:
+                from .fileview import stamp
+
+                modified = stamp(getattr(st, "st_mtime_ns", None))
+                row = (absolute_path, st.st_size, modified, os.path.splitext(relative_path)[1].lower())
+                cutoff = self.inspect_before
+                mtime = getattr(st, "st_mtime_ns", None)
+                if (
+                    (not self.match or self.match(row))
+                    and st.st_size >= self.inspection.get("minimum", 0)
+                    and (cutoff is None or mtime is not None and mtime < cutoff)
+                ):
+                    self.matches += 1
+                    cost = len(os.fsencode(absolute_path)) + len(os.fsencode(row[3])) + 96
+                    if len(self.inspected) < 1000 and self.inspection_bytes + cost <= 1 << 20:
+                        self.inspected.append(row)
+                        self.inspection_bytes += cost
             self.logical_bytes += st.st_size
             if self.output:
                 self.output.observe(relative_path, absolute_path, st)
@@ -196,6 +237,10 @@ class Features:
 
     def finish(self, coverage="complete"):
         result = {}
+        if self.inspection is not None:
+            result["inspection"] = dict(rows=self.inspected, matches=self.matches, limit=1000)
+        if self.ranks:
+            result["path_statistics"] = self.ranks.result()
         if self.paths:
             result["compatibility"] = self.paths.result(coverage)
         if self.permissions:

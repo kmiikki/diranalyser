@@ -51,7 +51,43 @@ def local_time(value):
     return f"{local:%Y-%m-%d %H:%M:%S %Z} (UTC{value})"
 
 
+def lookup_description(raw):
+    if not raw:
+        return "Not requested"
+    try:
+        facts = json.loads(raw)
+    except ValueError, TypeError:
+        return "Lookup detail exceeded the retained text limit"
+
+    def entries(record):
+        for key, val in record.items():
+            if isinstance(val, dict):
+                yield from entries(val)
+            elif val is not None:
+                when = key in ("time", "queried_at") or key.endswith("_utc")
+                yield f"{heading(key)}: {local_time(val) if when else formatted(val)}"
+
+    return " · ".join(entries(facts)) or "No lookup detail"
+
+
 def display_value(key, value):
+    if isinstance(value, str) and value.startswith("{") and '"resolution"' in value:
+        return lookup_description(value)
+    if value is not None:
+        if key in ("scanner_peak_bytes", "application_peak_bytes"):
+            return f"{value / (1 << 20):,.2f} MiB"
+        if key == "elapsed_seconds_per_object":
+            return (
+                f"{value * 1e6:,.2f} µs"
+                if value < 0.001
+                else f"{value * 1000:,.3f} ms"
+                if value < 1
+                else f"{value:,.3f} s"
+            )
+        if key in ("elapsed_seconds", "active_seconds", "paused_seconds"):
+            return f"{value:,.6f} s"
+        if key in ("average_regular_file_bytes", "logical_bytes"):
+            return human_size(value)
     if (
         key
         in {
@@ -94,7 +130,14 @@ def criteria_text(criteria):
 
 
 def heading(key):
-    return key.replace("_", " ").capitalize()
+    return {
+        "scanner_peak_bytes": "Scanner peak memory",
+        "application_peak_bytes": "Application peak memory",
+        "elapsed_seconds_per_object": "Average elapsed time per object",
+        "average_regular_file_bytes": "Average regular-file size",
+        "objects": "Files and descendant directories",
+        "elapsed_seconds": "Elapsed time",
+    }.get(key, key.replace("_", " ").capitalize())
 
 
 def shorten(text, limit=100):
@@ -167,7 +210,7 @@ def chart_data(view, kind):
         direct_key = {"logical_bytes": "direct_bytes", "files": "direct_files"}.get(measure)
         direct = view["totals"].get(direct_key)
         if direct is not None and view["totals"].get("direct_files"):
-            rows.append(("Direct files", direct))
+            rows.append(("Files in current directory", direct))
     rows.sort(key=lambda entry: -entry[1])
     title = {
         "size": "Observed storage by branch",
@@ -428,23 +471,54 @@ def pdf_file(v, path):
         p(f"{v['status'].upper()}   /   {v['coverage'].upper()} COVERAGE", "num"),
     ]
     if v["profile"] == "performance":
+        primary = (
+            ("elapsed_seconds", "objects"),
+            ("objects_per_second", "elapsed_seconds_per_object"),
+            ("files_per_second", "directories_per_second"),
+            ("scanner_peak_bytes", "average_regular_file_bytes"),
+        )
+        rows = [("Measurement", "Value", "Measurement", "Value")]
+        rows += [
+            (heading(a), display_value(a, v[a]), heading(b), display_value(b, v[b])) for a, b in primary
+        ]
         story += [
+            table(rows, [width * 0.29, width * 0.21, width * 0.3, width * 0.2]),
             p(v["interpretation"]),
-            p(
-                "Logical size: "
-                + human_size(v["logical_bytes"])
-                + ". Average elapsed time per object is derived from the total duration and population.",
-                "small",
-            ),
+        ]
+        story += [
+            p("Measurement context", "h"),
             table(
-                [("Metric", "Value")]
-                + [
-                    (heading(k), display_value(k, val))
-                    for section, k, val in items(v)
-                    if section == "Observation"
-                    and k not in {"interpretation", "schema_version", "profile", "status", "coverage"}
+                [
+                    ("Context", "Observation"),
+                    ("Interval", local_time(v["started"]) + " – " + local_time(v["ended"])),
+                    (
+                        "Execution",
+                        f"{v['platform']} / {v['architecture']} · {v['scan_mode']} · {v['storage_access']} / {v['storage_protocol']} · cache {v['cache_condition']}",
+                    ),
+                    (
+                        "Population",
+                        f"{v['regular_files']:,} regular files · {v['descendant_directories']:,} descendant directories · {human_size(v['logical_bytes'])}"
+                        if v["regular_files"] is not None and v["descendant_directories"] is not None
+                        else "Unavailable",
+                    ),
+                    (
+                        "Timing",
+                        f"Active {display_value('active_seconds', v['active_seconds'])} · paused {display_value('paused_seconds', v['paused_seconds'])}. Rates use {v['rate_denominator']}.",
+                    ),
+                    (
+                        "Memory",
+                        v["memory_method"]
+                        + " · Whole application: "
+                        + display_value("application_peak_bytes", v["application_peak_bytes"]),
+                    ),
+                    (
+                        "Coverage",
+                        f"Errors {v['error_events']} · access denied {v['access_denied']} · resource limits {v['resource_limit_events']}",
+                    ),
+                    ("Observation", v["result_id"] + f" · revision {v['revision']}"),
+                    ("Report", v["report_id"] + " · " + local_time(v["generated_at"])),
                 ],
-                [width * 0.48, width * 0.52],
+                [width * 0.23, width * 0.77],
             ),
         ]
         story += [
@@ -460,6 +534,15 @@ def pdf_file(v, path):
                 + (", ".join(f"{heading(k)} {n:,}" for k, n in v["limits"].items()) or "unknown")
             ),
         ]
+        if v.get("permission_work"):
+            story += [
+                p("Permission collection", "h"),
+                p(
+                    " · ".join(
+                        f"{heading(k)}: {formatted(val)}" for k, val in v["permission_work"].items()
+                    )
+                ),
+            ]
         if v["file_size_counts"]:
             story += [
                 p("File size distribution", "h"),
@@ -548,6 +631,27 @@ def pdf_file(v, path):
             story.append(Bars())
         else:
             story.append(p("No applicable branch observations."))
+        summary_metrics = v["additional_findings"]
+        if v["profile"] == "executive" and "permissions_objects_checked" in summary_metrics:
+            ownership = f"Native permissions examined on {summary_metrics['permissions_objects_checked']:,} objects."
+            if "permissions_owner_count_retained" in summary_metrics:
+                ownership += f" Retained owners: {summary_metrics['permissions_owner_count_retained']:,}. Retained groups: {summary_metrics['permissions_group_count_retained']:,}."
+            for state in ("disabled", "expired", "unresolved"):
+                key = "identity_owned_" + state
+                if key + "_objects" in summary_metrics:
+                    ownership += f" {state.title()} owner findings: {summary_metrics[key + '_objects']:,} objects ({human_size(summary_metrics[key + '_logical_bytes'])})."
+            story.append(p(ownership))
+            summary_metrics = {
+                k: val
+                for k, val in summary_metrics.items()
+                if k
+                in (
+                    "permissions_access_denied",
+                    "permissions_failures",
+                    "compatibility_affected_objects",
+                    "compatibility_affected_bytes",
+                )
+            }
         decision_table_index = len(story)
         story += [
             p("Inactivity and findings", "h"),
@@ -556,6 +660,8 @@ def pdf_file(v, path):
                 if not v["features"]["age"]
                 else "Candidate branches: "
                 + formatted(v["candidate_count"])
+                + " · Cutoff "
+                + local_time(v["criteria"].get("cutoff"))
                 + ". Observed candidate logical bytes: "
                 + human_size(v["candidate_logical_bytes"])
                 + (
@@ -568,9 +674,7 @@ def pdf_file(v, path):
             p(
                 "Additional findings: "
                 + (
-                    ", ".join(
-                        heading(k) + " " + formatted(n) for k, n in v["additional_findings"].items()
-                    )
+                    ", ".join(heading(k) + " " + formatted(n) for k, n in summary_metrics.items())
                     or "No additional metrics available."
                 ),
                 "small",
@@ -679,7 +783,7 @@ def pdf_file(v, path):
             story += [
                 p("Metadata processing rates", "h"),
                 p("Rates use elapsed wall seconds including recorded pauses."),
-                p(" · ".join(f"{heading(k)}: {formatted(metrics.get(k))}" for k in keys)),
+                p(" · ".join(f"{heading(k)}: {display_value(k, metrics.get(k))}" for k in keys)),
             ]
         story.append(table([("Field", "Observed value")] + audit, [width * 0.31, width * 0.69]))
         for field, title_ in (
@@ -795,7 +899,9 @@ def pdf_file(v, path):
                     "Modification month (logical size)",
                     {
                         k: human_size(n)
-                        for k, n in (v.get("local_period_bytes") or v["period_bytes"])["monthly"].items()
+                        for k, n in sorted(
+                            (v.get("local_period_bytes") or v["period_bytes"])["monthly"].items()
+                        )
                     },
                 ),
             ):
@@ -803,7 +909,7 @@ def pdf_file(v, path):
                     story += [
                         p(name, "h"),
                         table(
-                            [("Band", "Observed value")]
+                            [("Band", "Logical size" if "logical size" in name else "Files")]
                             + [(k, formatted(n)) for k, n in list(mapping.items())[:30]],
                             [width * 0.55, width * 0.45],
                         ),
@@ -824,16 +930,96 @@ def pdf_file(v, path):
                     p("Retained object findings", "h"),
                     table(
                         [("Measurement", "Object", "Value")]
-                        + [(m, k, n if n is not None else "N/A") for m, k, n in v["operational_labels"]],
+                        + [
+                            (m, k, n if n is not None else "N/A")
+                            for m, k, n in (
+                                v["operational_labels"]
+                                if v["profile"] == "technical"
+                                else v["operational_labels"][:12]
+                            )
+                        ],
                         [width * 0.32, width * 0.48, width * 0.20],
                     ),
                 ]
+        if v.get("permission_detail_status") and v["permission_detail_status"] != "not collected":
+            story.append(p("Permission evidence · " + v["permission_detail_status"], "h"))
+            story.append(
+                p(
+                    "Collection scope: "
+                    + {"directories": "directories only", "all": "directories and regular files"}.get(
+                        v.get("permission_scope"), "unknown or restricted"
+                    )
+                    + ". Account-state lookup: "
+                    + ("requested." if v["features"].get("directory_service") else "not requested.")
+                )
+            )
+            story.append(
+                p(
+                    "Directory totals include the scanned root. Each regular file contributes its own logical size to its owner and group independently. Disabled and expired populations can overlap. Effective access was not evaluated.",
+                    "small",
+                )
+            )
+        if v.get("principal_summaries"):
+            for role in ("owner", "group"):
+                records = [r for r in v["principal_summaries"] if r["role"] == role]
+                if records:
+                    story.append(p(role.title() + " observations", "h"))
+                    story.append(
+                        table(
+                            [
+                                (
+                                    "Identifier",
+                                    "Directories",
+                                    "Files",
+                                    "Logical size",
+                                    "Observed objects / lookup",
+                                )
+                            ]
+                            + [
+                                (
+                                    r["identifier"],
+                                    r["directories"],
+                                    r["files"],
+                                    human_size(r["logical_bytes"]),
+                                    ", ".join(r["objects"])
+                                    + " "
+                                    + shorten(
+                                        lookup_description(r["lookup"]),
+                                        600 if v["profile"] == "technical" else 180,
+                                    ),
+                                )
+                                for r in records
+                            ],
+                            [width * 0.14, width * 0.12, width * 0.10, width * 0.14, width * 0.50],
+                        )
+                    )
+        if v.get("identity_evidence"):
+            story.append(p("Identity lookups · bounded technical evidence", "h"))
+            story.append(
+                table(
+                    [("Principal", "Identifier", "Lookup facts")]
+                    + [
+                        (role, identifier, shorten(lookup_description(facts), 950))
+                        for role, identifier, facts in v["identity_evidence"]
+                    ],
+                    [width * 0.12, width * 0.14, width * 0.74],
+                )
+            )
         if v.get("native_permissions"):
             story.append(p("Native permissions · bounded technical detail", "h"))
-            rows = [("Object", "Native descriptor (first 450 characters)")]
-            rows.extend(
-                (shorten(row["label"], 200), shorten(row["descriptor"], 450))
-                for row in v["native_permissions"]
+            rows = [("Object", "Native descriptor (bounded)")]
+            seen = set()
+            for row in v["native_permissions"]:
+                if row["descriptor"] not in seen:
+                    seen.add(row["descriptor"])
+                    rows.append((shorten(row["label"], 200), shorten(row["descriptor"], 1400)))
+                if len(rows) == 9:
+                    break
+            story.append(
+                p(
+                    f"Representative native descriptors from {len(v['native_permissions'])} authorized object records. Repeated descriptors are shown once.",
+                    "small",
+                )
             )
             story.append(table(rows, [width * 0.3, width * 0.7]))
     doc.build(story)

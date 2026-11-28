@@ -194,6 +194,16 @@ def finish_sink(handle, result, publish):
                 published.append((target, dev, ino))
             else:
                 retained.append(staged)
+        if result and publish:
+            for field, target, _, dev, ino, _ in handle:
+                if field == "inventory":
+                    identity = os.stat(target, follow_symlinks=False)
+                    result["inventory_receipt"] = dict(
+                        path=target,
+                        result_id=result["result_id"],
+                        revision=result["revision"],
+                        identity=[dev, ino, identity.st_size, identity.st_mtime_ns],
+                    )
         if receipt is not None:
             result["listing_receipt"] = receipt
         return [item[0] for item in published] + retained
@@ -563,6 +573,39 @@ def _rows(db):
             ):
                 raise ValueError("Invalid stored file observation")
             yield (parent, name), (size, mtime, allocated)
+
+
+def inspection_rows(result, policy):
+    """Stream authorized file rows from this observation's completed inventory."""
+    receipt = result["inventory_receipt"]
+    path = Path(receipt["path"])
+
+    def check_file():
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns] != receipt["identity"]
+        ):
+            raise ValueError("Retained inventory changed")
+
+    check_file()
+    with _open_inventory(path, policy) as (db, meta):
+        check_file()
+        if (
+            not _complete(meta)
+            or any(meta[k] != result[k] or receipt[k] != result[k] for k in ("result_id", "revision"))
+            or meta["root"] != result["root"]
+        ):
+            raise ValueError("Inventory provenance mismatch")
+        from .fileview import stamp
+
+        for (parent, name), (n, mtime, _) in _rows(db):
+            relative = Path(_decode(parent), _decode(name))
+            if relative.is_absolute() or ".." in relative.parts or relative.drive:
+                raise ValueError("Invalid inventory path")
+            absolute = str(Path(meta["root"], relative))
+            yield absolute, n, stamp(mtime), os.path.splitext(absolute)[1].lower()
+        check_file()
 
 
 def complete_file_rows(result):

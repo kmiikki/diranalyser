@@ -106,10 +106,16 @@ class Permissions:
         self.details = []
         self.owners = Counter()
         self.owners_capped = 0
+        self.ownership = {"owner": {}, "group": {}}
+        self.unattributed = Counter()
+        self.impacts = {}
+        self.focus = request.options.get("permission_focus")
+        self.cache_hits = 0
 
     def principal(self, kind, identifier):
         key = kind, identifier
         if key in self.cache:
+            self.cache_hits += 1
             return self.cache[key]
         item = {"resolution": "NOT_CHECKED", "enrichment": "NOT_CHECKED"}
         if self.resolve or self.enrich:
@@ -123,8 +129,12 @@ class Permissions:
             try:
                 item["name"] = resolve_identifier(kind, identifier)[:1024]
                 item["resolution"] = "RESOLVED"
-            except (KeyError, OSError, ValueError, OverflowError):
+            except KeyError, ValueError, OverflowError:
                 item["resolution"] = "UNRESOLVED"
+            except (OSError, ImportError) as exc:
+                item["resolution"] = (
+                    "UNRESOLVED" if getattr(exc, "winerror", None) == 1332 else "PROVIDER_UNAVAILABLE"
+                )
         if self.enrich:
             if self.provider is None:
                 item["enrichment"] = "PROVIDER_UNAVAILABLE"
@@ -148,7 +158,7 @@ class Permissions:
                 descriptor = native_descriptor(path, st, kind)
             except PermissionError:
                 descriptor = {"status": "ACCESS_DENIED"}
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 descriptor = {"status": "FAILED"}
         elif os.name == "nt" and kind in ("directory", "file"):
             from .windows_security import security_descriptor
@@ -185,6 +195,32 @@ class Permissions:
                 self.states[observation["enrichment"]] += 1
             if self.identifiers:
                 identities.append({"type": principal[0], "id": principal[1], **observation})
+        amount = st.st_size if kind == "file" else 0
+        if kind in ("directory", "file"):
+            for role, table in self.ownership.items():
+                identifier = descriptor.get(role)
+                if identifier is None or (identifier not in table and len(table) >= 256):
+                    self.unattributed[role] += 1
+                    continue
+                totals = table.setdefault(identifier, {"directories": 0, "files": 0, "logical_bytes": 0})
+                totals["directories" if kind == "directory" else "files"] += 1
+                totals["logical_bytes"] += amount
+            owner = descriptor.get("owner")
+            info = self.cache.get(("user", owner), {})
+            account = info.get("account", {})
+            for state, applies in (
+                ("disabled", account.get("disabled") is True),
+                ("expired", account.get("expired") is True),
+                (
+                    "unresolved",
+                    info.get("resolution") == "UNRESOLVED"
+                    or info.get("enrichment") in ("UNRESOLVED", "NOT_FOUND_IN_SCOPE"),
+                ),
+            ):
+                if applies and account.get("account_type") != "group":
+                    impact = self.impacts.setdefault(state, {"objects": 0, "logical_bytes": 0})
+                    impact["objects"] += 1
+                    impact["logical_bytes"] += amount
         raw = json.dumps(descriptor, sort_keys=True).encode()
         key = hashlib.sha256(raw).hexdigest()
         if key in self.groups:
@@ -193,8 +229,15 @@ class Permissions:
             self.groups[key] = 1
         else:
             self.capped += 1
+        if self.focus and not any(
+            str(identifier) == str(self.focus.get("id")) and typ == self.focus.get("type")
+            for typ, identifier in principals
+        ):
+            return
         if self.identifiers and (kind == "directory" or self.file_findings) and len(self.details) < 128:
-            row = dict(path=rel, descriptor=descriptor, identities=identities)
+            row = dict(
+                path=rel, kind=kind, logical_bytes=amount, descriptor=descriptor, identities=identities
+            )
             n = len(json.dumps(row))
             if self.retained_bytes + n <= 256 * 1024:
                 self.details.append(row)
@@ -203,6 +246,46 @@ class Permissions:
     def result(self):
         return {
             "objects_checked": self.checked,
+            "ownership": {
+                role: [
+                    dict(
+                        id=identifier,
+                        **totals,
+                        identity=self.cache.get(
+                            ("user" if role == "owner" else "group", identifier), {}
+                        ),
+                    )
+                    for identifier, totals in table.items()
+                ]
+                if self.identifiers
+                else []
+                for role, table in self.ownership.items()
+            },
+            "owner_count_retained": len(self.ownership["owner"]),
+            "group_count_retained": len(self.ownership["group"]),
+            "unattributed_objects": dict(self.unattributed),
+            "owner_impacts": self.impacts,
+            "lookup_budget": self.query_budget,
+            "lookup_cache_hits": self.cache_hits,
+            "lookup_failures": sum(
+                1
+                for item in self.cache.values()
+                if item.get("resolution") == "PROVIDER_UNAVAILABLE"
+                or item.get("enrichment") == "PROVIDER_UNAVAILABLE"
+            ),
+            "os_resolution_requested": self.resolve,
+            "directory_service_requested": self.enrich,
+            "accounts": [dict(type=k[0], id=k[1], **v) for k, v in self.cache.items()]
+            if self.identifiers
+            else [],
+            "detail_limit": 128,
+            "detail_bytes_limit": 256 * 1024,
+            "detail_count": len(self.details),
+            "provider": getattr(self.provider, "label", "scoped LDAPS")
+            if self.enrich and self.provider is not None
+            else "unavailable"
+            if self.enrich
+            else "not requested",
             "scope": self.scope,
             "acl_status_counts": dict(self.status),
             "default_acl_status_counts": dict(self.default_status),

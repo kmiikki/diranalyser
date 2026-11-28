@@ -375,6 +375,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
     age = [[0, 0] for _ in range(len(age_bounds) + 2)]
     sizes = [[0, 0] for _ in range(6)]
     file_types = Counter()
+    type_bytes = Counter()
     periods = {"monthly": {}, "yearly": {}}
     # Valid signed 64-bit nanoseconds span fewer than 7,100 UTC calendar months.
     # One conversion per distinct observed UTC day is unnecessary: cache the last day.
@@ -485,11 +486,13 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                 or request.directory_service
                 or request.sink
                 or request.quota_bytes
+                or "inspect_files" in request.options
+                or request.options.get("path_statistics")
                 or request.options.get("query_quota")
             ):
                 from .features import Features
 
-                feature = Features(request)
+                feature = Features(request, criteria)
                 feature.observe(".", request.root, st, "directory")
             enter(".", st, 0)
             while stack:
@@ -642,6 +645,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                             else "(other)"
                         )
                         file_types[category] += 1
+                        type_bytes[category] += item.st_size
                         f.oldest_access = extreme(f.oldest_access, ns(item, "st_atime_ns"), min)
                         f.newest_access = extreme(f.newest_access, ns(item, "st_atime_ns"), max)
                 else:
@@ -688,6 +692,11 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         policy_id=request.policy.id,
         policy_source=getattr(request.policy, "_source", "built-in"),
         collection=dict(
+            profile=request.profile,
+            aggregation_depth=request.aggregation_depth,
+            file_only=request.file_only,
+            departure=request.departure,
+            waiting_months=request.waiting_months,
             distribution=shapes,
             identity=request.identity,
             directory_service=request.directory_service,
@@ -742,6 +751,8 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         profile=request.profile,
         features=dict(
             inactivity=bool(criteria["cutoff"]),
+            path_statistics="path_statistics" in request.options,
+            directory_service=request.directory_service,
             largest_files=bool(request.largest_files),
             distribution=shapes,
             acl=request.acl,
@@ -769,6 +780,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             size_upper_bounds=[1024, 1 << 20, 10 << 20, 100 << 20, 1 << 30],
             size=sizes,
             types=dict(file_types),
+            type_bytes=dict(type_bytes),
         )
         if shapes
         else None,

@@ -34,6 +34,7 @@ class Browser:
         self.quota = None
 
     def scan(self, path=None, **changes):
+        session, scope = self.session, self.path
         if path is not None:
             req = ScanRequest(
                 root=path,
@@ -43,15 +44,23 @@ class Browser:
                 largest_files=self.settings.values["largest_files"],
                 rate_limit=self.settings.values["rate_limit"],
             )
-            self.session, self.path = Session(req), "."
-            self.quota = None
+            session, scope = Session(req), "."
             self.roots.add(req.root)
-        if not self.session:
+        if not session:
             raise ValueError("Select a source with scan PATH")
-        req = self.session.request_for(self.path, **changes)
+        req = session.request_for(scope, **changes)
         result, _ = wait_job(req)
-        if self.session.integrate(result):
-            self.result = result
+        if not session.integrate(result):
+            from .output import scan_issue
+            from .report_renderer import local_time
+
+            print(result["status"].title(), scan_issue(result["reasons"]))
+            if self.result:
+                print("Retained observation", self.result["result_id"], local_time(self.result["ended"]))
+            return
+        self.session, self.path, self.result = session, scope, result
+        if path is not None:
+            self.quota = None
         print(
             summary(result, display_unit(self.settings))
             if self.policy.aggregates

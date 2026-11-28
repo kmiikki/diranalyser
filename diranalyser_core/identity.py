@@ -13,7 +13,7 @@ def filetime(value):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     try:
         return datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=int(value) // 10)
-    except (OverflowError, ValueError, TypeError):
+    except OverflowError, ValueError, TypeError:
         return None
 
 
@@ -83,7 +83,11 @@ class ActiveDirectory:
     def __init__(self, options):
         self.host = options["ldap_host"]
         self.base = options.get("ldap_base", "")
-        if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", self.host) or not self.base or len(self.base) > 2048:
+        if (
+            not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", self.host)
+            or not self.base
+            or len(self.base) > 2048
+        ):
             raise ValueError("Supply an explicit LDAPS host and search base")
         self.connection = None
         self.failed = False
@@ -150,7 +154,13 @@ class ActiveDirectory:
             query = f"({field}={value})"
             attrs, status = self.search(
                 query,
-                ["objectClass", "userAccountControl", "accountExpires", "lastLogonTimestamp"]
+                [
+                    "objectClass",
+                    "userAccountControl",
+                    "accountExpires",
+                    "lastLogonTimestamp",
+                    "sAMAccountName",
+                ]
                 + (["memberOf"] if self.groups else []),
             )
             if attrs is None:
@@ -159,6 +169,12 @@ class ActiveDirectory:
                 if isinstance(attrs.get(k), list):
                     attrs[k] = attrs[k][0] if attrs[k] else None
             record = account_observation(attrs, datetime.now(timezone.utc))
+            name = attrs.get("sAMAccountName")
+            if isinstance(name, list):
+                name = name[0] if name else None
+            if isinstance(name, str):
+                record["name"] = name[:1024]
+            record["authority"] = self.base
             if self.groups:
 
                 def parents(dn):

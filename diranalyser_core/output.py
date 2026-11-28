@@ -136,7 +136,7 @@ def friendly_error(exc):
     if isinstance(exc, FileNotFoundError):
         return "The directory could not be found. Select an existing directory."
     if isinstance(exc, NotADirectoryError):
-        return "The destination is not a directory. Browse to an existing output folder."
+        return "The destination is not a directory. Browse to an existing output directory."
     if code in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)) or "budget" in message:
         return "There is insufficient storage or output allowance. Free space or choose another destination."
     if win in (86, 1219, 1326) or "authentication" in message:
@@ -176,7 +176,7 @@ def scan_issue(reasons):
     } & reasons.keys():
         return "A network location was unavailable. Check the connection and share permissions."
     if "INSUFFICIENT_STORAGE" in reasons:
-        return "The output volume is full. Free space or choose another folder and retry."
+        return "The output volume is full. Free space or choose another directory and retry."
     if "ACCESS_DENIED" in reasons:
         return "Access denied for part of the source. Check access rights and review coverage."
     if "DISAPPEARED" in reasons:

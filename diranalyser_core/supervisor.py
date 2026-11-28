@@ -66,7 +66,8 @@ def _worker(request, channel, command, fs):
         )
         result["paused_seconds"] = paused_seconds
         try:
-            import resource, sys
+            import sys
+            import resource
 
             result["scanner_peak_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
                 1 if sys.platform == "darwin" else 1024
@@ -79,6 +80,19 @@ def _worker(request, channel, command, fs):
                     result["scanner_peak_bytes"] = psutil.Process().memory_info().peak_wset
                 except ImportError, AttributeError, OSError:
                     pass
+        if sys.platform.startswith("linux"):
+            # Linux ru_maxrss may include the launcher's pre-exec high water.
+            from pathlib import Path
+
+            try:
+                with Path("/proc/self/status").open(encoding="ascii") as status:
+                    for line in status:
+                        if line.startswith("VmHWM:"):
+                            result["scanner_peak_bytes"] = int(line.split()[1]) * 1024
+                            result["memory_method"] = "Linux worker VmHWM before result transport"
+                            break
+            except OSError, ValueError:
+                pass
         if request.sink and "listing" in request.sink:
             result["listing_extended"] = bool(request.sink.get("extended"))
             result["listing_delimiter"] = request.sink.get("delimiter", ",")

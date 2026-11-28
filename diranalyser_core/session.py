@@ -41,13 +41,28 @@ class Session:
         self.expected = (request.job_id, request.generation, rel)
         return request
 
-    def integrate(self, result):
-        job, gen, rel = self.expected
-        if (job, gen) != (result["job_id"], result["generation"]) or result[
-            "policy_id"
-        ] != self.base.policy.id:
+    def accepts(self, result):
+        job, generation, rel = self.expected
+        return (job, generation, self.base.policy.id, Path(self.base.root, rel)) == (
+            result["job_id"],
+            result["generation"],
+            result["policy_id"],
+            Path(result["root"]),
+        )
+
+    @staticmethod
+    def usable(result):
+        if result["status"] != "completed" or result["coverage"] == "unknown":
             return False
-        if Path(result["root"]) != Path(self.base.root, rel):
+        return (
+            result["coverage"] == "complete"
+            or not result.get("reasons")
+            or any(result["summary"].get(k) for k in ("files", "directories"))
+        )
+
+    def integrate(self, result):
+        rel = self.expected[2]
+        if not self.accepts(result) or not self.usable(result):
             return False
         if rel in self._cache and self._cache[rel]["result_id"] == result["result_id"]:
             return False

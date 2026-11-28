@@ -31,7 +31,15 @@ def retained_rows(result, policy):
     if not effective.identifiers or not effective.file_findings:
         raise PermissionError("Restricted file observations")
     receipt = result.get("listing_receipt")
-    if effective.file_listing and receipt:
+    if (
+        effective.inventory
+        and result.get("inventory_receipt")
+        and (not receipt or not effective.file_listing or not result.get("listing_extended"))
+    ):
+        from .inventory import inspection_rows
+
+        yield from inspection_rows(result, effective)
+    elif effective.file_listing and receipt:
         if (receipt["result_id"], receipt["revision"]) != (result["result_id"], result["revision"]):
             raise ValueError("Listing provenance mismatch")
         path = Path(receipt["path"])
@@ -92,7 +100,17 @@ def immediate_rows(directory, expected_key):
         fs.close(frame)
 
 
-def filtered(rows, directory=None, query="", minimum=0, predicate=None, cancelled=None, recursive=False):
+def filtered(
+    rows,
+    directory=None,
+    query="",
+    minimum=0,
+    predicate=None,
+    cancelled=None,
+    recursive=False,
+    modified_since=None,
+    modified_until=None,
+):
     directory = os.path.normcase(os.path.normpath(directory)) if directory else None
     query = query.casefold()
     for row in rows:
@@ -105,6 +123,14 @@ def filtered(rows, directory=None, query="", minimum=0, predicate=None, cancelle
             and not (recursive and Path(parent).is_relative_to(directory))
         ):
             continue
+        if modified_since or modified_until:
+            if not row[2]:
+                continue
+            local_day = datetime.fromisoformat(row[2]).astimezone().date()
+            if (modified_since and local_day < modified_since) or (
+                modified_until and local_day > modified_until
+            ):
+                continue
         if row[1] >= minimum and query in row[0].casefold() and (predicate is None or predicate(row)):
             yield row
 

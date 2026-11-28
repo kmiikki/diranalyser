@@ -48,6 +48,17 @@ def main():
             ("largest", {"largest_files": 100}),
             ("compatibility", {"compatibility": "windows-legacy"}),
             ("csv", {"sink": {"listing": str(Path(td, "list.csv"))}}),
+            (
+                "extended_csv",
+                {
+                    "sink": {
+                        "listing": str(Path(td, "extended.csv")),
+                        "absolute_paths": True,
+                        "basic": True,
+                        "extended": True,
+                    }
+                },
+            ),
             ("inventory", {"sink": {"inventory": str(Path(td, "inventory.sqlite"))}}),
             ("acl", {"acl": True}),
             ("lifecycle", {"profile": "lifecycle"}),
@@ -77,6 +88,7 @@ def main():
                         "seconds": round(elapsed, 4),
                         "files_per_s": round(count / elapsed),
                         "worker_peak_sample_bytes": peak or None,
+                        "worker_high_water_bytes": data.get("scanner_peak_bytes"),
                         "metadata_calls": data["counters"]["metadata_calls"],
                         "errors": data["errors"],
                         "nodes": len(data["nodes"]),

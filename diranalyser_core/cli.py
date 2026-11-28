@@ -21,7 +21,7 @@ def _policy_options(parser):
     parser.add_argument(
         "--approve-publication-risk",
         action="store_true",
-        help="Approve identifiable output to a repository, installation or recognised sync folder",
+        help="Approve identifiable output to a repository, installation or recognised sync directory",
     )
     parser.add_argument("--policy", type=Path, help="Required deployment policy JSON")
     mode = parser.add_mutually_exclusive_group()
@@ -316,7 +316,7 @@ def make_request(args, policy, settings):
         )
     if not args.approve_publication_risk and any(publication_risk(path) for path in sensitive):
         raise ValueError(
-            "Selected folder may be published or synchronised. Choose another folder or explicitly use --approve-publication-risk"
+            "Selected directory may be published or synchronised. Choose another directory or explicitly use --approve-publication-risk"
         )
 
     sink = {}
@@ -607,7 +607,7 @@ def saved_command(args, policy):
                 args.identified is not False and reports.load_view(args.source, policy)["identified"]
             ):
                 raise ValueError(
-                    "Choose a different output folder or explicitly use --approve-publication-risk"
+                    "Choose a different output directory or explicitly use --approve-publication-risk"
                 )
     if args.command == "inspect":
         data = reports.load_view(args.source, policy)

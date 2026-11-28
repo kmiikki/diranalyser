@@ -10,7 +10,11 @@ def directory_rows(session, path):
     node = session.node(path)
     if not node:
         return []
-    children = session.children(path) or []
+    return storage_rows(node, session.children(path) or [])
+
+
+def storage_rows(node, children):
+    """Project immediate directory buckets for one supplied population."""
     rows = []
     for child in children:
         key = child["path"]
@@ -85,7 +89,7 @@ def batch_findings(result, request, system, identified=True):
                 f"  {label}  {size(node['logical_bytes'], system)}  {fraction:.1%}  {'#' * round(fraction * 20)}"
             )
     if summary["direct_files"]:
-        lines.append(f"  Direct files  {size(summary['direct_bytes'], system)}")
+        lines.append(f"  Files in current directory  {size(summary['direct_bytes'], system)}")
     if result["detail"].get("first_level_omitted"):
         lines.append(
             f"First-level directories omitted from retained detail: {result['detail']['first_level_omitted']}"

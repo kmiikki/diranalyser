@@ -92,6 +92,55 @@ def lengths(text):
     return result
 
 
+def validate_ranking(spec):
+    if (
+        not isinstance(spec, dict)
+        or spec.get("unit") not in lengths("")
+        or spec.get("basis") not in ("relative", "absolute")
+        or type(spec.get("limit")) is not int
+        or not 1 <= spec["limit"] <= 1000
+    ):
+        raise ValueError("Select a path unit, relative or absolute paths, and a limit from 1 to 1000")
+
+
+class PathStatistics:
+    def __init__(self, request):
+        from .engine import Bounded
+
+        self.spec = request.options["path_statistics"]
+        self.named = request.policy.identifiers
+        self.files = request.policy.file_findings
+        self.ranks = {
+            k: Bounded(self.spec["limit"], request.max_path_bytes // 3)
+            for k in ("file", "directory", "component")
+        }
+        self.counts = Counter()
+        self.unknown = Counter()
+
+    def observe(self, rel, absolute, kind):
+        if rel == "." or kind not in ("file", "directory") or (kind == "file" and not self.files):
+            return
+        component = rel.rsplit("/", 1)[-1]
+        path = absolute if self.spec["basis"] == "absolute" else os.path.normpath(rel)
+        for group, text in ((kind, path), ("component", component)):
+            self.counts[group] += 1
+            n = lengths(text)[self.spec["unit"]]
+            if n is None:
+                self.unknown[group] += 1
+                continue
+            visible = self.named and (kind == "directory" or self.files)
+            self.ranks[group].add({"path": rel if visible else "", "kind": kind, "length": n}, n)
+
+    def result(self):
+        return {
+            **self.spec,
+            "counts": dict(self.counts),
+            "unmeasurable": dict(self.unknown),
+            "groups": {k: v.rows() for k, v in self.ranks.items()},
+            "byte_capped": {k: v.byte_capped for k, v in self.ranks.items()},
+        }
+
+
 class Compatibility:
     def __init__(self, profile, projected_root=None, options=None, identifiers=False):
         if profile not in PROFILES:
@@ -121,16 +170,31 @@ class Compatibility:
         self.max_details = min(1000, max(0, int(options.get("finding_limit", 64))))
         self.custom = options.get("custom_profile", {})
         if profile == "custom":
-            if not isinstance(self.custom, dict) or not self.custom or set(self.custom) - {
-                "max_component",
-                "max_path",
-                "max_bytes",
-                "unit",
-                "case_sensitive",
-            }:
+            if (
+                not isinstance(self.custom, dict)
+                or not self.custom
+                or set(self.custom)
+                - {
+                    "max_component",
+                    "max_path",
+                    "max_bytes",
+                    "unit",
+                    "case_sensitive",
+                }
+            ):
                 raise ValueError("Define a custom profile with explicit measured limits")
             if self.custom.get("unit") not in lengths(""):
                 raise ValueError("Invalid custom length unit")
+            if not any(
+                k in self.custom for k in ("max_component", "max_path", "max_bytes", "case_sensitive")
+            ):
+                raise ValueError("Set at least one custom limit or case rule")
+            if "case_sensitive" in self.custom and type(self.custom["case_sensitive"]) is not bool:
+                raise ValueError("Select a valid case-sensitivity rule")
+            if "max_path" in self.custom and not projected_root:
+                raise ValueError(
+                    "A projected absolute destination root is required for a custom path limit"
+                )
             for field in ("max_component", "max_path", "max_bytes"):
                 if field in self.custom and (
                     type(self.custom[field]) is not int or self.custom[field] < 1

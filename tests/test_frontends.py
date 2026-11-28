@@ -199,7 +199,9 @@ sys.exit(app.exec())
                 capture_output=True,
             )
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual([p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()], [])
+            self.assertEqual(
+                [p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()], []
+            )
             self.assertEqual(config.read_text(), '{"schema_version":1}')
 
 
@@ -330,7 +332,7 @@ class GuiTests(unittest.TestCase):
             visible = time.monotonic() - t
             self.assertIn("requested", win.state_text.text())
             self.pump(lambda: win.job is None)
-            self.assertEqual(win.last["status"], "cancelled")
+            self.assertEqual(win.last_attempt["status"], "cancelled")
             delays = sorted(b - a for a, b in zip(ticks, ticks[1:]))
             p95 = delays[int(0.95 * (len(delays) - 1))]
             self.assertLess(p95, 0.25)
