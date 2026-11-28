@@ -1,0 +1,7 @@
+# Diranalyser engineering instructions
+
+Use the reviewed baseline in docs/architecture-and-requirements.md and its public supplement in docs/requirements-supplement.md. See README.md for entry points, docs/architecture.md for implemented boundaries and docs/acceptance.md for tests, evidence and open gates. Keep code, UI, documentation and release notes in English.
+
+Preserve read-only traversal, session-only defaults, bounded state, policy checks at every sink, and explicit output outside the source. Use synthetic fixtures exclusively. Keep machine-specific guidance, real listings, active configuration, identities and secrets outside the repository, CI and ZIP. Use the existing Python environment. Run tests with bytecode disabled. Do not add dependencies or publication workflows implicitly.
+
+Keep one version in diranalyser_core/__init__.py. Update the requirement matrix and evidence when changing behavior. Only ship allowlisted portable files. Release and licensing decisions belong to the maintainer.
