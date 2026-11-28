@@ -2,7 +2,6 @@
 
 import json
 import shlex
-import sys
 from pathlib import Path, PurePosixPath
 
 from .cli import display_unit, printable, size, summary, wait_job
@@ -72,7 +71,13 @@ class Browser:
         total = sum(r["bytes"] for r in rows)
         for i, row in enumerate(rows[:limit], 1):
             share = row["bytes"] / total if total else 0
-            name = row["label"] if self.policy.identifiers or sys.stdout.isatty() else f"Item {i}"
+            name = (
+                row["label"]
+                if self.policy.identifiers
+                and self.policy.identified_reports
+                and not self.settings.values["pseudonymise"]
+                else f"Item {i}"
+            )
             print(
                 f"{i:4}  {name}  {size(row['bytes'], display_unit(self.settings))}  {share:6.1%}  {'#' * round(share * 20)}"
             )
@@ -102,7 +107,7 @@ class Browser:
             self.roots.clear()
             self.settings.auto = False
             self.path = "."
-            self.policy = effective
+            self.policy = self.settings.policy = effective
             print("Policy active. Previously exported files remain in their chosen destinations.")
         elif action == "settings":
             print(
@@ -128,7 +133,9 @@ class Browser:
         elif action == "pwd":
             print(
                 printable(self.path)
-                if self.policy.identifiers or sys.stdout.isatty()
+                if self.policy.identifiers
+                and self.policy.identified_reports
+                and not self.settings.values["pseudonymise"]
                 else "Current directory (redacted)"
             )
         elif action == "up" or (action == "cd" and p == [".."]):
@@ -139,7 +146,9 @@ class Browser:
                 idx = int(p[0]) - 1
                 match = rows[idx] if 0 <= idx < len(rows) else None
             else:
-                match = next((r for r in rows if r["key"] and PurePosixPath(r["key"]).name == p[0]), None)
+                match = next(
+                    (r for r in rows if r["key"] and PurePosixPath(r["key"]).name == p[0]), None
+                )
             if not match or not match["key"]:
                 raise ValueError("Select a retained directory")
             self.navigate(match["key"])
@@ -166,7 +175,7 @@ class Browser:
             )
         elif action == "summary":
             self._details_node()
-        elif action == "report" and len(p) == 2:
+        elif action == "report" and len(p) in (1, 2):
             from .reports import export_report
 
             res = self.session.report_result(self.path)
@@ -174,10 +183,50 @@ class Browser:
                 Path(self.session_root, self.path).absolute()
             ):
                 raise ValueError("Run refresh at this scope for a sealed branch report")
+            from datetime import datetime, timezone
+            from .output import filename, output_directory, publication_risk, validate_directory
+
+            prefs = self.settings.values
+            profile = prefs["report_profile"]
+            named = (
+                self.policy.identifiers
+                and self.policy.identified_reports
+                and not prefs["pseudonymise"]
+                and profile != "performance"
+            )
+            if len(p) == 1:
+                if not prefs["automatic_filename"]:
+                    raise ValueError("Specify a filename or enable automatic names")
+                directory = validate_directory(output_directory(self.settings), self.roots, self.policy)
+                ext = "" if p[0] == "evidence" else ".pdf" if p[0] == "chart-pdf" else "." + p[0]
+                target = filename(
+                    directory, res["root"], profile, ext, prefs, named, datetime.now(timezone.utc)
+                )
+            else:
+                target = Path(p[1])
+                directory = target if p[0] == "evidence" else target.parent
+            if (
+                named
+                and publication_risk(directory)
+                and input(
+                    "This destination may be published or synchronised. Allow identifiable output? [y/N] "
+                )
+                .strip()
+                .lower()
+                != "y"
+            ):
+                return
             print(
                 printable(
                     export_report(
-                        res, Path(p[1]), policy=self.policy, format=p[0], quota_bytes=self.quota
+                        res,
+                        target,
+                        policy=self.policy,
+                        format=p[0],
+                        profile=profile,
+                        named_bundle=len(p) == 1 and p[0] == "evidence",
+                        quota_bytes=self.quota,
+                        identified=named,
                     )
                 )
             )
@@ -211,7 +260,12 @@ class Browser:
         from .reports import report_view
 
         view = report_view(
-            self.result, policy=self.policy, profile="technical", identified=self.policy.identifiers
+            self.result,
+            policy=self.policy,
+            profile="technical",
+            identified=self.policy.identifiers
+            and self.policy.identified_reports
+            and not self.settings.values["pseudonymise"],
         )
         section = "additional_findings" if key == "extensions" else key
         print(json.dumps(view.get(section), ensure_ascii=True, indent=2))

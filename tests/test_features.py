@@ -229,7 +229,8 @@ class Storage(unittest.TestCase):
         self.assertTrue(feature_gaps(result))
         self.assertIn("Manual scan-root target", output)
         limited = replace(req, policy=replace(PERSONAL, inventory=False))
-        self.assertNotIn(self.name, batch_findings(result, limited, "SI"))
+        self.assertIn(self.name, batch_findings(result, limited, "SI"))
+        self.assertNotIn(self.name, batch_findings(result, limited, "SI", identified=False))
         restricted = replace(req, policy=replace(PERSONAL, aggregates=False))
         self.assertEqual(
             batch_findings(result, restricted, "SI"), "Aggregate output restricted by policy."
@@ -251,7 +252,7 @@ class Storage(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_sink(self.request(sink={"listing": self.work / "list.xlsx"}))
         with self.assertRaises(ValueError):
-            ScanRequest(str(self.src), sink={"listing": self.work / "bad.csv"})
+            ScanRequest(str(self.src), policy=Policy(), sink={"listing": self.work / "bad.csv"})
         with self.assertRaises(ValueError):
             prepare_sink(
                 self.request(

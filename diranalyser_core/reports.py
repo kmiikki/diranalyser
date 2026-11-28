@@ -93,7 +93,7 @@ def _time(value):
         dt = datetime.fromisoformat(value)
         if dt.utcoffset() is not None:
             return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
-    except (ValueError, OverflowError):
+    except ValueError, OverflowError:
         pass
     return None
 
@@ -101,7 +101,7 @@ def _time(value):
 def _identifier(value):
     try:
         return str(uuid.UUID(str(value)))
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         raise ValueError("Invalid observation identifier.") from None
 
 
@@ -202,6 +202,9 @@ def _rows(items, limit, identified, prefix):
         record = {"label": _label(row["path"], ix, identified, prefix)}
         for key in ("logical_bytes", "files", "directories"):
             record[key] = _number(row.get(key), integer=True)
+        record["newest_mtime_ns"] = _metric_number(
+            "newest_mtime_ns", row.get("newest_mtime_ns", row.get("mtime_ns"))
+        )
         record["coverage"] = _enum(row.get("coverage"), COVERAGE)
         rows.append(record)
     return rows
@@ -257,15 +260,18 @@ def _criteria(raw):
     return safe
 
 
-def report_view(result, *, policy, profile="executive", identified=False, quota_bytes=None):
+def report_view(result, *, policy, profile="executive", identified=None, quota_bytes=None):
     """Create a bounded report payload from sealed observations without source filesystem calls."""
     if profile not in PROFILES:
         raise ValueError("Unknown report profile.")
     current, source = _safe_policy(policy), _safe_policy(result.get("policy"))
-    if identified and not (current.get("identifiers") is True and source.get("identifiers") is True):
-        raise PermissionError("Identifying output is restricted by policy.")
     if profile == "performance":
         return _performance(result)
+    allowed = all(p.get("identifiers") and p.get("identified_reports", True) for p in (current, source))
+    if identified is None:
+        identified = allowed
+    if identified and not allowed:
+        raise PermissionError("Identifying output is restricted by policy.")
     from . import __version__
 
     summary = result["summary"]
@@ -288,6 +294,7 @@ def report_view(result, *, policy, profile="executive", identified=False, quota_
         "report_id": str(uuid.uuid4()),
         "result_id": _identifier(result["result_id"]),
         "revision": _number(result["revision"], integer=True),
+        "elapsed_seconds": _number(result.get("elapsed_seconds")),
         "generated_at": generated.isoformat(timespec="seconds"),
         "started": _time(result.get("started")),
         "ended": ended,
@@ -333,6 +340,9 @@ def report_view(result, *, policy, profile="executive", identified=False, quota_
             "follow_links": False,
             "cross_mounts": False,
         },
+        "excluded_patterns": [_literal(pattern) for pattern in scope.get("excludes", [])]
+        if identified
+        else [],
         "features": features,
         "totals": {
             k: _metric_number(k, summary.get(k))
@@ -381,7 +391,7 @@ def report_view(result, *, policy, profile="executive", identified=False, quota_
         "largest_files": _rows(
             result.get("largest_files", []),
             limit,
-            identified and source.get("inventory") and current.get("inventory"),
+            identified,
             "File",
         )
         if profile != "executive" and current.get("file_findings") and source.get("file_findings")
@@ -406,14 +416,17 @@ def report_view(result, *, policy, profile="executive", identified=False, quota_
             bins = node.get("age_oldest_first")
             if not bins:
                 break
-            view["branch_age_bytes"].append([pair[1] for pair in (list(reversed(bins[:-1])) + bins[-1:])])
+            view["branch_age_bytes"].append(
+                [pair[1] for pair in (list(reversed(bins[:-1])) + bins[-1:])]
+            )
     permissions = result.get("extensions", {}).get("permissions", {})
     view["native_permissions"] = []
     if (
         identified
         and profile == "technical"
         and all(
-            current.get(k) and source.get(k) for k in ("identifiers", "acl", "inventory", "file_findings")
+            current.get(k) and source.get(k)
+            for k in ("identifiers", "acl", "inventory", "file_findings")
         )
     ):
         for row in permissions.get("details", [])[:40]:
@@ -570,13 +583,19 @@ def _digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _write_view(view, destination, roots, fmt, chart, check):
+def _write_view(view, destination, roots, fmt, chart, check, named_bundle=False):
     if fmt not in FORMATS or chart not in CHARTS:
         raise ValueError("Unknown report format or chart.")
     if fmt == "evidence" and view["profile"] != "executive":
         raise ValueError("Decision evidence requires the Executive profile.")
     dest = Path(destination).absolute()
-    if fmt == "evidence":
+    if view["profile"] == "performance" and not re.fullmatch(
+        r"(?:diranalyser-)?performance(?:[-_][0-9]+)*\.(?:pdf|html|json|csv|xlsx|png|svg)",
+        dest.name,
+        re.I,
+    ):
+        raise ValueError("Use a neutral filename such as diranalyser-performance.pdf")
+    if fmt == "evidence" and not named_bundle:
         if not dest.is_dir():
             raise ValueError("Choose an existing local output directory.")
         dest = dest / ("decision-" + view["report_id"])
@@ -637,16 +656,27 @@ def export_report(
     policy,
     profile="executive",
     format="pdf",
-    identified=False,
+    identified=None,
     cancelled=None,
     chart="size",
     quota_bytes=None,
+    named_bundle=False,
 ):
+    from .policy import from_dict
+
+    policy.destination(destination)
+    from_dict(result["policy"]).destination(destination)
     view = report_view(
         result, policy=policy, profile=profile, identified=identified, quota_bytes=quota_bytes
     )
     return _write_view(
-        view, destination, [result["root"], *result.get("source_scopes", [])], format, chart, cancelled
+        view,
+        destination,
+        [result["root"], *result.get("source_scopes", [])],
+        format,
+        chart,
+        cancelled,
+        named_bundle,
     )
 
 
@@ -685,7 +715,7 @@ def verify_evidence(bundle_or_manifest):
             and view["schema_version"] == SCHEMA
             and view["profile"] == "executive"
         )
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError:
         return False
 
 
@@ -732,7 +762,9 @@ def load_view(path, policy):
         _require(isinstance(data, dict) and data["schema_version"] == SCHEMA)
         profile = data["profile"]
         _require(profile in ROW_LIMIT and type(data["identified"]) is bool)
-        if data["identified"] and not current.get("identifiers"):
+        if data["identified"] and not (
+            current.get("identifiers") and current.get("identified_reports", True)
+        ):
             raise PermissionError("Identified summaries are restricted by current policy.")
         _require(data["status"] in STATUS | {"unknown"} and data["coverage"] in COVERAGE)
         _require(data["freshness"] in {"sealed", "mixed", "stale", "unknown"})
@@ -865,10 +897,19 @@ def load_view(path, policy):
         if not current.get("file_findings"):
             data["largest_files"] = []
             data["features"]["largest_files"] = False
-        for k, prefix in (("branches", "Branch"), ("candidates", "Candidate"), ("largest_files", "File")):
+        for k, prefix in (
+            ("branches", "Branch"),
+            ("candidates", "Candidate"),
+            ("largest_files", "File"),
+        ):
             _require(isinstance(data[k], list) and len(data[k]) <= ROW_LIMIT[profile])
             for ix, row in enumerate(data[k], 1):
-                _require(set(row) == {"label", "logical_bytes", "files", "directories", "coverage"})
+                stamp = row.setdefault("newest_mtime_ns", None)
+                _require(stamp is None or _metric_number("newest_mtime_ns", stamp) is not None)
+                _require(
+                    set(row)
+                    == {"label", "logical_bytes", "files", "directories", "coverage", "newest_mtime_ns"}
+                )
                 if not data["identified"]:
                     _require(row["label"] == f"{prefix} {ix}")
                 else:
@@ -877,8 +918,6 @@ def load_view(path, policy):
                         and len(row["label"]) <= 32768
                         and _literal(row["label"]) == row["label"]
                     )
-                    if k == "largest_files" and not current.get("inventory"):
-                        raise PermissionError("Individual file detail is restricted by current policy.")
                 _require(row["coverage"] in COVERAGE)
                 _counts(
                     {m: row[m] for m in ("logical_bytes", "files", "directories")},
@@ -934,16 +973,23 @@ def load_view(path, policy):
                 for row in series
             )
         )
+        patterns = data.setdefault("excluded_patterns", [])
+        _require(
+            isinstance(patterns, list) and len(patterns) <= 128 and (data["identified"] or not patterns)
+        )
+        _require(all(isinstance(v, str) and len(v) <= 32768 and v == _literal(v) for v in patterns))
+        elapsed = data.setdefault("elapsed_seconds", None)
+        _require(elapsed is None or _number(elapsed) is not None)
         allowed = set(
             """schema_version application_version profile report_id result_id revision generated_at
-                     started ended age_seconds_at_export identified scope policy_id metric_id status coverage freshness
+                     started ended elapsed_seconds age_seconds_at_export identified scope policy_id metric_id status coverage freshness
                      criteria features totals capacity quota_bytes branches branch_rows_available display_cap retained_detail
                      candidates candidate_count candidate_logical_bytes largest_files size_bins age_count_bins age_byte_bins
                      additional_findings assessment physical_reclaimable_bytes limitations next_steps reasons finality exclusions
-                     scope_definition_id history_permitted period_bytes branch_age_bytes native_permissions protected_scopes""".split()
+                     scope_definition_id history_permitted excluded_patterns period_bytes branch_age_bytes native_permissions protected_scopes""".split()
         )
         _require(data.keys() == allowed)
-    except (TypeError, KeyError, AttributeError, RecursionError):
+    except TypeError, KeyError, AttributeError, RecursionError:
         raise ValueError("Invalid or unsupported saved summary.") from None
     return data
 
@@ -960,6 +1006,7 @@ def export_saved(
     identified=False,
 ):
     """Regenerate a new report from retained evidence without enumerating its source."""
+    policy.destination(destination)
     view = load_view(source_path, policy)
     if source_root is None and not view["identified"]:
         raise ValueError("Declare the original source root for this redacted summary.")
@@ -968,6 +1015,8 @@ def export_saved(
         roots.append(source_root)
     if view["identified"] and not Path(view["scope"]).is_absolute():
         raise ValueError("Cannot establish this saved scope on the current platform.")
+    if identified is None:
+        identified = view["identified"]
     if identified and not view["identified"]:
         raise ValueError("Source identifiers were not retained.")
     if not identified:
@@ -975,6 +1024,7 @@ def export_saved(
             identified=False,
             scope="Redacted scan scope",
             scope_definition_id=None,
+            excluded_patterns=[],
             native_permissions=[],
             protected_scopes=[],
         )

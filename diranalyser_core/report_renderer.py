@@ -21,6 +21,43 @@ def formatted(value):
     return str(value)
 
 
+def human_size(value):
+    if value is None:
+        return "Unavailable"
+    for unit in ("B", "kB", "MB", "GB", "TB", "PB"):
+        if abs(value) < 1000 or unit == "PB":
+            return f"{value:,} B" if unit == "B" else f"{value:,.2f} {unit}"
+        value /= 1000
+
+
+def utc_time(ns):
+    from datetime import datetime, timezone
+
+    if ns is None:
+        return "Unavailable"
+    return datetime.fromtimestamp(ns // 10**9, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def criteria_text(criteria):
+    lines = [
+        f"{criteria['preset'].title()} scan. Retained directory levels: {criteria['retention_depth']}.",
+        "Traversal depth: "
+        + str(
+            criteria["traversal_depth"]
+            if criteria.get("traversal_depth") is not None
+            else "all available levels"
+        )
+        + ".",
+        f"Excluded patterns: {criteria['excluded_count']}. Links and filesystem boundaries are skipped.",
+    ]
+    if criteria.get("cutoff"):
+        objects = "files" if criteria["rule"] == "file_only" else "files and directories"
+        lines.append(f"Review {objects} modified strictly before {criteria['cutoff']}.")
+    if criteria.get("earliest_review"):
+        lines.append("Earliest review: " + criteria["earliest_review"] + ".")
+    return " ".join(lines)
+
+
 def heading(key):
     return key.replace("_", " ").capitalize()
 
@@ -329,7 +366,10 @@ def pdf_file(v, path):
         t.setStyle(TableStyle(commands))
         return t
 
-    story = [p(title, "title"), p(f"{v['status'].upper()}   /   {v['coverage'].upper()} COVERAGE", "num")]
+    story = [
+        p(title, "title"),
+        p(f"{v['status'].upper()}   /   {v['coverage'].upper()} COVERAGE", "num"),
+    ]
     if v["profile"] == "performance":
         story += [
             p(v["interpretation"]),
@@ -366,18 +406,22 @@ def pdf_file(v, path):
             table(
                 [
                     ("Logical bytes", "Regular files", "Descendant directories"),
-                    tuple(formatted(totals[k]) for k in ("logical_bytes", "files", "directories")),
+                    (
+                        human_size(totals["logical_bytes"]),
+                        formatted(totals["files"]),
+                        formatted(totals["directories"]),
+                    ),
                 ],
                 [width * 0.36, width * 0.30, width * 0.34],
             ),
             p(
                 "Volume capacity: "
-                + formatted(v["capacity"]["total"])
-                + " bytes. Reported used: "
-                + formatted(v["capacity"]["used"])
-                + " bytes. Reported free: "
-                + formatted(v["capacity"]["free"])
-                + " bytes.",
+                + human_size(v["capacity"]["total"])
+                + ". Reported used: "
+                + human_size(v["capacity"]["used"])
+                + ". Reported free: "
+                + human_size(v["capacity"]["free"])
+                + ".",
                 "small",
             ),
         ]
@@ -400,13 +444,14 @@ def pdf_file(v, path):
                         label = safe(label)
                         label = html.unescape(label)
                         while (
-                            len(label) > 2 and pdfmetrics.stringWidth(label, "Evidence", 8) > width * 0.66
+                            len(label) > 2
+                            and pdfmetrics.stringWidth(label, "Evidence", 8) > width * 0.66
                         ):
                             label = label[: max(1, len(label) * 9 // 10 - 3)] + "..."
                         c.setFont("Evidence", 8)
                         c.setFillColor(colors.HexColor("#284652"))
                         c.drawString(0, base, label)
-                        c.drawRightString(self.width, base, f"{value:,} B")
+                        c.drawRightString(self.width, base, human_size(value))
                         c.setFillColor(colors.HexColor("#e7efed"))
                         c.rect(0, base - 7, self.width, 3, stroke=0, fill=1)
                         c.setFillColor(colors.HexColor("#247065"))
@@ -415,13 +460,16 @@ def pdf_file(v, path):
             story.append(Bars())
         else:
             story.append(p("No applicable branch observations."))
+        decision_table_index = len(story)
         story += [
             p("Inactivity and findings", "h"),
             p(
-                "Candidate branches: "
+                "Inactivity analysis was not requested."
+                if not v["features"]["age"]
+                else "Candidate branches: "
                 + formatted(v["candidate_count"])
                 + ". Observed candidate logical bytes: "
-                + formatted(v["candidate_logical_bytes"])
+                + human_size(v["candidate_logical_bytes"])
                 + "."
             ),
             p(
@@ -450,11 +498,17 @@ def pdf_file(v, path):
                 "Observation status",
                 v["status"] + " / " + v["coverage"] + " / " + v["freshness"] + " / " + v["finality"],
             ),
+            ("Analysis duration (seconds)", formatted(v.get("elapsed_seconds"))),
             ("Age at export (seconds)", formatted(v["age_seconds_at_export"])),
             (
                 "Criteria",
-                ", ".join(f"{k}={formatted(n)}" for k, n in v["criteria"].items())
-                or "Core metadata scope",
+                criteria_text(v["criteria"])
+                + (
+                    " Patterns: "
+                    + ", ".join(shorten(pattern, 60) for pattern in v.get("excluded_patterns", [])[:8])
+                    if v.get("excluded_patterns")
+                    else ""
+                ),
             ),
             (
                 "Requested capabilities",
@@ -489,18 +543,40 @@ def pdf_file(v, path):
             ("candidates", "Candidate branches"),
             ("largest_files", "Largest files"),
         ):
-            if not v[field] or (field == "branches" and v["profile"] == "executive"):
+            if not v[field]:
                 continue
             rows = [
-                (shorten(r["label"], 450), formatted(r["logical_bytes"]), r["coverage"]) for r in v[field]
+                (
+                    shorten(r["label"], 450),
+                    human_size(r["logical_bytes"]),
+                    formatted(r["files"]),
+                    formatted(r["directories"]),
+                    utc_time(r.get("newest_mtime_ns")),
+                    r["coverage"],
+                )
+                for r in v[field]
             ]
-            story += [
+            section = [
                 p(title_, "h"),
                 table(
-                    [("Label (up to 450 characters)", "Logical bytes", "Coverage")] + rows,
-                    [width * 0.58, width * 0.23, width * 0.19],
+                    [
+                        (
+                            "Relative path",
+                            "Logical bytes (SI)",
+                            "Files",
+                            "Dirs",
+                            "Latest mtime (UTC)",
+                            "Coverage",
+                        )
+                    ]
+                    + rows,
+                    [width * f for f in (0.32, 0.15, 0.10, 0.09, 0.19, 0.15)],
                 ),
             ]
+            if field == "branches" and v["profile"] == "executive":
+                story[decision_table_index:decision_table_index] = section
+            else:
+                story.extend(section)
         if v.get("native_permissions"):
             story.append(p("Native permissions · bounded technical detail", "h"))
             rows = [("Object", "Native descriptor (first 450 characters)")]
@@ -553,6 +629,9 @@ table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{
 <body><main><header><small>DIRANALYSER</small><h1>{{ report_title }}</h1><strong>{{ status }} / {{ coverage }} coverage</strong></header>
 {% if limitations %}<p>{{ limitations }}</p><p>{{ next_steps }}</p>{% endif %}
 <h2>{{ chart_title }}</h2>{% if has_data %}<button id="order" type="button">Reverse chart order</button><div id="chart" role="img" aria-label="{{ chart_title }}"></div>{% else %}<p>No applicable observations.</p>{% endif %}
+{% if criteria %}<h2>Scan criteria</h2><p>{{ criteria }}</p>{% endif %}
+{% if directories %}<table><caption>Directories</caption><tr><th>Relative path</th><th>Size</th><th>Files</th><th>Directories</th><th>Latest modification (UTC)</th></tr>
+{% for row in directories %}<tr><td>{{ row.label }}</td><td>{{ human_size(row.logical_bytes) }}</td><td>{{ row.files }}</td><td>{{ row.directories }}</td><td>{{ utc_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
 <table><caption>Observation record</caption><thead><tr><th>Section</th><th>Field</th><th>Value</th></tr></thead><tbody>
 {% for section,key,value in rows %}<tr><td>{{ section }}</td><td>{{ key }}</td><td>{{ value }}</td></tr>{% endfor %}</tbody></table>
 </main>{% if has_data %}<script>{{ library }}</script><script type="application/json" id="chart-values">{{ payload }}</script><script>
@@ -588,6 +667,10 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         chart_title=title,
         has_data=bool(data),
         height=130 + 31 * min(len(data), 30),
+        criteria=criteria_text(view["criteria"]) if "criteria" in view else "",
+        directories=view.get("branches", []),
+        human_size=human_size,
+        utc_time=utc_time,
         rows=((section, heading(k), formatted(val)) for section, k, val in items(view)),
         library=Markup(get_plotlyjs()) if data else "",
         payload=Markup(js),

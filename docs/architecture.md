@@ -1,6 +1,6 @@
 # Implemented architecture and decisions
 
-Version 0.1.0 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. This document describes the implementation. acceptance.md records verification and gaps.
+Version 0.1.1 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. This document describes the implementation. acceptance.md records verification and gaps.
 
 | Boundary | Implementation and ownership |
 |---|---|
@@ -22,6 +22,9 @@ Version 0.1.0 runs from one source tree. The normative target is the unchanged r
 5. Keep the OS connection as the security boundary. Use pre-established mounted/UNC access. A spawned worker is not a distinct authentication session. Alternate-credential and direct-SMB support are gated because this build has no safe independently owned connection to create/disconnect. Native filesystem ACL collection, OS principal lookup and scoped LDAP enrichment have separate permissions and evidence.
 6. Give every persistent output an explicit owner and local target. A restrictive session stores aggregates in memory. Report profiles build allowlisted views before rendering. On Linux, output guards require a recognized local filesystem type and compare bind aliases from mountinfo. An overlay reports only the visible mount; the operator must verify its backing storage. Unknown FUSE output types are declined. The renderer's short-lived cache is beside the authorized output, outside source scopes. OS paging, access timestamps, externally configured credentials, shell retention and provider audit systems are outside application control.
 7. Keep acquisition time separate from report generation. Reported logical bytes count named regular-file entries; hard links, compression and server accounting make reclaimable space unknown. Directory ages describe observed mtimes. Identity status and absence of events cannot authorize cleanup.
+
+8. Separate acquisition, local display, export projection and persistence. Ordinary administration sessions can show real labels without enabling SQLite or a historical record. Organisation policy intersects permissions and destination roots. The GUI and shell use transient navigation keys. Pseudonymisation applies at display and export boundaries. Performance uses a separate aggregate schema and neutral filenames. Optional elapsed time, retained modification times and exclusion patterns extend the original saved-report schema and are validated on import.
+9. Keep one portable preference file. Output resolution starts with an explicit event destination, then a saved folder, then startup CWD. Explicit Save controls path persistence. Each user action builds create-only output tasks with a common UTC naming timestamp. Evidence uses its own UUID and manifest. Failed profiles report independently. Basic CSV uses the existing supervisor-staged, single-pass listing writer. Compatibility rows use bounded observations and rule-specific units. The Quick traversal requires no additional metadata requests.
 
 ## Target and remaining work
 

@@ -6,5 +6,19 @@
   "size_system": "SI",
   "largest_files": 0,
   "delimiter": ";",
-  "rate_limit": 0
+  "rate_limit": 0,
+  "output_directory": "",
+  "report_profile": "executive",
+  "output_format": "pdf",
+  "automatic_filename": true,
+  "include_program": true,
+  "include_source": true,
+  "include_type": true,
+  "include_datetime": true,
+  "datetime_format": "%Y%m%d-%H%M%S",
+  "custom_stem": "",
+  "pseudonymise": false,
+  "encoding": "utf-8",
+  "compression": false,
+  "exact_csv": false
 }

@@ -1,6 +1,6 @@
 # Acceptance, test evidence and open gates
 
-Local 0.1.0 acceptance build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Local 0.1.1 acceptance build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
 ## Requirement traceability
 
@@ -27,9 +27,23 @@ Local 0.1.0 acceptance build. The reviewed architecture-and-requirements.md and 
 | ADD-06 | Repository instructions, docs, tests, deterministic package verification | Follow the reproducible handover procedure below |
 | ADV, PDF-A / P2 | Backlog for hashing, external dependencies/usage evidence, costs, full storage topology and PDF/A | Deferred. No classification relies on these capabilities |
 
-## Recorded suite result
+## First acceptance corrections
 
-The final local Linux suite ran 53 tests: 52 passed and one native Windows extended-path/Unicode/DACL fixture was skipped on this platform. Ruff static checks for syntax and undefined/unused names passed. The privacy checks include the separate offscreen GUI startup/shutdown, spawn and empty-profile assertions, offline report de-identification and restricted terminal output. The Windows provider mock and native Linux ACL checks exercise different evidence. An actual default ACL on a synthetic Linux directory was inherited by its child; the permission mask and source metadata were checked.
+| Operator requirement | Verification |
+|---|---|
+| Identification, optional pseudonyms, policy precedence | Synthetic identified directories and candidate rows, separate listing/inventory permissions, mandatory policy rejection, explicit pseudonym and Performance canaries. Saved projections and JSON imports retain checks. |
+| Streaming File/Size CSV | GUI scan with quoted delimiters, Unicode-capable UTF-8/BOM, embedded newline on POSIX, gzip, absolute paths and exact byte accounting. Deferred listing reuses SQLite or a complete retained top-file sample; late selection waits for manual action. |
+| Preferences and output resolution | Startup CWD, portable save/load, session-only path under restrictive policy, protected first-exit behavior, one-event Export As, filename limits and collisions. |
+| Four reports and retry | Offscreen Qt clicks generate one Executive evidence bundle and three PDFs without a browse dialog or another scan. Verified the manifest, PDF content and identifier-free Performance metadata. Injected permission denial, retried the same result ID. |
+| Presentation and compatibility | Sorted findings, per-kind longest rows, profile-specific thresholds and CSV redaction. Existing tests cover both installed Qt bindings and numerical boundary rules. Rendered synthetic Executive pages were visually inspected. |
+| Streaming regression | Generated 1,000,000 and 10,000,000 observations took 1.149 and 11.299 seconds with one retained node and 29,060 KiB process peak RSS for both. Native synthetic 10,000-file Quick and CSV jobs each used 10,100 metadata calls with zero errors. One local run including worker startup took 0.068 and 0.114 seconds respectively. These are fixture measurements, independent of production throughput. |
+| Distribution | Run the allowlisted ZIP builder and independent verification from the repository. Extraction into a Unicode path tests the shipped entry point from a different working directory. Dependencies come from the selected Python environment. |
+
+The 0.1.1 Linux suite runs 65 cases. One Windows-native extended-path/DACL fixture is platform-gated. The screenshots and Executive PDF in `docs/examples` use generated data. Device, network and organisational acceptance still require the native checks below.
+
+## Recorded baseline suite result
+
+The 0.1.0 baseline ran 53 tests: 52 passed and one native Windows extended-path/Unicode/DACL fixture was skipped on this platform. Ruff static checks for syntax and undefined/unused names passed. The privacy checks include the separate offscreen GUI startup/shutdown, spawn and empty-profile assertions, offline report de-identification and restricted terminal output. The Windows provider mock and native Linux ACL checks exercise different evidence. An actual default ACL on a synthetic Linux directory was inherited by its child; the permission mask and source metadata were checked.
 
 ## Test procedure
 
@@ -96,4 +110,4 @@ From a fresh extracted package, discover the version and dependencies with docto
 
 A fresh agent used repository documentation without prior discussion. It identified version 0.1.0 via doctor, ran all 16 core tests and the smoke test from a different working directory, verified a new evidence bundle and detected a modified copy. Invalid inventory output was rejected; the synthetic source contents and mtimes were preserved. This exercise also uncovered shell-output policy and offline export problems, subsequently covered by regression tests.
 
-The fresh agent also independently verified the detached checksum, extracted a 33-file package in a Unicode location, and checked that offline regeneration of identified evidence produced redacted PDF, JSON and manifest by default. File hashes for the installation tree and synthetic source were checked. The final package build reruns extraction and smoke validation after documentation changes.
+During the 0.1.0 baseline handover, the fresh agent also independently verified the detached checksum, extracted a 33-file package in a Unicode location, and checked that offline regeneration of identified evidence produced redacted PDF, JSON and manifest by default. File hashes for the installation tree and synthetic source were checked. The final package build reruns extraction and smoke validation after documentation changes.

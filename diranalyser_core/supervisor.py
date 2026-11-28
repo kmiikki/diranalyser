@@ -23,7 +23,9 @@ def _worker(request, channel, command, fs):
         nonlocal sequence
         sequence += 1
         packet = json.dumps(
-            [request.job_id, request.generation, sequence, kind, data], ensure_ascii=True, allow_nan=False
+            [request.job_id, request.generation, sequence, kind, data],
+            ensure_ascii=True,
+            allow_nan=False,
         ).encode()
         if len(packet) > 65536:
             raise ValueError("IPC message limit")
@@ -76,7 +78,7 @@ def _failed(request, state, code, progress, reference, elapsed):
         def root_stat(self, root):
             raise FileNotFoundError
 
-    result = scan(request, fs=Missing(), reference=reference)
+    result = scan(replace(request, sink=None), fs=Missing(), reference=reference)
     result.update(status=state, coverage="unknown", reasons={code: 1}, finality="provisional")
     if progress:
         result.update(progress)
@@ -188,6 +190,8 @@ class ScanJob:
                 )
                 handle = None
         except Exception as exc:
+            from .output import friendly_error
+
             result = _failed(
                 request,
                 "cancelled" if self._cancel_time is not None else "failed",
@@ -198,6 +202,8 @@ class ScanJob:
                 self.reference,
                 time.monotonic() - self.started_clock,
             )
+            if request.sink:
+                result["output_error"] = friendly_error(exc)
         finally:
             for stream in (recv, send, control_read, control_write):
                 if stream is not None:
@@ -235,7 +241,7 @@ class ScanJob:
             if acknowledged and sent != desired:
                 try:
                     control.send_bytes(bytes([desired]))
-                except (BrokenPipeError, EOFError):
+                except BrokenPipeError, EOFError:
                     pass  # A terminal result can already be in the other pipe.
                 sent, acknowledged = desired, False
             if self._cancel_time is not None and time.monotonic() - self._cancel_time > self.grace:
@@ -268,7 +274,12 @@ class ScanJob:
                 size = data
             elif kind == "done" and len(blob) == size:
                 result = json.loads(blob)
-                if (result["job_id"], result["generation"], result["result_id"], result["policy_id"]) != (
+                if (
+                    result["job_id"],
+                    result["generation"],
+                    result["result_id"],
+                    result["policy_id"],
+                ) != (
                     request.job_id,
                     request.generation,
                     data,

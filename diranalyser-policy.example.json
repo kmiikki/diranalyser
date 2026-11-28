@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "aggregates": true,
+  "identifiers": true,
+  "identified_reports": false,
+  "file_findings": true,
+  "file_listing": false,
+  "inventory": false,
+  "history": false,
+  "acl": false,
+  "identity": false,
+  "enrichment": false,
+  "persistent_paths": false,
+  "exact_csv": false,
+  "mandatory_pseudonymisation": false
+}

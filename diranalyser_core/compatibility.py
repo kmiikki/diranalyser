@@ -121,7 +121,7 @@ class Compatibility:
         self.max_details = min(1000, max(0, int(options.get("finding_limit", 64))))
         self.custom = options.get("custom_profile", {})
         if profile == "custom":
-            if not self.custom or set(self.custom) - {
+            if not isinstance(self.custom, dict) or not self.custom or set(self.custom) - {
                 "max_component",
                 "max_path",
                 "max_bytes",
@@ -148,6 +148,7 @@ class Compatibility:
         self.branch_overflow = False
         self.longest = []
         self.longest_names = []
+        self.longest_by_kind = {"file": [], "directory": []}
         self.media_capacity = options.get("media_capacity_bytes")
         if self.media_capacity is not None and (
             type(self.media_capacity) is not int or self.media_capacity < 0
@@ -314,7 +315,10 @@ class Compatibility:
             str(next((n for n in (64, 128, 200, 240, 248, 260, 1024) if len(rel) <= n), ">1024"))
         ] += 1
         if self.identifiers and len(rel.encode("utf8", "surrogatepass")) <= 4096:
-            for heap, pair in ((self.longest, (len(rel), rel)), (self.longest_names, (len(name), name))):
+            heaps = [(self.longest, (len(rel), rel)), (self.longest_names, (len(name), name))]
+            if kind in self.longest_by_kind:
+                heaps.append((self.longest_by_kind[kind], (len(rel), rel)))
+            for heap, pair in heaps:
                 if len(heap) < 10:
                     heapq.heappush(heap, pair)
                 elif pair > heap[0]:
@@ -353,6 +357,59 @@ class Compatibility:
                     "explanation": EXPLANATIONS[rule],
                     "mitigation": mitigation,
                 }
+                metric = None
+                if rule == "component_utf16_limit":
+                    metric = ("component", units, "utf16_units", 255)
+                elif rule == "component_filesystem_bytes":
+                    metric = (
+                        "component",
+                        measured["component"]["filesystem_bytes"],
+                        "filesystem_bytes",
+                        255,
+                    )
+                elif rule == "legacy_path_including_nul":
+                    metric = ("projected path including NUL", total + 1, "utf16_units", 260)
+                elif rule == "legacy_path_warning_band":
+                    metric = ("projected path", total, "utf16_units", min(self.warning_bands))
+                elif rule == "extended_path_api_limit":
+                    metric = (
+                        "projected path",
+                        measured["projected"]["utf16_units"],
+                        "utf16_units",
+                        32767,
+                    )
+                elif rule in ("max_component", "max_path"):
+                    scope = "component" if rule == "max_component" else "projected"
+                    metric = (scope, measured[scope][unit], unit, self.custom[rule])
+                elif rule in ("fat32_file_size", "iso_single_section_size", "custom_file_size"):
+                    metric = ("file size", size, "bytes", self.custom.get("max_bytes", 2**32 - 1))
+                elif rule == "iso_level1_identifier":
+                    part = name.partition(".")
+                    metric = (
+                        ("stem", len(part[0]), "codepoints", 8)
+                        if len(part[0]) > 8
+                        else ("extension", len(part[2]), "codepoints", 3)
+                    )
+                elif rule == "iso_identifier_length":
+                    metric = (
+                        "identifier",
+                        len(name.replace(".", "", 1)) if kind == "file" else len(name),
+                        "codepoints",
+                        30 if kind == "file" else 31,
+                    )
+                elif rule == "iso_primary_depth":
+                    metric = ("directory depth", len(parts) + (kind == "directory"), "levels", 8)
+                elif rule == "iso_primary_recorded_path":
+                    metric = ("recorded path", projected_length, "codepoints", 255)
+                elif rule == "joliet_recorded_path":
+                    metric = ("recorded path", 2 * sum(map(len, parts)) + len(parts) - 1, "bytes", 240)
+                elif rule == "joliet_ucs2_identifier" and len(name) > 64:
+                    metric = ("component", len(name), "codepoints", 64)
+                elif rule == "udf_compressed_unicode" and length > 255:
+                    metric = ("component", length, "bytes", 255)
+                if metric:
+                    row["measurement"], row["value"], row["unit"], row["limit"] = metric
+                    row["excess"] = max(0, metric[1] - metric[3])
                 if self.identifiers:
                     row["path"] = rel
                     row["projected"] = projected if prefix else None
@@ -392,6 +449,7 @@ class Compatibility:
             "max_depth": self.depth,
             "relative_codepoint_bands": dict(self.bands),
             "longest_relative": sorted(self.longest, reverse=True),
+            "longest_by_kind": {k: sorted(v, reverse=True) for k, v in self.longest_by_kind.items()},
             "longest_components": sorted(self.longest_names, reverse=True),
             "affected_branches": self.branches,
             "branches_capped": self.branch_overflow,

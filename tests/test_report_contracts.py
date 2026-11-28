@@ -70,8 +70,10 @@ def generate_example(destination):
                     output.truncate((i + 1) * 100000)
                 os.utime(file, (stamp, stamp))
             os.utime(directory, (stamp, stamp))
-        result = scan(ScanRequest(str(tree), policy=Policy(), profile="inactivity", inactive="5y"))
-        return export_report(result, destination, policy=Policy(), format="pdf")
+        result = scan(
+            ScanRequest(str(tree), policy=Policy.administration(), profile="inactivity", inactive="5y")
+        )
+        return export_report(result, destination, policy=Policy.administration(), format="pdf")
 
 
 class HTMLSources(HTMLParser):
@@ -109,7 +111,9 @@ class ReportContracts(unittest.TestCase):
 
     def export(self, fmt, **opts):
         target = self.work / (self._testMethodName + "-" + opts.get("profile", "executive") + "." + fmt)
-        return export_report(self.result, target, policy=PERSONAL, format=fmt, **opts)
+        if opts.get("profile") == "performance":
+            target = self.work / ("diranalyser-performance." + fmt)
+        return export_report(self.result, target, policy=PERSONAL, format=fmt, identified=False, **opts)
 
     def test_saved_redaction_and_signed_times(self):
         source = {
@@ -156,8 +160,12 @@ class ReportContracts(unittest.TestCase):
     def test_decision_evidence_ids_hashes_coverage_and_tamper(self):
         from pypdf import PdfReader
 
-        first = export_report(self.result, self.work, policy=PERSONAL, format="evidence")
-        other = export_report(self.result, self.work, policy=PERSONAL, format="evidence")
+        first = export_report(
+            self.result, self.work, policy=PERSONAL, format="evidence", identified=False
+        )
+        other = export_report(
+            self.result, self.work, policy=PERSONAL, format="evidence", identified=False
+        )
         self.assertNotEqual(first, other)
         self.assertTrue(verify_evidence(first))
         self.assertTrue(verify_evidence(other))
@@ -193,7 +201,9 @@ class ReportContracts(unittest.TestCase):
             if node["path"] == CANARY:
                 node["path"] = literal
         dest = self.work / "literal-technical.pdf"
-        export_report(observed, dest, policy=PERSONAL, profile="technical", format="pdf", identified=True)
+        export_report(
+            observed, dest, policy=PERSONAL, profile="technical", format="pdf", identified=True
+        )
         reader = PdfReader(dest)
         pages = [(page.extract_text() or "") for page in reader.pages]
         self.assertGreaterEqual(len(pages), 4)
@@ -324,7 +334,9 @@ class ReportContracts(unittest.TestCase):
             "coverage": "partial",
             "reasons": {"CANCELLED": 1},
         }
-        output = export_report(partial, self.work / "partial.json", policy=PERSONAL, format="json")
+        output = export_report(
+            partial, self.work / "partial.json", policy=PERSONAL, format="json", identified=False
+        )
         view = load_view(output, PERSONAL)
         self.assertEqual(view["status"], "cancelled")
         self.assertEqual(view["finality"], "provisional")
@@ -342,6 +354,8 @@ class ReportContracts(unittest.TestCase):
         self.assertNotEqual(view["report_id"], offline["report_id"])
         self.assertEqual(
             self.before,
-            sorted(p.relative_to(self.work / CANARY).as_posix() for p in (self.work / CANARY).rglob("*")),
+            sorted(
+                p.relative_to(self.work / CANARY).as_posix() for p in (self.work / CANARY).rglob("*")
+            ),
         )
         self.assertFalse(list(self.work.glob(".diranalyser-report-partial-*")))

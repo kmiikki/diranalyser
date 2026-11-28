@@ -22,6 +22,10 @@ def directory_rows(session, path):
                 "files": child["files"],
                 "directories": child["directories"],
                 "coverage": child["coverage"],
+                **{
+                    key: child.get(key)
+                    for key in ("directory_mtime_ns", "newest_file_mtime_ns", "newest_mtime_ns")
+                },
             }
         )
     direct = node["direct_files"]
@@ -51,7 +55,7 @@ def directory_rows(session, path):
     return rows
 
 
-def batch_findings(result, request, system):
+def batch_findings(result, request, system, identified=True):
     lines = []
     # stdout is redirectable and subject to the export policy.
     current = request.policy.as_dict()
@@ -62,8 +66,8 @@ def batch_findings(result, request, system):
 
     if not permits("aggregates"):
         return "Aggregate output restricted by policy."
-    named = permits("identifiers")
-    named_files = named and permits("file_findings") and permits("inventory")
+    named = identified and permits("identifiers") and permits("identified_reports")
+    named_files = named and permits("file_findings")
     summary = result["summary"]
     nodes = sorted(
         (n for n in result["nodes"] if n["path"] != "." and "/" not in n["path"]),

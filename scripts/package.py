@@ -21,6 +21,7 @@ TOP = (
     "THIRD_PARTY_NOTICES.md",
     "SECURITY.md",
     "diranalyser.example.json",
+    "diranalyser-policy.example.json",
     "pyproject.toml",
 )
 MODULES = (
@@ -29,6 +30,8 @@ MODULES = (
     "compatibility",
     "engine",
     "features",
+    "findings",
+    "output",
     "gui",
     "identity",
     "inventory",
@@ -50,6 +53,10 @@ FILES = (
     *TOP,
     *("diranalyser_core/" + name + ".py" for name in MODULES),
     *("docs/" + name for name in DOCS),
+    *(
+        "docs/examples/" + name
+        for name in ("executive.pdf", "storage.png", "findings.png", "reports.png")
+    ),
     "scripts/smoke.py",
 )
 ARCHIVE = f"diranalyser-{__version__}.zip"

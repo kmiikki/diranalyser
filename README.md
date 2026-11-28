@@ -16,7 +16,11 @@ python diranalyser.py scan "./Synthetic tree" --report performance --format json
 python diranalyser.py verify "./Approved outputs/decision-REPORT-ID"
 ```
 
-Create the approved output directory separately. Each evidence export gets its own directory and report ID. Scan only authorized sources. Default durable views redact names. File listings require an explicit destination and permission under the effective policy. Refer to [the operator guide](docs/guide.md), [optional capabilities](docs/optional-capabilities.md) and [report evidence](docs/reports.md).
+Create the approved output directory separately. Each evidence export gets its own directory and report ID. Scan only authorized sources. Administration is the default profile. Ordinary reports identify the source and its directories when policy permits. Select pseudonymisation for redacted output. Performance Summary always excludes identifying labels. Complete file listings require an explicit action for each scan. Refer to [the operator guide](docs/guide.md), [optional capabilities](docs/optional-capabilities.md) and [report evidence](docs/reports.md).
+
+In the desktop window, select **List all files (CSV)** beside **Scan** for a streaming list of absolute paths and byte sizes. On the Reports tab, **Export** uses the displayed output directory. **Export all reports** builds four profiles from the current observation. Set a preferred folder in **Settings → Output and Reporting** and use **Save Settings** to keep it.
+
+Synthetic desktop and report examples are available in [docs/examples](docs/examples).
 
 ## Acceptance and development
 

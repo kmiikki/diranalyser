@@ -1,4 +1,4 @@
-"""Versioned, portable preferences. Session paths and inventory are never serialized."""
+"""Versioned, portable preferences. Output paths require an explicit save and policy permission."""
 
 import errno
 import json
@@ -17,8 +17,26 @@ DEFAULTS = dict(
     largest_files=0,
     delimiter=";",
     rate_limit=0,
+    output_directory="",
+    report_profile="executive",
+    output_format="pdf",
+    automatic_filename=True,
+    include_program=True,
+    include_source=True,
+    include_type=True,
+    include_datetime=True,
+    datetime_format="%Y%m%d-%H%M%S",
+    custom_stem="",
+    pseudonymise=False,
+    encoding="utf-8",
+    compression=False,
+    exact_csv=False,
 )
 OPTIONS = {
+    "report_profile": {"executive", "standard", "technical", "performance"},
+    "output_format": {"pdf", "json", "html", "csv", "xlsx", "png", "svg", "chart-pdf", "evidence"},
+    "datetime_format": {"%Y%m%d-%H%M%S", "%Y-%m-%d_%H-%M-%S", "%Y%m%d"},
+    "encoding": {"utf-8", "utf-8-sig"},
     "profile": {"quick", "inactivity", "detailed", "lifecycle"},
     "size_unit": {"auto", "B", "kB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "PiB"},
     "size_system": {"SI", "IEC"},
@@ -31,6 +49,12 @@ def validate(values):
     if not isinstance(values, dict) or values.keys() - DEFAULTS.keys():
         raise ValueError("Unrecognized preference fields")
     for key, value in values.items():
+        if type(value) is not type(DEFAULTS[key]):
+            raise ValueError(f"Invalid {key} preference type")
+        if key == "output_directory" and value and (not Path(value).is_absolute() or len(value) > 32767):
+            raise ValueError("Select an absolute output directory")
+        if key == "custom_stem" and len(value) > 200:
+            raise ValueError("Use a shorter custom filename")
         if key in OPTIONS and (type(value) is not str or value not in OPTIONS[key]):
             raise ValueError(f"Invalid {key} preference")
         if key in RANGES and (type(value) is not int or not RANGES[key][0] <= value <= RANGES[key][1]):
@@ -39,7 +63,9 @@ def validate(values):
 
 
 class Settings:
-    def __init__(self, directory, config=None, fallback=False):
+    def __init__(self, directory, config=None, fallback=False, policy=None):
+        self.startup_cwd = Path.cwd()
+        self.policy = policy
         self.default = Path(directory).absolute() / "diranalyser.json"
         self.target = self.default if config is None else Path(config).absolute()
         self.auto = config is None and not self.default.exists()
@@ -81,9 +107,11 @@ class Settings:
     def restore(self):
         self.values = DEFAULTS.copy()
 
-    def save(self, path=None, overwrite=False, roots=()):
+    def save(self, path=None, overwrite=False, roots=(), auto_create=False):
         target = check_output(path or self.target, roots)
         data = {"schema_version": 1, **validate(self.values)}
+        if auto_create or (self.policy and not self.policy.persistent_paths):
+            data["output_directory"] = ""
         raw = (json.dumps(data, indent=2) + "\n").encode()
         fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".diranalyser-settings-")
         try:
@@ -137,7 +165,7 @@ class Settings:
     def close(self, roots=()):
         if self.auto:
             try:
-                self.save(roots=roots)
+                self.save(roots=roots, auto_create=True)
             except FileExistsError:
                 pass
             except (ValueError, OSError) as exc:

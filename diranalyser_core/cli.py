@@ -18,8 +18,17 @@ APP_DIR = Path(__file__).resolve().parent.parent
 
 
 def _policy_options(parser):
-    parser.add_argument("--policy", type=Path, help="Required deployment policy JSON")
     parser.add_argument(
+        "--approve-publication-risk",
+        action="store_true",
+        help="Approve identifiable output to a repository, installation or recognised sync folder",
+    )
+    parser.add_argument("--policy", type=Path, help="Required deployment policy JSON")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--administration", action="store_true", help="Use the default administration profile"
+    )
+    mode.add_argument(
         "--personal",
         action="store_true",
         help="Authorize personal-mode features within deployment policy",
@@ -32,7 +41,8 @@ def _policy_options(parser):
 def _report_options(parser, *, saved=False):
     if not saved:
         parser.add_argument(
-            "--report", choices=("executive", "standard", "technical", "performance"), default="executive"
+            "--report",
+            choices=("executive", "standard", "technical", "performance"),
         )
     parser.add_argument(
         "--format", choices=("evidence", "html", "pdf", "json", "csv", "xlsx", "png", "svg", "chart-pdf")
@@ -41,9 +51,13 @@ def _report_options(parser, *, saved=False):
         "--output", type=Path, help="New output file, or existing directory for an evidence bundle"
     )
     parser.add_argument("--chart", help="Chart series for a standalone figure")
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--pseudonymise", dest="identified", action="store_false")
+    group.add_argument(
         "--identified", action="store_true", help="Include permitted identifiers in an explicit export"
     )
+
+    parser.set_defaults(identified=None)
 
 
 def parser():
@@ -57,7 +71,9 @@ def parser():
         _policy_options(frontend)
         frontend.add_argument("path", nargs="?", help="Initial source directory")
     diag = commands.add_parser("doctor", help="Inspect installed capabilities without scanning")
-    diag.add_argument("--output-directory", type=Path, help="Check existing output directory permissions")
+    diag.add_argument(
+        "--output-directory", type=Path, help="Check existing output directory permissions"
+    )
     diag.add_argument("--json", action="store_true")
     scan = commands.add_parser("scan", help="Run a supervised metadata scan")
     scan.add_argument("path")
@@ -94,6 +110,9 @@ def parser():
         "--retain-partial", action="store_true", help="Keep authorized incomplete listing or inventory"
     )
     scan.add_argument("--output-budget-bytes", type=int)
+    scan.add_argument(
+        "--exact-csv", action="store_true", help="Preserve literal path fields for machine processing"
+    )
     scan.add_argument("--projected-root", help="Simulated target root (no destination access)")
     scan.add_argument("--acl", action="store_true", help="Read native ownership and permissions")
     scan.add_argument("--identity", action="store_true", help="Authorize OS principal-name lookup")
@@ -111,6 +130,7 @@ def parser():
         "--query-quota", action="store_true", help="Query current-user filesystem quota when supported"
     )
     scan.add_argument("--quota-file", type=Path, help="Import manual quota from scoped JSON or CSV")
+    scan.add_argument("--output-directory", type=Path, help="Directory for automatic export names")
     scan.add_argument("--inventory", type=Path, help="Explicit new local SQLite inventory")
     scan.add_argument("--listing", type=Path, help="Explicit new CSV/TSV/gzip/JSONL listing")
     scan.add_argument("--list-all-files", action="store_true", help="Use --output for a file listing")
@@ -238,11 +258,56 @@ def make_request(args, policy, settings):
         from .features import import_quota
 
         quota = import_quota(args.quota_file, args.path)
+    from .output import filename, output_directory, publication_risk, validate_directory
+    from datetime import datetime, timezone
+
+    if args.output and args.output_directory:
+        raise ValueError("Select an output filename or output directory")
+    args.report = args.report or settings.values["report_profile"]
+
+    def automatic(profile, extension, named):
+        if not settings.values["automatic_filename"]:
+            raise ValueError("Automatic filenames are disabled. Specify --output")
+        directory = validate_directory(
+            output_directory(settings, args.output_directory), [args.path], policy
+        )
+        return filename(
+            directory,
+            Path(args.path).absolute(),
+            profile,
+            extension,
+            settings.values,
+            named,
+            datetime.now(timezone.utc),
+        )
+
     listing = args.listing
     if args.list_all_files:
-        if args.listing or not args.output or args.format or args.chart:
-            raise ValueError("Use --list-all-files with a dedicated --output")
-        listing, args.output = args.output, None
+        if args.listing or args.format or args.chart:
+            raise ValueError("Select a separate listing or report export")
+        ext = ".csv.gz" if settings.values["compression"] else ".csv"
+        listing, args.output = (
+            args.output
+            or automatic("filelist", ext, policy.identifiers and not settings.values["pseudonymise"]),
+            None,
+        )
+    args.named_bundle = False
+    if args.format and not args.output:
+        args.named_bundle = args.format == "evidence"
+        ext = "" if args.named_bundle else ".pdf" if args.format == "chart-pdf" else "." + args.format
+        args.output = automatic(args.report, ext, args.identified)
+    if args.output_directory and not (listing or args.format):
+        raise ValueError("Select --list-all-files or an export format")
+    sensitive = [Path(path).parent for path in (listing, args.inventory) if path]
+    if args.output and args.identified and args.report != "performance":
+        sensitive.append(
+            args.output if args.format == "evidence" and not args.named_bundle else args.output.parent
+        )
+    if not args.approve_publication_risk and any(publication_risk(path) for path in sensitive):
+        raise ValueError(
+            "Selected folder may be published or synchronised. Choose another folder or explicitly use --approve-publication-risk"
+        )
+
     sink = {}
     if args.inventory or listing:
         sink["retain_partial"] = args.retain_partial
@@ -254,8 +319,10 @@ def make_request(args, policy, settings):
             sink["listing"] = str(listing)
         sink.update(
             delimiter=args.delimiter or settings.values["delimiter"],
-            bom=args.bom,
-            absolute_paths=args.absolute_paths,
+            bom=args.bom or settings.values["encoding"] == "utf-8-sig",
+            absolute_paths=args.absolute_paths or args.list_all_files,
+            basic=args.list_all_files and not args.columns,
+            exact_csv=args.exact_csv or (settings.values["exact_csv"] and policy.exact_csv),
         )
         if args.columns:
             sink["columns"] = args.columns.split(",")
@@ -401,7 +468,13 @@ def main(argv=None):
         from .settings import Settings
 
         interactive = args.command in ("cli", "gui")
-        settings = Settings(APP_DIR, args.config, fallback=interactive)
+        settings = Settings(APP_DIR, args.config, fallback=interactive, policy=policy)
+        if hasattr(args, "identified") and args.identified is None:
+            args.identified = bool(
+                policy.identifiers and policy.identified_reports and not settings.values["pseudonymise"]
+            )
+            if args.command == "report" and args.identified:
+                args.identified = None
         if getattr(settings, "warning", None):
             print(printable(settings.warning), file=sys.stderr)
         if args.command == "gui":
@@ -450,7 +523,14 @@ def main(argv=None):
             print(summary(result, args.unit or display_unit(settings)))
             from .presentation import batch_findings
 
-            print(batch_findings(result, request, args.unit or display_unit(settings)))
+            print(
+                batch_findings(
+                    result,
+                    request,
+                    args.unit or display_unit(settings),
+                    identified=args.identified and args.report != "performance",
+                )
+            )
         if args.output and not interrupted and result["status"] == "completed":
             from .reports import export_report
 
@@ -463,6 +543,7 @@ def main(argv=None):
                 identified=args.identified,
                 chart=args.chart or "size",
                 quota_bytes=request.quota_bytes,
+                named_bundle=args.named_bundle,
             )
             print("Report written to " + printable(receipt), file=sys.stderr)
         if interrupted or result["status"] == "cancelled":
@@ -485,6 +566,17 @@ def main(argv=None):
 def saved_command(args, policy):
     from . import features, reports
 
+    if args.command in {"export-list", "resume-inventory", "report"} and args.output:
+        from .output import publication_risk
+
+        parent = args.output if getattr(args, "format", None) == "evidence" else args.output.parent
+        if publication_risk(parent) and not args.approve_publication_risk:
+            if args.command != "report" or (
+                args.identified is not False and reports.load_view(args.source, policy)["identified"]
+            ):
+                raise ValueError(
+                    "Choose a different output folder or explicitly use --approve-publication-risk"
+                )
     if args.command == "inspect":
         data = reports.load_view(args.source, policy)
     elif args.command == "report":

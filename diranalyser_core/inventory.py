@@ -62,12 +62,17 @@ def _formats(options):
         "delimiter",
         "bom",
         "absolute_paths",
+        "basic",
+        "exact_csv",
         "budget_bytes",
         "retain_partial",
         "resume_from",
     }:
         raise ValueError("Unsupported listing option")
-    if any(type(options.get(k, False)) is not bool for k in ("absolute_paths", "bom", "retain_partial")):
+    if any(
+        type(options.get(k, False)) is not bool
+        for k in ("absolute_paths", "bom", "retain_partial", "basic", "exact_csv")
+    ):
         raise ValueError("Invalid listing flag")
     if type(options.get("budget_bytes", 1)) is not int or options.get("budget_bytes", 1) < 1:
         raise ValueError("Invalid output byte limit")
@@ -92,7 +97,7 @@ def _formats(options):
 
 
 def prepare_sink(request):
-    _authorize(request.policy)
+    request.policy.authorize_sink(request.sink)
     options = dict(request.sink)
     fmt = _formats(options)
     if not (options.get("listing") or options.get("inventory")):
@@ -105,6 +110,7 @@ def prepare_sink(request):
             if field not in options:
                 continue
             final = check_output(options[field], [request.root, *getattr(request, "source_scopes", ())])
+            request.policy.destination(final)
             _local_destination(final)
             if final in final_paths or final.exists():
                 raise ValueError("Choose a separate, new output filename for each artifact")
@@ -162,7 +168,10 @@ def finish_sink(handle, result, publish):
                     )
                     db.execute("UPDATE metadata SET document=?", (json.dumps(current),))
             if publish:
-                os.link(staged, target)
+                if os.name == "nt":
+                    os.rename(staged, target)
+                else:
+                    os.link(staged, target)
                 published.append((target, dev, ino))
             else:
                 retained.append(staged)
@@ -203,8 +212,17 @@ def spreadsheet_string(name):
     return value
 
 
+def safe_csv_path(path):
+    # csv.writer quotes embedded newlines and delimiters. Keep native separators.
+    if path.startswith("'") or path.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + path
+    return path
+
+
 class Listing:
     def __init__(self, stack, path, fmt, options):
+        self.basic = options.get("basic", False)
+        self.exact = options.get("exact_csv", False)
         self.columns = options.get("columns", ["path", "size_bytes"])
         raw = stack.enter_context(
             open(
@@ -230,9 +248,16 @@ class Listing:
             self.writer = csv.writer(
                 self.text, delimiter="\t" if fmt == ".tsv" else options.get("delimiter", ",")
             )
-            self.writer.writerow(self.columns)
+            self.writer.writerow(("File", "Size") if self.basic else self.columns)
 
     def write(self, path, size, mtime, allocated):
+        if self.basic and not self.jsonl:
+            # An absolute path cannot start with this marker. Preserve native non-UTF-8
+            # POSIX names reversibly without emitting invalid UTF-8 in the CSV stream.
+            if any(0xDC80 <= ord(c) <= 0xDCFF for c in path):
+                path = "fsbytes:" + os.fsencode(path).hex()
+            self.writer.writerow([path if self.exact else safe_csv_path(path), size])
+            return
         name = os.path.basename(path)
         row = dict(
             path=path,
@@ -246,7 +271,7 @@ class Listing:
             self.text.write(json.dumps({k: row[k] for k in self.columns}, ensure_ascii=True) + "\n")
         else:
             self.writer.writerow(
-                spreadsheet_string(row[k])
+                (row[k] if self.exact else spreadsheet_string(row[k]))
                 if isinstance(row[k], str)
                 else row[k]
                 if row[k] is not None
@@ -258,7 +283,7 @@ class Listing:
 class InventoryWriter:
     def __init__(self, request):
         options = request.sink
-        _authorize(request.policy)
+        request.policy.authorize_sink(request.sink)
         if options.get("_staged") is not True:
             raise ValueError("An inventory must be staged by the supervisor")
         for field in ("listing", "inventory"):
@@ -491,7 +516,47 @@ def _rows(db):
             yield (parent, name), (size, mtime, allocated)
 
 
-def list_inventory(path, destination, policy):
+def complete_file_rows(result):
+    """A bounded top-file sample can supply a complete list only with exact coverage."""
+    return bool(
+        result
+        and result["status"] == "completed"
+        and result["coverage"] == "complete"
+        and len(result["largest_files"]) == result["summary"]["files"]
+    )
+
+
+def list_observation(result, destination, policy, options):
+    from types import SimpleNamespace
+
+    if not complete_file_rows(result):
+        raise ValueError("File rows were not retained for the complete scope")
+    effective = policy.intersect(from_dict(result["policy"]))
+    request = SimpleNamespace(
+        root=result["root"],
+        source_scopes=result.get("source_scopes", ()),
+        policy=effective,
+        sink={**options, "listing": str(destination)},
+    )
+    staged, handle = prepare_sink(request)
+    try:
+        with ExitStack() as stack:
+            listing = Listing(stack, staged["listing"], staged["_format"], staged)
+            for row in result["largest_files"]:
+                listing.write(
+                    os.path.join(result["root"], row["path"]),
+                    row["logical_bytes"],
+                    row.get("mtime_ns"),
+                    None,
+                )
+        finish_sink(handle, {"extensions": {"sink": {"rows": len(result["largest_files"])}}}, True)
+        return Path(destination)
+    except BaseException:
+        finish_sink(handle, None, False)
+        raise
+
+
+def list_inventory(path, destination, policy, options=None):
     with _open_inventory(path, policy) as (db, meta):
         from types import SimpleNamespace
 
@@ -501,15 +566,20 @@ def list_inventory(path, destination, policy):
             policy=policy,
             root=meta["root"],
             source_scopes=meta["source_scopes"],
-            sink={"listing": str(destination)},
+            sink={**(options or {}), "listing": str(destination)},
         )
+        from_dict(meta["policy"]).authorize_sink(request.sink)
+        from_dict(meta["policy"]).destination(destination)
         options, handle = prepare_sink(request)
         rows = 0
         try:
             with ExitStack() as stack:
                 writer = Listing(stack, options["listing"], options["_format"], options)
                 for (parent, name), (size, mtime, allocated) in _rows(db):
-                    writer.write(os.path.join(_decode(parent), _decode(name)), size, mtime, allocated)
+                    name = os.path.join(_decode(parent), _decode(name))
+                    if options.get("absolute_paths"):
+                        name = os.path.join(meta["root"], name)
+                    writer.write(name, size, mtime, allocated)
                     rows += 1
             return finish_sink(handle, {"extensions": {"sink": {"rows": rows}}}, True)
         except BaseException:
@@ -525,7 +595,8 @@ def compare_inventories(left, right, policy):
         if not all(meta["policy"].get("history") for meta in (old, new)):
             raise ValueError("Source policy prohibits inventory comparison")
         if any(
-            old.get(k) != new.get(k) for k in ("root", "traversal_depth", "excludes", "filesystem_policy")
+            old.get(k) != new.get(k)
+            for k in ("root", "traversal_depth", "excludes", "filesystem_policy")
         ):
             raise ValueError("Incompatible observation scopes")
         first, second = iter(_rows(a)), iter(_rows(b))

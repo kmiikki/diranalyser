@@ -31,6 +31,7 @@ class EntryTests(unittest.TestCase):
                     "scan",
                     str(fixture),
                     "--json",
+                    "--pseudonymise",
                     "--largest-files",
                     "3",
                 ],

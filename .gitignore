@@ -6,6 +6,7 @@ __pycache__/
 .coverage
 .venv/
 diranalyser.json
+diranalyser-policy.json
 *.sqlite*
 *.db
 *.log

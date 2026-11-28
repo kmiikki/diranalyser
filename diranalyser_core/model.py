@@ -49,7 +49,7 @@ def cutoff(value, reference):
 class ScanRequest:
     root: str
     profile: str = "quick"
-    policy: Policy = field(default_factory=Policy)
+    policy: Policy = field(default_factory=Policy.administration)
     generation: int = 0
     job_id: str = field(default_factory=lambda: str(uuid4()))
     aggregation_depth: int = 2
@@ -115,8 +115,10 @@ class ScanRequest:
                 raise ValueError("Identity resolution is disabled by policy")
         if self.acl and not self.policy.acl:
             raise ValueError("ACL acquisition is disabled by policy")
-        if self.sink and not (self.policy.inventory and self.policy.identifiers):
-            raise ValueError("Individual output is disabled by policy")
+        if self.directory_service and not self.policy.enrichment:
+            raise ValueError("Directory enrichment is disabled by policy")
+        if self.sink:
+            self.policy.authorize_sink(self.sink)
         self.criteria(utc_now())
 
     def criteria(self, reference):

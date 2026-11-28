@@ -1,5 +1,6 @@
 """Run from any working directory using the intended Python interpreter."""
 
+import csv
 import json
 import os
 import subprocess
@@ -36,4 +37,12 @@ if __name__ == "__main__":
             and data["totals"]["logical_bytes"] == 4
         )
         assert "example" not in json.dumps(data) and not (root / "diranalyser.json").exists()
-    print("Startup, doctor and synthetic quick scan passed.")
+        assert data["identified"] and data["scope"] == str(root)
+        hidden = run("scan", root, "--quiet", "--json", "--pseudonymise")
+        assert "Synthetic Å tree" not in hidden and json.loads(hidden)["identified"] is False
+        run("scan", root, "--list-all-files", "--output-directory", temp, "--approve-publication-risk")
+        (listing,) = Path(temp).glob("*.csv")
+        with listing.open(newline="", encoding="utf-8") as stream:
+            (row,) = csv.DictReader(stream, delimiter=";")
+        assert row == {"File": str(root / "Branch" / "example"), "Size": "4"}
+    print("Startup, doctor, identified and pseudonymous quick scans and streaming CSV passed.")

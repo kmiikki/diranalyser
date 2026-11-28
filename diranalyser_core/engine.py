@@ -40,6 +40,7 @@ def reason(exc):
     }:
         return code
     return {
+        errno.ENOSPC: "INSUFFICIENT_STORAGE",
         errno.EACCES: "ACCESS_DENIED",
         errno.EPERM: "ACCESS_DENIED",
         errno.ENOENT: "DISAPPEARED",
@@ -217,6 +218,7 @@ class Frame:
                 path=self.rel,
                 logical_bytes=self.logical_bytes,
                 files=self.files,
+                directories=self.directories,
                 newest_mtime_ns=observed,
                 classification="INACTIVITY_REVIEW_CANDIDATE",
                 coverage="complete",
@@ -319,7 +321,9 @@ class NativeFS:
         actual = os.lstat(absolute)
         # Windows DirEntry may report zero IDs when enumeration metadata has no
         # file index. Never treat that as a reliable identity or volume mismatch.
-        changed = st.st_ino and actual.st_ino and (actual.st_dev, actual.st_ino) != (st.st_dev, st.st_ino)
+        changed = (
+            st.st_ino and actual.st_ino and (actual.st_dev, actual.st_ino) != (st.st_dev, st.st_ino)
+        )
         if (
             not stat.S_ISDIR(actual.st_mode)
             or getattr(actual, "st_file_attributes", 0) & 0x400

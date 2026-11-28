@@ -20,9 +20,20 @@ class Policy:
     acl: bool = True
     file_findings: bool = True
 
+    identified_reports: bool = True
+    file_listing: bool = False
+    persistent_paths: bool = False
+    exact_csv: bool = False
+    enrichment: bool = True
+    output_roots: tuple | None = None
+
+    @classmethod
+    def administration(cls):
+        return cls(identifiers=True, file_listing=True, persistent_paths=True, exact_csv=True)
+
     @classmethod
     def personal(cls):
-        return cls(True, True, True, True, True, True, True)
+        return cls(**{f.name: True for f in fields(cls) if f.name != "output_roots"})
 
     def as_dict(self):
         return {"schema_version": 1, **asdict(self)}
@@ -32,7 +43,42 @@ class Policy:
         return sha256(json.dumps(self.as_dict(), sort_keys=True).encode()).hexdigest()
 
     def intersect(self, other):
-        return Policy(**{f.name: getattr(self, f.name) and getattr(other, f.name) for f in fields(self)})
+        left, right = self.output_roots, other.output_roots
+        roots = right if left is None else left
+        if left is not None and right is not None:
+            roots = tuple(
+                sorted(
+                    {
+                        a
+                        for a in (*left, *right)
+                        if any(Path(a).is_relative_to(b) for b in left)
+                        and any(Path(a).is_relative_to(b) for b in right)
+                    }
+                )
+            )
+        return Policy(
+            output_roots=roots,
+            **{
+                f.name: getattr(self, f.name) and getattr(other, f.name)
+                for f in fields(self)
+                if f.name != "output_roots"
+            },
+        )
+
+    def destination(self, path):
+        if self.output_roots is not None and not any(
+            Path(path).resolve().is_relative_to(root) for root in self.output_roots
+        ):
+            raise PermissionError("Destination restricted by policy")
+
+    def authorize_sink(self, options):
+        if (
+            not self.identifiers
+            or ("inventory" in options and not self.inventory)
+            or ("listing" in options and not self.file_listing)
+            or (options.get("exact_csv") and not self.exact_csv)
+        ):
+            raise ValueError("Requested file output is restricted by policy")
 
 
 def bounded_json(path, limit=65536):
@@ -60,22 +106,41 @@ def from_dict(data):
         not isinstance(data, dict)
         or type(data.get("schema_version")) is not int
         or data["schema_version"] != 1
-        or data.keys() - names - {"schema_version"}
+        or data.keys() - names - {"schema_version", "mandatory_pseudonymisation"}
     ):
         raise ValueError("Invalid policy schema")
+    mandatory = data.get("mandatory_pseudonymisation", False)
+    if type(mandatory) is not bool:
+        raise ValueError("Mandatory pseudonymisation must be a boolean")
     values = {k: v for k, v in data.items() if k in names}
+    roots = values.pop("output_roots", None)
+    if roots is not None and (
+        not isinstance(roots, (list, tuple))
+        or len(roots) > 128
+        or any(type(p) is not str or not Path(p).is_absolute() for p in roots)
+    ):
+        raise ValueError("Policy output roots must be absolute directories")
+    values.setdefault("file_listing", values.get("inventory", False))
     if any(type(v) is not bool for v in values.values()):
         raise ValueError("Policy permissions must be booleans")
-    return Policy(**values)
+    if mandatory:
+        values["identifiers"] = False
+    return Policy(
+        output_roots=None if roots is None else tuple(str(Path(p).resolve()) for p in roots), **values
+    )
 
 
 def load_policy(path=None, personal=False):
     requested = (
         from_dict(bounded_json(path))
         if path is not None
-        else (Policy.personal() if personal else Policy())
+        else (Policy.personal() if personal else Policy.administration())
     )
     required = os.environ.get("DIRANALYSER_POLICY")
+    if required is None:
+        adjacent = Path(__file__).resolve().parent.parent / "diranalyser-policy.json"
+        if os.path.lexists(adjacent):
+            required = adjacent
     if required is not None:
         requested = requested.intersect(from_dict(bounded_json(required)))
     return requested
