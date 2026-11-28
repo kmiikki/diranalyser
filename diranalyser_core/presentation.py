@@ -1,0 +1,198 @@
+"""Shared bounded presentation rows. Paths are session navigation keys."""
+
+from pathlib import PurePosixPath
+
+from .cli import printable, size
+
+
+def directory_rows(session, path):
+    """Return selectable child rows and synthetic, non-navigable buckets."""
+    node = session.node(path)
+    if not node:
+        return []
+    children = session.children(path) or []
+    rows = []
+    for child in children:
+        key = child["path"]
+        rows.append(
+            {
+                "key": key,
+                "label": printable(PurePosixPath(key).name),
+                "bytes": child["logical_bytes"],
+                "files": child["files"],
+                "directories": child["directories"],
+                "coverage": child["coverage"],
+            }
+        )
+    direct = node["direct_files"]
+    if direct:
+        rows.append(
+            {
+                "key": None,
+                "label": "Direct files",
+                "bytes": node["direct_bytes"],
+                "files": direct,
+                "directories": 0,
+                "coverage": node["coverage"],
+            }
+        )
+    if node["direct_directories"] > len(children) and not node.get("stale"):
+        omitted = node["direct_directories"] - len(children)
+        rows.append(
+            {
+                "key": None,
+                "label": f"Other directories ({omitted:,})",
+                "bytes": max(0, node["logical_bytes"] - sum(r["bytes"] for r in rows)),
+                "files": max(0, node["files"] - sum(r["files"] for r in rows)),
+                "directories": max(0, node["directories"] - sum(c["directories"] + 1 for c in children)),
+                "coverage": "detail not retained",
+            }
+        )
+    return rows
+
+
+def batch_findings(result, request, system):
+    lines = []
+    # stdout is redirectable and subject to the export policy.
+    current = request.policy.as_dict()
+    source = result.get("policy", {})
+
+    def permits(category):
+        return current.get(category) is True and source.get(category) is True
+
+    if not permits("aggregates"):
+        return "Aggregate output restricted by policy."
+    named = permits("identifiers")
+    named_files = named and permits("file_findings") and permits("inventory")
+    summary = result["summary"]
+    nodes = sorted(
+        (n for n in result["nodes"] if n["path"] != "." and "/" not in n["path"]),
+        key=lambda n: -n["logical_bytes"],
+    )
+    total = summary["logical_bytes"]
+    if nodes:
+        lines.append("Largest immediate directories · observed logical bytes")
+        for idx, node in enumerate(nodes[:10], 1):
+            label = printable(node["path"]) if named else f"Branch {idx}"
+            fraction = node["logical_bytes"] / total if total else 0
+            lines.append(
+                f"  {label}  {size(node['logical_bytes'], system)}  {fraction:.1%}  {'#' * round(fraction * 20)}"
+            )
+    if summary["direct_files"]:
+        lines.append(f"  Direct files  {size(summary['direct_bytes'], system)}")
+    if result["detail"].get("first_level_omitted"):
+        lines.append(
+            f"First-level directories omitted from retained detail: {result['detail']['first_level_omitted']}"
+        )
+    capacity = result.get("capacity") or {}
+    if capacity:
+        lines.append(
+            f"Reported capacity {size(capacity.get('total'), system)} · free {size(capacity.get('free'), system)}"
+        )
+    for label, records, enabled in (
+        ("Largest files", result.get("largest_files", []), request.largest_files),
+        (
+            "Inactive branches for review",
+            result.get("candidates", []),
+            request.inactive or request.departure or request.profile in {"lifecycle", "inactivity"},
+        ),
+    ):
+        if label == "Largest files" and not permits("file_findings"):
+            continue
+        if enabled:
+            lines.append(label)
+            for idx, row in enumerate(records):
+                name = (
+                    printable(row["path"])
+                    if (named_files if label == "Largest files" else named)
+                    else f"Item {idx + 1}"
+                )
+                lines.append(
+                    f"  {name}  {size(row.get('logical_bytes', row.get('size', row.get('bytes'))), system)}"
+                )
+    ext = result.get("extensions", {})
+    paths = ext.get("compatibility")
+    if paths:
+        lines.append(f"Compatibility ({printable(paths['profile'])}, rules v{paths['version']})")
+        lines.append(
+            f"  {paths['objects_checked']:,} checked · {paths['affected_objects']:,} affected · "
+            f"{size(paths['affected_bytes'], system)} affected logical file bytes"
+        )
+        for rule, count in sorted(paths["rules"].items()):
+            lines.append(
+                f"  {printable(count['severity'])}  {printable(rule)}  "
+                f"{count['objects']:,} objects  {size(count['bytes'], system)}"
+            )
+        lines.append("  Sibling collision coverage: " + printable(paths["collision_coverage"]))
+        if paths["logical_bytes_exceed_media"] is not None:
+            lines.append(
+                "  Logical bytes exceed selected media capacity: "
+                + ("yes" if paths["logical_bytes_exceed_media"] else "no")
+            )
+        if paths["profile"] == "rock-ridge":
+            lines.append("  Mastering-specific rules remain unverified.")
+    permissions = ext.get("permissions")
+    if permissions and (permits("acl") or permits("identity")):
+        lines.append(
+            f"Permissions and identity · {permissions['objects_checked']:,} objects · "
+            f"scope {printable(permissions['scope'])}"
+        )
+        if permits("acl") and request.acl:
+            for state, count in sorted(permissions["acl_status_counts"].items()):
+                lines.append(f"  Access ACL {printable(state)}: {count:,}")
+            for state, count in sorted(permissions.get("default_acl_status_counts", {}).items()):
+                lines.append(f"  Default ACL {printable(state)}: {count:,}")
+            lines.append(f"  Retained descriptor groups: {permissions['descriptor_groups_retained']:,}")
+            lines.append("  Effective access: UNKNOWN")
+        if permits("identity") and (request.directory_service or request.identity):
+            lines.append(f"  Directory enrichment: {printable(permissions['enrichment'])}")
+            for state, count in sorted(permissions["identity_status_counts"].items()):
+                lines.append(f"  Principal observations {printable(state)}: {count:,}")
+    quota = ext.get("quota")
+    if quota:
+        lines.append(
+            f"Manual scan-root target: {size(quota['limit_bytes'], system)} · "
+            f"{quota['percent']:.1f}% observed logical size"
+        )
+    native_quota = ext.get("filesystem_quota")
+    if native_quota:
+        lines.append(f"Filesystem quota for current user: {printable(native_quota['status'])}")
+        if native_quota["status"] == "AVAILABLE":
+            lines.append(
+                f"  Soft limit {size(native_quota['soft_bytes'], system)} · "
+                f"hard limit {size(native_quota['hard_bytes'], system)} · used {size(native_quota['used_bytes'], system)}"
+            )
+    if permits("inventory") and named:
+        for target in result.get("outputs", []):
+            lines.append("Output: " + printable(target))
+    if feature_gaps(result):
+        lines.append("One or more requested feature observations are incomplete.")
+    return "\n".join(lines)
+
+
+def feature_gaps(result):
+    ext = result.get("extensions", {})
+    p = ext.get("permissions", {})
+    unavailable = {
+        "UNSUPPORTED",
+        "FAILED",
+        "ACCESS_DENIED",
+        "UNSUPPORTED_ENCODING",
+        "UNRESOLVED",
+        "PROVIDER_UNAVAILABLE",
+        "BUDGET_LIMIT",
+    }
+    statuses = (
+        p.get("acl_status_counts", {}),
+        p.get("default_acl_status_counts", {}),
+        p.get("identity_status_counts", {}),
+    )
+    if (
+        any(unavailable.intersection(group) for group in statuses)
+        or p.get("enrichment") == "PROVIDER_UNAVAILABLE"
+    ):
+        return True
+    if ext.get("compatibility", {}).get("collision_coverage") == "capped":
+        return True
+    quota = ext.get("filesystem_quota")
+    return bool(quota and quota.get("status") not in {"AVAILABLE", "NO_ACTIVE_QUOTA"})

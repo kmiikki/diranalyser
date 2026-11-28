@@ -1,0 +1,217 @@
+"""Optional metadata capabilities shared by all entry points."""
+
+import csv
+import io
+import os
+import sys
+from importlib.util import find_spec
+from pathlib import Path
+
+from .compatibility import PROFILES, Compatibility
+from .inventory import (
+    compare_inventories,
+    finish_sink,
+    inventory_info,
+    list_inventory,
+    prepare_sink,
+    remove_inventory,
+    resume_inventory,
+)
+from .model import authentication_status
+from .policy import bounded_json
+
+__all__ = [
+    "Features",
+    "PROFILES",
+    "authentication_status",
+    "capabilities",
+    "compare_inventories",
+    "compare_summaries",
+    "finish_sink",
+    "import_quota",
+    "inventory_info",
+    "list_inventory",
+    "prepare_sink",
+    "quota_summary",
+    "remove_inventory",
+    "resume_inventory",
+]
+
+
+def capabilities():
+    return {
+        "compatibility_profiles": list(PROFILES),
+        "acl": (
+            "Windows security descriptors"
+            if os.name == "nt"
+            else "POSIX UID/GID/mode and Linux ACL xattrs"
+            if sys.platform.startswith("linux")
+            else "POSIX mode"
+        ),
+        "os_names": "explicit opt-in; resolver may use network",
+        "ldap": "provider installed; configured LDAPS and Kerberos required"
+        if find_spec("ldap3")
+        else "provider unavailable",
+        "existing_network_access": "Use a previously authorized mounted path or Windows UNC path",
+        "alternate_authentication": "unavailable: external connection required",
+        "direct_smb": "unsupported",
+        "quota": "manual scoped target or import; optional Linux VFS current-user quota query",
+        "inventory": "explicit policy-gated local SQLite or streaming listing",
+    }
+
+
+def import_quota(path, scope):
+    path = Path(path)
+    if path.suffix.lower() == ".json":
+        record = bounded_json(path)
+    elif path.suffix.lower() == ".csv":
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("Quota import exceeds size limit")
+        rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
+        if len(rows) != 1:
+            raise ValueError("Expected one scoped quota record")
+        record = rows[0]
+    else:
+        raise ValueError("Quota import supports JSON and CSV")
+    if (
+        not isinstance(record, dict)
+        or not isinstance(record.get("scope"), str)
+        or not os.path.isabs(record["scope"])
+    ):
+        raise ValueError("A quota requires an absolute scope")
+    if os.path.normcase(os.path.normpath(record["scope"])) != os.path.normcase(os.path.abspath(scope)):
+        raise ValueError("Quota scope differs from the scan")
+    n = record.get("limit_bytes")
+    if isinstance(n, str) and n.isascii() and n.isdecimal() and len(n) < 32:
+        n = int(n)
+    if type(n) is not int or not 0 < n < 2**96:
+        raise ValueError("Quota limit_bytes must be a positive byte count")
+    return n
+
+
+def quota_summary(logical_bytes, limit_bytes):
+    return {
+        "source": "manual",
+        "limit_bytes": limit_bytes,
+        "logical_bytes": logical_bytes,
+        "percent": logical_bytes / limit_bytes * 100 if limit_bytes else None,
+        "scope": "scan-root",
+        "enforced": False,
+    }
+
+
+def compare_summaries(left, right):
+    if not all(view.get("history_permitted") is True for view in (left, right)):
+        raise ValueError("Saved policy does not authorize history comparison")
+    if not all(view.get("identified") and view.get("scope_definition_id") for view in (left, right)):
+        raise ValueError("Scope compatibility cannot be established from these saved summaries")
+    if left["scope"] != right["scope"] or left["scope_definition_id"] != right["scope_definition_id"]:
+        raise ValueError("Saved observation scopes differ")
+    complete = all(
+        view.get("coverage") == "complete" and view.get("status") == "completed" for view in (left, right)
+    )
+
+    def delta(a, b):
+        return b - a if type(a) is int and type(b) is int else None
+
+    totals = {
+        k: delta(left["totals"].get(k), right["totals"].get(k))
+        for k in ("logical_bytes", "files", "directories", "allocated_bytes")
+    }
+    same_cutoff = all(
+        left["criteria"].get(k) == right["criteria"].get(k) for k in ("cutoff", "rule", "predicate")
+    )
+
+    def bin_deltas(key):
+        a, b = left.get(key, {}), right.get(key, {})
+        return {k: delta(a[k], b[k]) for k in a} if a and a.keys() == b.keys() else None
+
+    return {
+        "age_count_deltas": bin_deltas("age_count_bins"),
+        "age_byte_deltas": bin_deltas("age_byte_bins"),
+        "additional_metric_deltas": {
+            k: delta(v, right.get("additional_findings", {}).get(k))
+            for k, v in left.get("additional_findings", {}).items()
+            if type(v) is int
+        },
+        "observed_deltas": totals,
+        "coverage": "complete" if complete else "partial or unknown",
+        "candidate_delta": delta(left.get("candidate_count"), right.get("candidate_count"))
+        if same_cutoff and complete
+        else None,
+        "before": left.get("ended"),
+        "after": right.get("ended"),
+        "same_policy": left.get("policy_id") == right.get("policy_id"),
+        "same_features": left.get("features") == right.get("features"),
+        "same_cutoff": same_cutoff,
+        "confirmed_deletions": None,
+    }
+
+
+class Features:
+    def __init__(self, request):
+        self.request = request
+        self.logical_bytes = 0
+        self.paths = (
+            Compatibility(
+                request.compatibility,
+                request.projected_root,
+                request.options,
+                request.policy.identifiers and request.policy.file_findings,
+            )
+            if request.compatibility
+            else None
+        )
+        self.permissions = None
+        if request.acl or request.identity or request.directory_service:
+            from .permissions import Permissions
+
+            self.permissions = Permissions(request)
+        self.output = None
+        if request.sink:
+            from .inventory import InventoryWriter
+
+            self.output = InventoryWriter(request)
+
+    def observe(self, relative_path, absolute_path, st, kind, *, parent_fd=None):
+        if self.paths:
+            self.paths.observe(relative_path, absolute_path, st, kind)
+        if self.permissions:
+            acl_path = absolute_path
+            if parent_fd is not None and sys.platform.startswith("linux"):
+                acl_path = f"/proc/self/fd/{parent_fd}/" + relative_path.rpartition("/")[2]
+            self.permissions.observe(relative_path, acl_path, st, kind)
+        if kind == "file":
+            self.logical_bytes += st.st_size
+            if self.output:
+                self.output.observe(relative_path, absolute_path, st)
+
+    def leave(self, relative_path, complete=True):
+        if self.paths:
+            self.paths.leave(relative_path)
+        if self.output:
+            self.output.checkpoint(relative_path, complete)
+
+    def finish(self, coverage="complete"):
+        result = {}
+        if self.paths:
+            result["compatibility"] = self.paths.result(coverage)
+        if self.permissions:
+            result["permissions"] = self.permissions.result()
+        if self.request.options.get("query_quota"):
+            from .quota import filesystem_quota
+
+            result["filesystem_quota"] = filesystem_quota(self.request.root)
+        if self.request.quota_bytes:
+            result["quota"] = quota_summary(self.logical_bytes, self.request.quota_bytes)
+        if self.output:
+            result["sink"] = self.output.finish()
+        return result
+
+    def close(self):
+        if self.output:
+            self.output.stack.close()
+        if self.permissions and self.permissions.provider:
+            self.permissions.provider.close()

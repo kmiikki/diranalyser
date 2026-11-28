@@ -1,0 +1,341 @@
+"""Synthetic integration checks of real entry points and the offscreen Qt client."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+APP = Path(__file__).resolve().parents[1]
+
+
+class EntryTests(unittest.TestCase):
+    def test_batch_and_redirection(self):
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td, "source")
+            branch = fixture / "private-name-canary"
+            branch.mkdir(parents=True)
+            (branch / "=another-canary").write_bytes(b"1234")
+            run = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(APP / "diranalyser.py"),
+                    "scan",
+                    str(fixture),
+                    "--json",
+                    "--largest-files",
+                    "3",
+                ],
+                cwd=td,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data = json.loads(run.stdout)
+            self.assertNotIn("canary", run.stdout + run.stderr)
+            self.assertEqual(data["totals"]["logical_bytes"], 4)
+            self.assertEqual(list(Path(td).iterdir()), [fixture])
+
+    def test_required_policy_all_entry_modes(self):
+        for mode in (["scan", "."], ["cli"], ["gui"], ["inspect", "summary.json"]):
+            run = subprocess.run(
+                [sys.executable, "-B", str(APP / "diranalyser.py"), *mode, "--policy", "no-policy.json"],
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(run.returncode, 2)
+            self.assertNotIn(b"Traceback", run.stderr)
+
+    def test_shell_protects_restricted_stdout(self):
+        from diranalyser_core.policy import Policy
+        from diranalyser_core.settings import Settings
+        from diranalyser_core.shell import Browser
+
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()) as out:
+            root = Path(td, "hidden-source-canary")
+            root.mkdir()
+            (root / "hidden-file-canary").write_bytes(b"protected")
+            state = Browser(Policy(aggregates=False), Settings(td))
+            state.scan(str(root))
+            state.execute(["ls"])
+            for command in (["summary"], ["quota", "1000"]):
+                with self.assertRaises(ValueError):
+                    state.execute(command)
+            self.assertNotIn("canary", out.getvalue())
+            self.assertNotIn("9 B", out.getvalue())
+
+    @unittest.skipUnless(importlib.util.find_spec("PyQt5"), "alternative installed Qt binding")
+    def test_pyqt5_scan_and_chart(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td, "Tree")
+            (source / "branch").mkdir(parents=True)
+            (source / "branch" / "item").write_bytes(b"123")
+            script = """from PyQt5 import QtCore,QtWidgets
+from diranalyser_core.gui import Window
+from diranalyser_core.policy import Policy
+from diranalyser_core.settings import Settings
+import sys
+app=QtWidgets.QApplication([])
+window=Window(Policy(),Settings(sys.argv[1]),sys.argv[2])
+window.show()
+window.start_root()
+def check():
+    if window.job is not None:
+        return
+    assert window.last and window.last['summary']['logical_bytes']==3
+    window.select_key('branch')
+    window.chart.repaint()
+    assert window.chart.key=='branch' and window.chart.hit
+    window.close()
+timer=QtCore.QTimer()
+timer.timeout.connect(check)
+timer.start(30)
+QtCore.QTimer.singleShot(6000,lambda:app.exit(2))
+sys.exit(app.exec())
+"""
+            env = dict(
+                os.environ,
+                DIRANALYSER_QT="PyQt5",
+                QT_QPA_PLATFORM="offscreen",
+                PYTHONDONTWRITEBYTECODE="1",
+            )
+            p = subprocess.run(
+                [sys.executable, "-B", "-c", script, td, str(source)],
+                cwd=APP,
+                env=env,
+                capture_output=True,
+                timeout=12,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_offline_refuses_inapplicable_output_profile(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td, "private.json")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(APP / "diranalyser.py"),
+                    "report",
+                    "saved.json",
+                    "--report",
+                    "performance",
+                    "--format",
+                    "json",
+                    "--output",
+                    str(target),
+                ],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertFalse(target.exists())
+
+    def test_shell_cache_navigation(self):
+        from diranalyser_core.policy import Policy
+        from diranalyser_core.settings import Settings
+        from diranalyser_core.shell import Browser
+
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(td, "root")
+            (root / "one" / "two").mkdir(parents=True)
+            (root / "one" / "two" / "item").write_bytes(b"x")
+            browser = Browser(Policy(), Settings(td))
+            browser.scan(str(root))
+            result = browser.result["result_id"]
+            browser.execute(["cd", "one"])
+            self.assertEqual(browser.path, "one")
+            self.assertEqual(browser.result["result_id"], result)
+            browser.execute(["up"])
+            self.assertEqual(browser.path, ".")
+            browser.execute(["quota", "100"])
+
+    @unittest.skipUnless(
+        os.name == "posix" and importlib.util.find_spec("PySide6"), "native isolated Qt cache test"
+    )
+    def test_gui_start_and_shutdown_have_no_hidden_profile(self):
+        with tempfile.TemporaryDirectory(prefix="diranalyser-qt-privacy-") as td:
+            home = Path(td, "empty-home")
+            home.mkdir()
+            runtime = Path(td, "runtime")
+            runtime.mkdir(mode=0o700)
+            config = Path(td, "explicit.json")
+            config.write_text('{"schema_version":1}')
+            env = dict(
+                os.environ,
+                HOME=str(home),
+                XDG_CONFIG_HOME=str(home / "config"),
+                XDG_CACHE_HOME=str(home / "cache"),
+                XDG_DATA_HOME=str(home / "data"),
+                XDG_RUNTIME_DIR=str(runtime),
+                QT_QPA_PLATFORM="offscreen",
+                PYTHONDONTWRITEBYTECODE="1",
+            )
+            script = """from PySide6 import QtCore, QtWidgets
+from diranalyser_core.gui import Window
+from diranalyser_core.settings import Settings
+from diranalyser_core.policy import Policy
+import sys
+app=QtWidgets.QApplication([])
+win=Window(Policy(),Settings('.',sys.argv[1]))
+win.show()
+QtCore.QTimer.singleShot(100,win.close)
+sys.exit(app.exec())
+"""
+            run = subprocess.run(
+                [sys.executable, "-B", "-c", script, str(config)],
+                cwd=APP,
+                env=env,
+                timeout=15,
+                capture_output=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual([p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()], [])
+            self.assertEqual(config.read_text(), '{"schema_version":1}')
+
+
+@unittest.skipUnless(importlib.util.find_spec("PySide6"), "requires PySide6")
+class GuiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from PySide6 import QtWidgets
+
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["Synthetic acceptance"])
+        cls.app.setStyle("Fusion")
+
+    def pump(self, done, seconds=8):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if done():
+                return
+            time.sleep(0.01)
+        self.fail("GUI operation timed out")
+
+    def test_navigation_chart_focus_and_screenshot(self):
+        from PySide6 import QtCore, QtTest
+
+        from diranalyser_core.gui import STYLE, Window
+        from diranalyser_core.policy import Policy
+        from diranalyser_core.settings import Settings
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td, "Research storage")
+            for name, n in (
+                ("Simulations", 1000000),
+                ("Measurements", 820000),
+                ("Reference material", 270000),
+                ("Documentation", 140000),
+            ):
+                child = root / name / "Series A"
+                child.mkdir(parents=True)
+                with (child / "synthetic.bin").open("wb") as f:
+                    f.truncate(n)
+            (root / "notes.txt").write_text("Synthetic fixture", encoding="utf-8")
+            win = Window(Policy(), Settings(td), str(root))
+            self.app.setStyleSheet(STYLE)
+            win.show()
+            win.start_root()
+            self.pump(lambda: win.job is None)
+            self.assertIsNotNone(win.last, win.state_text.text())
+            self.assertEqual(win.last["summary"]["files"], 5)
+            win.address.setText("Research storage (synthetic fixture)")
+            key = win.model.rows[0]["key"]
+            win.select_key(key)
+            self.assertEqual(win.current, ".")
+            self.assertEqual(win.chart.key, key)
+            win.chart.repaint()
+            bar = next(rect for rect, row in win.chart.hit if row["key"] == key)
+            QtTest.QTest.mouseClick(win.chart, QtCore.Qt.MouseButton.LeftButton, pos=bar.center())
+            self.assertEqual(win.current, ".")
+            snap = os.environ.get("DIRANALYSER_DEMO_SCREENSHOT")
+            if snap:
+                self.assertTrue(win.grab().save(snap))
+            QtTest.QTest.mouseDClick(win.chart, QtCore.Qt.MouseButton.LeftButton, pos=bar.center())
+            self.assertEqual(win.current, key)
+            QtTest.QTest.keyClick(win.table, QtCore.Qt.Key.Key_Backspace)
+            self.assertEqual(win.current, ".")
+            win.table.sortByColumn(0, QtCore.Qt.SortOrder.DescendingOrder)
+            win.select_key(key)
+            QtTest.QTest.keyClick(win.table, QtCore.Qt.Key.Key_Return)
+            self.assertEqual(win.current, key)
+            win.address.setText("abc")
+            QtTest.QTest.keyClick(win.address, QtCore.Qt.Key.Key_Backspace)
+            self.assertEqual(win.address.text(), "ab")
+            self.assertEqual(win.current, key)
+            win.close()
+
+    def test_tighten_policy_while_io_blocked(self):
+        import multiprocessing
+
+        from test_core import Blocked
+
+        from diranalyser_core import gui
+        from diranalyser_core.policy import Policy
+        from diranalyser_core.settings import Settings
+        from diranalyser_core.supervisor import ScanJob
+
+        with tempfile.TemporaryDirectory() as td:
+            entered = multiprocessing.get_context("spawn").Event()
+            fs = Blocked(entered)
+            win = gui.Window(Policy.personal(), Settings(td), td)
+            with patch.object(gui, "ScanJob", lambda req: ScanJob(req, fs=fs, cancel_grace=0.15)):
+                win.start_root()
+                self.pump(entered.is_set)
+                win.restrict_policy(Policy())
+                self.assertTrue(win.policy.inventory)
+                self.assertIsNotNone(win.pending_policy)
+                self.assertFalse(win.start.isEnabled())
+                self.pump(lambda: win.job is None)
+                self.assertFalse(win.policy.inventory)
+                self.assertIsNone(win.session)
+                self.assertEqual(win.address.text(), "")
+                self.assertEqual(win.details.toPlainText(), "")
+                self.assertEqual(win.model.rowCount(), 0)
+                self.assertEqual(win.chart.hit, [])
+                win.close()
+
+    def test_live_cancel_and_heartbeat(self):
+        from PySide6 import QtCore
+
+        from diranalyser_core.gui import Window
+        from diranalyser_core.policy import Policy
+        from diranalyser_core.settings import Settings
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td, "tree")
+            source.mkdir()
+            for n in range(100):
+                (source / str(n)).touch()
+            win = Window(Policy(), Settings(td), str(source))
+            win.options["rate_limit"] = 20
+            timer = QtCore.QTimer(win)
+            ticks = []
+            timer.timeout.connect(lambda: ticks.append(time.monotonic()))
+            timer.start(100)
+            win.start_root()
+            self.pump(lambda: len(ticks) >= 12)
+            t = time.monotonic()
+            win.cancel_job()
+            visible = time.monotonic() - t
+            self.assertIn("requested", win.state_text.text())
+            self.pump(lambda: win.job is None)
+            self.assertEqual(win.last["status"], "cancelled")
+            delays = sorted(b - a for a, b in zip(ticks, ticks[1:]))
+            p95 = delays[int(0.95 * (len(delays) - 1))]
+            self.assertLess(p95, 0.25)
+            self.assertLess(max(delays), 1)
+            self.assertLess(visible, 0.5)
+            print(
+                f"Qt heartbeat interval p95={p95:.3f}s max={max(delays):.3f}s, cancel UI={visible:.4f}s, terminal={time.monotonic() - t:.3f}s"
+            )
+            win.close()

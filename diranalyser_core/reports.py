@@ -1,0 +1,995 @@
+"""Policy-filtered report projections and explicit, create-only output publication."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .policy import check_output
+
+SCHEMA = "diranalyser.report/1"
+PROFILES = ("executive", "standard", "technical", "performance")
+FORMATS = ("evidence", "pdf", "html", "json", "csv", "xlsx", "png", "svg", "chart-pdf")
+CHARTS = (
+    "size",
+    "files",
+    "directories",
+    "tree",
+    "capacity",
+    "used",
+    "quota",
+    "candidates",
+    "largest-files",
+    "file-size",
+    "age-count",
+    "age-bytes",
+    "cumulative-age",
+    "cumulative-bytes",
+    "monthly",
+    "yearly",
+    "branch-age",
+    "pareto",
+)
+ROW_LIMIT = {"executive": 5, "standard": 50, "technical": 250}
+MAX_SAVED = 2 * 1024 * 1024
+STATUS = {"completed", "cancelled", "failed", "termination_unresolved"}
+COVERAGE = {"complete", "partial", "unknown"}
+FEATURES = (
+    "timestamps",
+    "age",
+    "largest_files",
+    "file_types",
+    "size_histogram",
+    "compatibility",
+    "permissions",
+    "identity",
+    "inventory",
+    "listing",
+    "quota",
+)
+ADVICE = (
+    "Review the largest observed branches with their data owners. Confirm retention, "
+    "dependencies and backup requirements before making a decision. No execution is authorized."
+)
+LIMITATION = (
+    "Logical bytes count observed regular-file entries. Links, sparse allocation and compression "
+    "can affect physical usage. Reclaimable space and read activity are unknown."
+)
+
+
+def _number(value, *, integer=False):
+    if type(value) is int and value >= 0:
+        return value
+    if not integer and type(value) is float and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def _metric_number(key, value):
+    if key.endswith("_ns"):
+        return value if type(value) is int and -(1 << 63) <= value < (1 << 63) else None
+    return _number(value, integer=True)
+
+
+def _enum(value, options, default="unknown"):
+    return value if isinstance(value, str) and value in options else default
+
+
+def _time(value):
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+        if dt.utcoffset() is not None:
+            return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
+def _identifier(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError):
+        raise ValueError("Invalid observation identifier.") from None
+
+
+def _literal(value):
+    # Keep input text inert even in a terminal or when copied out of a report.
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in str(value))
+
+
+def _safe_policy(policy):
+    data = policy.as_dict() if hasattr(policy, "as_dict") else policy
+    if not isinstance(data, dict) or data.get("aggregates") is not True:
+        raise PermissionError("Aggregate export is restricted by policy.")
+    return data
+
+
+def _label(value, ordinal, identified, prefix):
+    return _literal(value) if identified else f"{prefix} {ordinal}"
+
+
+def _histograms(result):
+    raw = result.get("histogram") or {}
+    sizes = raw.get("size", [])
+    age = raw.get("age_oldest_first", [])
+    months = raw.get("age_months", [])
+    size_labels = [
+        "< 1 KiB",
+        "1 KiB to < 1 MiB",
+        "1 to < 10 MiB",
+        "10 to < 100 MiB",
+        "100 MiB to < 1 GiB",
+        ">= 1 GiB",
+    ]
+    size_counts = {label: pair[0] for label, pair in zip(size_labels, sizes)}
+    counts, amounts = {}, {}
+    if months and len(age) == len(months) + 2:
+        # Return youngest first so cumulative plots have an explicit chronological order.
+        labels = [
+            f"< {months[0]} months",
+            *[f"{a} to < {b} months" for a, b in zip(months, months[1:])],
+            f">= {months[-1]} months",
+            "unknown or future",
+        ]
+        pairs = list(reversed(age[:-1])) + age[-1:]
+        counts = {label: pair[0] for label, pair in zip(labels, pairs)}
+        amounts = {label: pair[1] for label, pair in zip(labels, pairs)}
+    return size_counts, counts, amounts
+
+
+def _performance(result):
+    summary = result["summary"]
+    seconds = _number(result.get("elapsed_seconds"))
+    files = _number(summary.get("files"), integer=True)
+    dirs = _number(summary.get("directories"), integer=True)
+    return {
+        "schema_version": "diranalyser.performance/1",
+        "profile": "performance",
+        "platform": _enum(result.get("platform", platform.system()), {"Windows", "Linux", "Darwin"}),
+        "storage_access": _enum(result.get("access_type"), {"local", "mounted-network", "UNC", "other"}),
+        "scan_mode": _enum(result.get("profile"), {"quick", "detailed", "inactivity", "lifecycle"}),
+        "features": _features(result),
+        "status": _enum(result.get("status"), STATUS),
+        "coverage": _enum(result.get("coverage"), COVERAGE),
+        "elapsed_seconds": seconds,
+        "rate_denominator": "elapsed wall seconds including pauses",
+        "regular_files": files,
+        "descendant_directories": dirs,
+        "logical_bytes": _number(summary.get("logical_bytes"), integer=True),
+        "files_per_second": files / seconds if seconds and files is not None else None,
+        "directories_per_second": dirs / seconds if seconds and dirs is not None else None,
+        "access_denied": _number(result.get("access_denied"), integer=True),
+        "error_events": _number(result.get("errors"), integer=True),
+        "scope_limit_events": sum(result.get("exclusions", {}).values()),
+        "file_size_counts": _histograms(result)[0],
+        "interpretation": "Rates describe metadata processing. Actual physical I/O and network throughput were not measured.",
+    }
+
+
+def _features(result):
+    source = result.get("features", {})
+    mapping = {
+        "age": "inactivity",
+        "file_types": "distribution",
+        "size_histogram": "distribution",
+        "permissions": "acl",
+    }
+    flags = {k: bool(source.get(mapping.get(k, k))) for k in FEATURES}
+    flags["timestamps"] = True
+    flags["quota"] = result.get("quota_bytes") is not None or bool(
+        result.get("extensions", {}).get("filesystem_quota")
+    )
+    return flags
+
+
+def _rows(items, limit, identified, prefix):
+    ordered = sorted(items, key=lambda row: -(_number(row.get("logical_bytes")) or 0))
+    rows = []
+    for ix, row in enumerate(ordered[:limit], 1):
+        record = {"label": _label(row["path"], ix, identified, prefix)}
+        for key in ("logical_bytes", "files", "directories"):
+            record[key] = _number(row.get(key), integer=True)
+        record["coverage"] = _enum(row.get("coverage"), COVERAGE)
+        rows.append(record)
+    return rows
+
+
+def _extension_counts(result):
+    ext = result.get("extensions", {})
+    comp = ext.get("compatibility", {})
+    acl = ext.get("permissions", {})
+    fields = {}
+    for source, prefix, keys in [
+        (comp, "compatibility", ("objects_checked", "affected_objects", "affected_bytes")),
+        (acl, "permissions", ("objects_checked", "descriptor_groups_retained")),
+    ]:
+        for key in keys:
+            if key in source:
+                fields[f"{prefix}_{key}"] = _number(source[key], integer=True)
+    if acl:
+        fields["effective_access"] = "unknown"
+    return fields
+
+
+def _criteria(raw):
+    safe = {}
+    for k in ("cutoff", "reference", "departure", "earliest_review"):
+        if k in raw:
+            safe[k] = _time(raw[k])
+            if k == "departure" and safe[k] is None and raw[k]:
+                safe[k] = _time(str(raw[k]) + "T00:00:00+00:00")
+    for k in (
+        "cutoff_ns",
+        "reference_ns",
+        "departure_ns",
+        "waiting_months",
+        "traversal_depth",
+        "retention_depth",
+        "excluded_count",
+        "cutoff_months",
+    ):
+        if k in raw:
+            safe[k] = _metric_number(k, raw[k])
+    for k in ("cross_mounts", "follow_links", "include_directory_times", "eligible"):
+        if k in raw:
+            safe[k] = raw[k] if type(raw[k]) is bool else None
+    for k, opts in (
+        ("rule", {"file_only", "files_and_directories"}),
+        ("comparison", {"strictly_before"}),
+        ("predicate", {"NO_OBSERVED_MTIME_AT_OR_AFTER_CUTOFF"}),
+        ("preset", {"quick", "inactivity", "detailed", "lifecycle"}),
+    ):
+        if k in raw:
+            safe[k] = _enum(raw[k], opts)
+    return safe
+
+
+def report_view(result, *, policy, profile="executive", identified=False, quota_bytes=None):
+    """Create a bounded report payload from sealed observations without source filesystem calls."""
+    if profile not in PROFILES:
+        raise ValueError("Unknown report profile.")
+    current, source = _safe_policy(policy), _safe_policy(result.get("policy"))
+    if identified and not (current.get("identifiers") is True and source.get("identifiers") is True):
+        raise PermissionError("Identifying output is restricted by policy.")
+    if profile == "performance":
+        return _performance(result)
+    from . import __version__
+
+    summary = result["summary"]
+    limit = ROW_LIMIT[profile]
+    branch_nodes = [n for n in result["nodes"] if n["path"] not in (".", "") and "/" not in n["path"]]
+    capacity = result.get("capacity") or {}
+    quota = result.get("extensions", {}).get("quota", {})
+    features = _features(result)
+    features["largest_files"] &= bool(source.get("file_findings") and current.get("file_findings"))
+    generated = datetime.now(timezone.utc)
+    ended = _time(result.get("ended"))
+    detail = result.get("detail", {})
+    size_bins, age_counts, age_bytes = _histograms(result)
+    scope = result.get("scope", {})
+    freshness = result.get("freshness", "unknown")
+    view = {
+        "schema_version": SCHEMA,
+        "application_version": __version__,
+        "profile": profile,
+        "report_id": str(uuid.uuid4()),
+        "result_id": _identifier(result["result_id"]),
+        "revision": _number(result["revision"], integer=True),
+        "generated_at": generated.isoformat(timespec="seconds"),
+        "started": _time(result.get("started")),
+        "ended": ended,
+        "age_seconds_at_export": max(0, int((generated - datetime.fromisoformat(ended)).total_seconds()))
+        if ended
+        else None,
+        "identified": bool(identified),
+        "scope": _literal(result["root"]) if identified else "Redacted scan scope",
+        "policy_id": str(result["policy_id"]),
+        "history_permitted": bool(current.get("history") and source.get("history")),
+        "scope_definition_id": hashlib.sha256(
+            _json(
+                [
+                    result["root"],
+                    scope.get("traversal_depth"),
+                    scope.get("excludes", []),
+                    scope.get("links"),
+                    scope.get("filesystems"),
+                    scope.get("size_metric"),
+                ]
+            )
+        ).hexdigest()
+        if identified
+        else None,
+        "metric_id": str(result.get("metric_id", "observed-logical-bytes")),
+        "status": _enum(result.get("status"), STATUS),
+        "coverage": _enum(result.get("coverage"), COVERAGE),
+        "freshness": (
+            "sealed"
+            if freshness in ("sealed", "sealed observation interval")
+            else "mixed"
+            if "mixed" in freshness
+            else "stale"
+            if "stale" in freshness
+            else "unknown"
+        ),
+        "criteria": {
+            **_criteria(result.get("criteria", {})),
+            "preset": result["profile"],
+            "traversal_depth": scope.get("traversal_depth"),
+            "retention_depth": scope.get("aggregation_depth"),
+            "excluded_count": len(scope.get("excludes", [])),
+            "follow_links": False,
+            "cross_mounts": False,
+        },
+        "features": features,
+        "totals": {
+            k: _metric_number(k, summary.get(k))
+            for k in (
+                "logical_bytes",
+                "files",
+                "directories",
+                "direct_files",
+                "direct_bytes",
+                "allocated_bytes",
+                "newest_mtime_ns",
+            )
+        },
+        "capacity": {k: _number(capacity.get(k), integer=True) for k in ("total", "used", "free")},
+        "quota_bytes": _number(
+            quota_bytes
+            if quota_bytes is not None
+            else result.get("quota_bytes", quota.get("limit_bytes")),
+            integer=True,
+        ),
+        "branches": _rows(branch_nodes, limit, identified, "Branch"),
+        "branch_rows_available": len(branch_nodes),
+        "display_cap": limit,
+        "retained_detail": {
+            k: v
+            for k, v in detail.items()
+            if k
+            in (
+                "nodes_omitted",
+                "first_level_omitted",
+                "candidates_omitted",
+                "files_omitted",
+                "nodes_capped",
+                "candidates_capped",
+                "largest_files_capped",
+            )
+            and isinstance(v, (int, bool))
+        },
+        "candidates": _rows(result.get("candidates", []), limit, identified, "Candidate"),
+        "candidate_count": _number(result.get("candidate_count"), integer=True)
+        if features["age"]
+        else None,
+        "candidate_logical_bytes": _number(result.get("candidate_bytes"), integer=True)
+        if features["age"]
+        else None,
+        "largest_files": _rows(
+            result.get("largest_files", []),
+            limit,
+            identified and source.get("inventory") and current.get("inventory"),
+            "File",
+        )
+        if profile != "executive" and current.get("file_findings") and source.get("file_findings")
+        else [],
+        "size_bins": size_bins,
+        "age_count_bins": age_counts,
+        "age_byte_bins": age_bytes,
+        "additional_findings": _extension_counts(result),
+        "assessment": "review required",
+        "physical_reclaimable_bytes": None,
+        "limitations": LIMITATION,
+        "next_steps": ADVICE,
+    }
+    histogram = result.get("histogram") or {}
+    view["period_bytes"] = {
+        key: {label: pair[1] for label, pair in histogram.get(key, {}).items()}
+        for key in ("monthly", "yearly")
+    }
+    view["branch_age_bytes"] = []
+    if age_counts:
+        for node in sorted(branch_nodes, key=lambda row: -row["logical_bytes"])[:limit]:
+            bins = node.get("age_oldest_first")
+            if not bins:
+                break
+            view["branch_age_bytes"].append([pair[1] for pair in (list(reversed(bins[:-1])) + bins[-1:])])
+    permissions = result.get("extensions", {}).get("permissions", {})
+    view["native_permissions"] = []
+    if (
+        identified
+        and profile == "technical"
+        and all(
+            current.get(k) and source.get(k) for k in ("identifiers", "acl", "inventory", "file_findings")
+        )
+    ):
+        for row in permissions.get("details", [])[:40]:
+            descriptor = json.dumps(row["descriptor"], ensure_ascii=True, sort_keys=True)
+            view["native_permissions"].append(
+                {
+                    "label": _literal(row["path"])[:4096],
+                    "descriptor": descriptor[:2048],
+                    "capped": len(descriptor) > 2048,
+                }
+            )
+    view["protected_scopes"] = (
+        [_literal(path) for path in result.get("source_scopes", [])[:4]] if identified else []
+    )
+    if (
+        current.get("identity")
+        and source.get("identity")
+        and (
+            result.get("features", {}).get("identity")
+            or permissions.get("enrichment") not in (None, "NOT_CHECKED")
+        )
+    ):
+        for status in (
+            "RESOLVED",
+            "UNRESOLVED",
+            "PROVIDER_UNAVAILABLE",
+            "ENABLED",
+            "DISABLED",
+            "EXPIRED",
+            "NOT_FOUND_IN_SCOPE",
+            "BUDGET_LIMIT",
+        ):
+            count = permissions.get("identity_status_counts", {}).get(status)
+            if count is not None:
+                view["additional_findings"]["identity_" + status.lower()] = count
+    reason_keys = {
+        "ACCESS_DENIED",
+        "NETWORK_ERROR",
+        "RESOURCE_LIMIT",
+        "CONCURRENT_CHANGE",
+        "REPLACED",
+        "VANISHED",
+        "DISAPPEARED",
+        "EXCLUDED",
+        "EXCLUDED_SCOPE",
+        "LINK",
+        "MOUNT",
+        "IO_ERROR",
+        "CANCELLED",
+        "PLACEHOLDER",
+    }
+    view["reasons"] = {
+        k: _number(v, integer=True) for k, v in result.get("reasons", {}).items() if k in reason_keys
+    }
+    view["exclusions"] = {
+        k: v
+        for k, v in result.get("exclusions", {}).items()
+        if k in {"PATTERN", "PLACEHOLDER", "FILESYSTEM_BOUNDARY", "DEPTH", "LINK", "SPECIAL"}
+    }
+    other = sum(
+        _number(v, integer=True) or 0
+        for k, v in result.get("reasons", {}).items()
+        if k not in reason_keys
+    )
+    if other:
+        view["reasons"]["OTHER"] = other
+    view["finality"] = (
+        "provisional"
+        if view["status"] != "completed" or view["freshness"] != "sealed"
+        else "completed subtrees; maximality unresolved"
+        if view["coverage"] != "complete"
+        else "final for observed scope"
+    )
+    if not (current.get("acl") and source.get("acl")):
+        view["additional_findings"] = {
+            k: v
+            for k, v in view["additional_findings"].items()
+            if k.startswith(("compatibility_", "identity_"))
+        }
+    return view
+
+
+def _json(view):
+    return (json.dumps(view, ensure_ascii=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
+
+
+def _cancel(check):
+    if check and (check() if callable(check) else check.is_set()):
+        raise InterruptedError("Export cancelled before publication.")
+
+
+def _run_renderer(view, fmt, chart, stage, check):
+    target = stage / ("rendered-" + fmt)
+    env = os.environ.copy()
+    env.update(
+        PYTHONDONTWRITEBYTECODE="1",
+        MPLCONFIGDIR=str(stage / "mpl"),
+        XDG_CACHE_HOME=str(stage / "cache"),
+        XDG_CONFIG_HOME=str(stage / "config"),
+        TMPDIR=str(stage),
+        TEMP=str(stage),
+        TMP=str(stage),
+        MPLBACKEND="Agg",
+    )
+    env.pop("MATPLOTLIBRC", None)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-B",
+            str(Path(__file__).with_name("report_renderer.py").resolve()),
+            fmt,
+            chart,
+            str(target),
+        ],
+        cwd=stage,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        payload = _json(view)
+        while True:
+            _cancel(check)
+            try:
+                _, error = proc.communicate(payload, timeout=0.15)
+                break
+            except subprocess.TimeoutExpired:
+                payload = None
+        if proc.returncode:
+            msg = error.decode("ascii", "ignore").strip()
+            if msg.startswith("Missing renderer dependency: ") and re.fullmatch(
+                r"Missing renderer dependency: [A-Za-z0-9_.]+", msg
+            ):
+                raise RuntimeError(msg)
+            raise RuntimeError("Report rendering failed. Check renderer availability and output space.")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.communicate()
+    return target
+
+
+def _publish_file(source, dest):
+    # The final name is never opened for editing, including when a second writer races us.
+    if os.name == "nt":
+        os.rename(source, dest)
+    else:
+        os.link(source, dest)
+
+
+def _digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _write_view(view, destination, roots, fmt, chart, check):
+    if fmt not in FORMATS or chart not in CHARTS:
+        raise ValueError("Unknown report format or chart.")
+    if fmt == "evidence" and view["profile"] != "executive":
+        raise ValueError("Decision evidence requires the Executive profile.")
+    dest = Path(destination).absolute()
+    if fmt == "evidence":
+        if not dest.is_dir():
+            raise ValueError("Choose an existing local output directory.")
+        dest = dest / ("decision-" + view["report_id"])
+    dest = check_output(dest, roots)
+    _cancel(check)
+    with tempfile.TemporaryDirectory(
+        dir=dest.parent, prefix=".diranalyser-report-partial-"
+    ) as stage_name:
+        stage = Path(stage_name)
+        if fmt == "evidence":
+            tmp_pdf = _run_renderer(view, "pdf", chart, stage, check)
+            pdf = stage / "executive.pdf"
+            tmp_pdf.rename(pdf)
+            summary = stage / "summary.json"
+            summary.write_bytes(_json(view))
+            manifest = {
+                "schema_version": "diranalyser.integrity/1",
+                "report_id": view["report_id"],
+                "artifacts": [
+                    {"filename": p.name, "type": kind, "sha256": _digest(p)}
+                    for p, kind in ((pdf, "application/pdf"), (summary, "application/json"))
+                ],
+            }
+            manifest_path = stage / "manifest.json"
+            manifest_path.write_bytes(_json(manifest))
+            _cancel(check)
+            # Reserve a new bundle exclusively. The manifest is its commit marker.
+            dest.mkdir(mode=0o700)
+            published = []
+            try:
+                for source in (pdf, summary, manifest_path):
+                    child = dest / source.name
+                    _publish_file(source, child)
+                    published.append(child)
+            except BaseException:
+                for child in reversed(published):
+                    child.unlink(missing_ok=True)
+                dest.rmdir()
+                raise
+        else:
+            if dest.exists() or dest.is_symlink():
+                raise FileExistsError("The output already exists.")
+            if fmt == "json":
+                staged = stage / "summary"
+                staged.write_bytes(_json(view))
+            else:
+                staged = _run_renderer(view, fmt, chart, stage, check)
+            staged.chmod(0o600)
+            _cancel(check)
+            _publish_file(staged, dest)
+    return dest
+
+
+def export_report(
+    result,
+    destination,
+    *,
+    policy,
+    profile="executive",
+    format="pdf",
+    identified=False,
+    cancelled=None,
+    chart="size",
+    quota_bytes=None,
+):
+    view = report_view(
+        result, policy=policy, profile=profile, identified=identified, quota_bytes=quota_bytes
+    )
+    return _write_view(
+        view, destination, [result["root"], *result.get("source_scopes", [])], format, chart, cancelled
+    )
+
+
+def _read_json(path, maximum):
+    if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size > maximum:
+        raise ValueError("Expected a bounded regular JSON file.")
+    with path.open("rb") as stream:
+        data = stream.read(maximum + 1)
+    if len(data) > maximum:
+        raise ValueError("Summary size limit exceeded.")
+    return json.loads(data)
+
+
+def verify_evidence(bundle_or_manifest):
+    try:
+        path = Path(bundle_or_manifest)
+        path = path / "manifest.json" if path.is_dir() else path
+        manifest = _read_json(path, 4096)
+        if manifest.get("schema_version") != "diranalyser.integrity/1":
+            return False
+        rows = manifest["artifacts"]
+        allowed = {"executive.pdf": "application/pdf", "summary.json": "application/json"}
+        if (
+            not isinstance(rows, list)
+            or len(rows) != 2
+            or {r["filename"]: r["type"] for r in rows} != allowed
+        ):
+            return False
+        for row in rows:
+            item = path.parent / row["filename"]
+            if not stat.S_ISREG(item.lstat().st_mode) or _digest(item) != row["sha256"]:
+                return False
+        view = _read_json(path.parent / "summary.json", MAX_SAVED)
+        return (
+            _identifier(manifest["report_id"]) == view["report_id"]
+            and view["schema_version"] == SCHEMA
+            and view["profile"] == "executive"
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return False
+
+
+def _require(test):
+    if not test:
+        raise ValueError("Invalid or unsupported saved summary.")
+
+
+def _fields(record, allowed):
+    _require(isinstance(record, dict) and record.keys() <= set(allowed))
+
+
+def _counts(record, keys):
+    _fields(record, keys)
+    _require(all(v is None or _metric_number(k, v) is not None for k, v in record.items()))
+
+
+def _valid_bins(bins, kind):
+    if kind == "size":
+        keys = {
+            "< 1 KiB",
+            "1 KiB to < 1 MiB",
+            "1 to < 10 MiB",
+            "10 to < 100 MiB",
+            "100 MiB to < 1 GiB",
+            ">= 1 GiB",
+        }
+    else:
+        _require(isinstance(bins, dict) and len(bins) <= 18)
+        keys = [
+            k
+            for k in bins
+            if k == "unknown or future"
+            or re.fullmatch(r"(?:< |>= |[0-9]{1,4} to < )[0-9]{1,4} months", k)
+        ]
+    _counts(bins, keys)
+
+
+def load_view(path, policy):
+    """Validate bounded versioned summaries before exposing any saved values."""
+    current = _safe_policy(policy)
+    data = _read_json(Path(path), MAX_SAVED)
+    try:
+        _require(isinstance(data, dict) and data["schema_version"] == SCHEMA)
+        profile = data["profile"]
+        _require(profile in ROW_LIMIT and type(data["identified"]) is bool)
+        if data["identified"] and not current.get("identifiers"):
+            raise PermissionError("Identified summaries are restricted by current policy.")
+        _require(data["status"] in STATUS | {"unknown"} and data["coverage"] in COVERAGE)
+        _require(data["freshness"] in {"sealed", "mixed", "stale", "unknown"})
+        _require(
+            data["finality"]
+            in {"provisional", "completed subtrees; maximality unresolved", "final for observed scope"}
+        )
+        _require(
+            data["finality"] != "final for observed scope"
+            or (
+                data["coverage"] == "complete"
+                and data["status"] == "completed"
+                and data["freshness"] == "sealed"
+            )
+        )
+        for k in ("report_id", "result_id"):
+            _require(_identifier(data[k]) == data[k])
+        for k in ("policy_id", "metric_id"):
+            _require(re.fullmatch(r"[a-f0-9]{64}", data[k]))
+        _require(re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", data["application_version"]))
+        for k in ("generated_at", "started", "ended"):
+            _require(data[k] is None or _time(data[k]) is not None)
+        for k in (
+            "age_seconds_at_export",
+            "revision",
+            "branch_rows_available",
+            "candidate_count",
+            "candidate_logical_bytes",
+            "quota_bytes",
+        ):
+            _require(data[k] is None or _number(data[k], integer=True) is not None)
+        _require(data["revision"] and data["display_cap"] == ROW_LIMIT[profile])
+        _require(data["physical_reclaimable_bytes"] is None)
+        _require(
+            data["assessment"] == "review required"
+            and data["limitations"] == LIMITATION
+            and data["next_steps"] == ADVICE
+        )
+        _require(
+            data["scope"] == "Redacted scan scope"
+            or (
+                data["identified"]
+                and len(data["scope"]) <= 32768
+                and _literal(data["scope"]) == data["scope"]
+            )
+        )
+        _require(
+            data["scope_definition_id"] is None
+            if not data["identified"]
+            else re.fullmatch(r"[a-f0-9]{64}", data["scope_definition_id"])
+        )
+        _require(type(data["history_permitted"]) is bool)
+        data["history_permitted"] &= bool(current.get("history"))
+        _fields(data["features"], FEATURES)
+        _require(
+            data["features"].keys() == set(FEATURES)
+            and all(type(v) is bool for v in data["features"].values())
+        )
+        _require(_criteria(data["criteria"]) == data["criteria"])
+        _counts(
+            data["totals"],
+            (
+                "logical_bytes",
+                "files",
+                "directories",
+                "direct_files",
+                "direct_bytes",
+                "allocated_bytes",
+                "newest_mtime_ns",
+            ),
+        )
+        _counts(data["capacity"], ("total", "used", "free"))
+        _counts(
+            data["reasons"],
+            (
+                "ACCESS_DENIED",
+                "NETWORK_ERROR",
+                "RESOURCE_LIMIT",
+                "CONCURRENT_CHANGE",
+                "REPLACED",
+                "VANISHED",
+                "DISAPPEARED",
+                "EXCLUDED",
+                "EXCLUDED_SCOPE",
+                "LINK",
+                "MOUNT",
+                "IO_ERROR",
+                "CANCELLED",
+                "PLACEHOLDER",
+                "OTHER",
+            ),
+        )
+        _counts(
+            data["exclusions"],
+            ("PATTERN", "PLACEHOLDER", "FILESYSTEM_BOUNDARY", "DEPTH", "LINK", "SPECIAL"),
+        )
+        _counts(
+            data["retained_detail"],
+            ("nodes_omitted", "first_level_omitted", "candidates_omitted", "files_omitted"),
+        )
+        findings = data["additional_findings"]
+        _require(isinstance(findings, dict))
+        _counts(
+            {k: v for k, v in findings.items() if k != "effective_access"},
+            (
+                "compatibility_objects_checked",
+                "compatibility_affected_objects",
+                "compatibility_affected_bytes",
+                "permissions_objects_checked",
+                "permissions_descriptor_groups_retained",
+                "identity_resolved",
+                "identity_unresolved",
+                "identity_provider_unavailable",
+                "identity_enabled",
+                "identity_disabled",
+                "identity_expired",
+                "identity_not_found_in_scope",
+                "identity_budget_limit",
+            ),
+        )
+        _require(findings.get("effective_access", "unknown") == "unknown")
+        if not current.get("acl"):
+            data["additional_findings"] = {
+                k: v for k, v in findings.items() if k.startswith(("compatibility_", "identity_"))
+            }
+        if not current.get("identity"):
+            data["additional_findings"] = {
+                k: v for k, v in data["additional_findings"].items() if not k.startswith("identity_")
+            }
+        if not current.get("file_findings"):
+            data["largest_files"] = []
+            data["features"]["largest_files"] = False
+        for k, prefix in (("branches", "Branch"), ("candidates", "Candidate"), ("largest_files", "File")):
+            _require(isinstance(data[k], list) and len(data[k]) <= ROW_LIMIT[profile])
+            for ix, row in enumerate(data[k], 1):
+                _require(set(row) == {"label", "logical_bytes", "files", "directories", "coverage"})
+                if not data["identified"]:
+                    _require(row["label"] == f"{prefix} {ix}")
+                else:
+                    _require(
+                        isinstance(row["label"], str)
+                        and len(row["label"]) <= 32768
+                        and _literal(row["label"]) == row["label"]
+                    )
+                    if k == "largest_files" and not current.get("inventory"):
+                        raise PermissionError("Individual file detail is restricted by current policy.")
+                _require(row["coverage"] in COVERAGE)
+                _counts(
+                    {m: row[m] for m in ("logical_bytes", "files", "directories")},
+                    ("logical_bytes", "files", "directories"),
+                )
+        for k in ("size_bins", "age_count_bins", "age_byte_bins"):
+            _valid_bins(data[k], "size" if k == "size_bins" else "age")
+        scopes = data.setdefault("protected_scopes", [])
+        _require(isinstance(scopes, list) and len(scopes) <= 4 and (data["identified"] or not scopes))
+        _require(
+            all(
+                isinstance(scope, str) and 0 < len(scope) <= 32768 and _literal(scope) == scope
+                for scope in scopes
+            )
+        )
+        native = data.setdefault("native_permissions", [])
+        _require(isinstance(native, list) and len(native) <= 40)
+        if native:
+            _require(data["identified"] and profile == "technical")
+            for row in native:
+                _require(
+                    isinstance(row, dict)
+                    and row.keys() == {"label", "descriptor", "capped"}
+                    and type(row["capped"]) is bool
+                    and all(
+                        isinstance(row[k], str) and len(row[k]) <= cap and _literal(row[k]) == row[k]
+                        for k, cap in (("label", 4096), ("descriptor", 2048))
+                    )
+                )
+            if not all(current.get(k) for k in ("identifiers", "acl", "inventory", "file_findings")):
+                data["native_permissions"] = []
+        periods = data.setdefault("period_bytes", {"monthly": {}, "yearly": {}})
+        _require(isinstance(periods, dict) and periods.keys() == {"monthly", "yearly"})
+        for period, pattern in (("monthly", r"[0-9]{4}-(?:0[1-9]|1[0-2])"), ("yearly", r"[0-9]{4}")):
+            mapping = periods[period]
+            _require(isinstance(mapping, dict) and len(mapping) <= 8192)
+            _require(
+                all(
+                    (re.fullmatch(pattern, label) or label == "unknown_or_future")
+                    and type(count) is int
+                    and count >= 0
+                    for label, count in mapping.items()
+                )
+            )
+        series = data.setdefault("branch_age_bytes", [])
+        _require(
+            isinstance(series, list)
+            and len(series) <= len(data["branches"])
+            and all(
+                isinstance(row, list)
+                and len(row) == len(data["age_count_bins"])
+                and all(type(value) is int and value >= 0 for value in row)
+                for row in series
+            )
+        )
+        allowed = set(
+            """schema_version application_version profile report_id result_id revision generated_at
+                     started ended age_seconds_at_export identified scope policy_id metric_id status coverage freshness
+                     criteria features totals capacity quota_bytes branches branch_rows_available display_cap retained_detail
+                     candidates candidate_count candidate_logical_bytes largest_files size_bins age_count_bins age_byte_bins
+                     additional_findings assessment physical_reclaimable_bytes limitations next_steps reasons finality exclusions
+                     scope_definition_id history_permitted period_bytes branch_age_bytes native_permissions protected_scopes""".split()
+        )
+        _require(data.keys() == allowed)
+    except (TypeError, KeyError, AttributeError, RecursionError):
+        raise ValueError("Invalid or unsupported saved summary.") from None
+    return data
+
+
+def export_saved(
+    source_path,
+    destination,
+    *,
+    policy,
+    format,
+    source_root=None,
+    cancelled=None,
+    chart="size",
+    identified=False,
+):
+    """Regenerate a new report from retained evidence without enumerating its source."""
+    view = load_view(source_path, policy)
+    if source_root is None and not view["identified"]:
+        raise ValueError("Declare the original source root for this redacted summary.")
+    roots = [view["scope"], *view["protected_scopes"]] if view["identified"] else []
+    if source_root is not None:
+        roots.append(source_root)
+    if view["identified"] and not Path(view["scope"]).is_absolute():
+        raise ValueError("Cannot establish this saved scope on the current platform.")
+    if identified and not view["identified"]:
+        raise ValueError("Source identifiers were not retained.")
+    if not identified:
+        view.update(
+            identified=False,
+            scope="Redacted scan scope",
+            scope_definition_id=None,
+            native_permissions=[],
+            protected_scopes=[],
+        )
+        for key, prefix in (
+            ("branches", "Branch"),
+            ("candidates", "Candidate"),
+            ("largest_files", "File"),
+        ):
+            for index, row in enumerate(view[key], 1):
+                row["label"] = f"{prefix} {index}"
+    view["report_id"] = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    view["generated_at"] = now.isoformat(timespec="seconds")
+    if view["ended"]:
+        view["age_seconds_at_export"] = max(
+            0, int((now - datetime.fromisoformat(view["ended"])).total_seconds())
+        )
+    return _write_view(view, destination, roots, format, chart, cancelled)

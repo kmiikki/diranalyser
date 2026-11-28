@@ -1,5 +1,6 @@
 """Immutable requests and calendar/time definitions used by every frontend."""
 
+import errno
 import json
 import os
 import re
@@ -156,3 +157,30 @@ class ScanRequest:
             "logical-path-bytes:no-follow:same-device:v1",
         ]
         return sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
+
+
+def authentication_status(error_code=None, *, windows=None):
+    if error_code is None:
+        return "EXISTING_SESSION"
+    windows = os.name == "nt" if windows is None else windows
+    if windows:
+        return {
+            1219: "SESSION_CONFLICT",
+            1326: "AUTHENTICATION_FAILED",
+            86: "AUTHENTICATION_FAILED",
+            53: "NETWORK_PATH_UNAVAILABLE",
+            67: "MISSING_SHARE",
+            5: "ACCESS_DENIED",
+            2: "MISSING_PATH",
+            3: "MISSING_PATH",
+            1223: "CANCELLED",
+            1231: "NETWORK_UNREACHABLE",
+        }.get(error_code, "UNKNOWN")
+    return {
+        errno.ENETUNREACH: "NETWORK_UNREACHABLE",
+        errno.EHOSTUNREACH: "HOST_UNREACHABLE",
+        errno.ENOENT: "MISSING_PATH",
+        errno.EACCES: "ACCESS_DENIED",
+        errno.EPERM: "ACCESS_DENIED",
+        errno.ETIMEDOUT: "TIMEOUT",
+    }.get(error_code, "UNKNOWN")

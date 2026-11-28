@@ -9,6 +9,7 @@ from copy import deepcopy
 from dataclasses import replace
 
 from .engine import Cancelled, scan
+from .model import date_value, utc_now
 
 _CHUNK = 32768
 _MAX_RESULT = 64 << 20
@@ -17,7 +18,6 @@ _admission = threading.Lock()
 
 def _worker(request, channel, command, fs):
     sequence = 0
-    paused = False
 
     def event(kind, data):
         nonlocal sequence
@@ -29,21 +29,33 @@ def _worker(request, channel, command, fs):
             raise ValueError("IPC message limit")
         channel.send_bytes(packet)
 
+    next_control_check = 0.0
+
     def checkpoint():
-        nonlocal paused
-        while command.value == 1:
-            if not paused:
-                event("state", "paused")
-                paused = True
-            time.sleep(0.04)
-        if command.value == 2:
-            raise Cancelled
-        if paused:
-            event("state", "running")
-            paused = False
+        nonlocal next_control_check
+        now = time.monotonic()
+        if now < next_control_check:
+            return
+        next_control_check = now + 0.04
+        if not command.poll():
+            return
+        while True:
+            desired = command.recv_bytes(1)
+            event("ack", desired[0])
+            if desired == b"\x02":
+                raise Cancelled
+            if desired == b"\x00":
+                event("state", "running")
+                return
+            event("state", "paused")
+            # Block for resume or cancellation while holding the directory iterator.
 
     try:
-        result = scan(request, checkpoint, lambda value: event("progress", value), fs)
+        reference = utc_now()
+        event("started", reference.isoformat())
+        result = scan(
+            request, checkpoint, lambda value: event("progress", value), fs, reference=reference
+        )
         value = json.dumps(result, ensure_ascii=True, allow_nan=False).encode()
         if len(value) > _MAX_RESULT:
             raise ValueError("Result exceeds bounded transport")
@@ -56,19 +68,22 @@ def _worker(request, channel, command, fs):
         event("failure", type(exc).__name__)
     finally:
         channel.close()
+        command.close()
 
 
-def _failed(request, state, code, progress):
+def _failed(request, state, code, progress, reference, elapsed):
     class Missing:
         def root_stat(self, root):
             raise FileNotFoundError
 
-    result = scan(request, fs=Missing())
+    result = scan(request, fs=Missing(), reference=reference)
     result.update(status=state, coverage="unknown", reasons={code: 1}, finality="provisional")
     if progress:
         result.update(progress)
         for key in ("logical_bytes", "files", "directories"):
             result["summary"][key] = progress.get(key, 0)
+    result["elapsed_seconds"] = elapsed
+    result["errors"] = progress.get("errors", 0) + 1
     result["summary"]["coverage"] = "unknown"
     return result
 
@@ -81,7 +96,7 @@ class ScanJob:
         self.state, self.progress = "created", {}
         self.result = None
         self._ctx = mp.get_context("spawn")
-        self._command = self._ctx.RawValue("B", 0)
+        self._command = 0
         self._cancel_time = None
         self._lock = threading.Lock()
         self._thread = None
@@ -92,6 +107,8 @@ class ScanJob:
             raise ValueError("Another scan worker is active or unresolved")
         os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
         self.state = "running"
+        self.reference = utc_now()
+        self.started_clock = time.monotonic()
         self._thread = threading.Thread(target=self._coordinate, name="scan-supervisor", daemon=True)
         try:
             self._thread.start()
@@ -106,14 +123,14 @@ class ScanJob:
     def pause(self):
         with self._lock:
             if self.state == "running" and not self._publishing:
-                self._command.value = 1
+                self._command = 1
                 self.state = "pause_requested"
         return self.state
 
     def resume(self):
         with self._lock:
             if self.state in ("paused", "pause_requested"):
-                self._command.value = 0
+                self._command = 0
                 self.state = "running"
         return self.state
 
@@ -123,12 +140,13 @@ class ScanJob:
                 return self.state
             if self._cancel_time is None:
                 self._cancel_time = time.monotonic()
-                self._command.value = 2
+                self._command = 2
                 self.state = "cancel_requested"
         return self.state
 
     def _coordinate(self):
         result, handle, recv, send, process = None, None, None, None, None
+        control_read = control_write = None
         request = self.request
         try:
             if request.sink:
@@ -137,15 +155,17 @@ class ScanJob:
                 staged, handle = prepare_sink(request)
                 request = replace(request, sink=staged)
             recv, send = self._ctx.Pipe(duplex=False)
+            control_read, control_write = self._ctx.Pipe(duplex=False)
             process = self._ctx.Process(
                 target=_worker,
-                args=(request, send, self._command, self.fs),
+                args=(request, send, control_read, self.fs),
                 name="Diranalyser scan",
                 daemon=True,
             )
             process.start()
             send.close()
-            result = self._receive(recv, process, request)
+            control_read.close()
+            result = self._receive(recv, process, request, control_write)
             if self._cancel_time is not None and result["status"] == "completed":
                 result.update(status="cancelled", finality="provisional")
                 result["reasons"]["CANCELLED"] = 1
@@ -175,9 +195,11 @@ class ScanJob:
                 if self._cancel_time is not None
                 else "WORKER_OR_OUTPUT_" + type(exc).__name__.upper(),
                 self.progress,
+                self.reference,
+                time.monotonic() - self.started_clock,
             )
         finally:
-            for stream in (recv, send):
+            for stream in (recv, send, control_read, control_write):
                 if stream is not None:
                     stream.close()
             if process is not None and process.pid is not None:
@@ -203,9 +225,19 @@ class ScanJob:
                 _admission.release()
                 self.result = result
 
-    def _receive(self, recv, process, request):
+    def _receive(self, recv, process, request, control):
+        sent, acknowledged = 0, True
         sequence, size, blob = 0, None, bytearray()
         while True:
+            desired = self._command
+            # At most one command remains unacknowledged even if a worker blocks
+            # and the operator repeatedly pauses and resumes.
+            if acknowledged and sent != desired:
+                try:
+                    control.send_bytes(bytes([desired]))
+                except (BrokenPipeError, EOFError):
+                    pass  # A terminal result can already be in the other pipe.
+                sent, acknowledged = desired, False
             if self._cancel_time is not None and time.monotonic() - self._cancel_time > self.grace:
                 raise TimeoutError
             if not recv.poll(0.05):
@@ -222,11 +254,15 @@ class ScanJob:
             if (job, generation, seq) != (request.job_id, request.generation, sequence + 1):
                 raise ValueError("Invalid worker sequence")
             sequence = seq
-            if kind == "progress":
+            if kind == "started" and seq == 1:
+                self.reference = date_value(data)
+            elif kind == "ack" and data == sent:
+                acknowledged = True
+            elif kind == "progress":
                 self.progress = data
             elif kind == "state":
                 with self._lock:
-                    if self._cancel_time is None and (data != "paused" or self._command.value == 1):
+                    if self._cancel_time is None and (data != "paused" or self._command == 1):
                         self.state = data
             elif kind == "seal" and size is None and type(data) is int and 0 < data <= _MAX_RESULT:
                 size = data

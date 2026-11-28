@@ -93,7 +93,10 @@ class Settings:
                 os.fsync(stream.fileno())
             # Exclusive creation also serializes concurrent first exits.
             try:
-                os.link(temporary, target)
+                if os.name == "nt":
+                    os.rename(temporary, target)  # Windows rename refuses an existing destination.
+                else:
+                    os.link(temporary, target)
             except FileExistsError:
                 if not overwrite:
                     raise

@@ -1,0 +1,245 @@
+"""Interactive session using the same sealed observations and jobs as batch."""
+
+import json
+import shlex
+import sys
+from pathlib import Path, PurePosixPath
+
+from .cli import display_unit, printable, size, summary, wait_job
+from .model import ScanRequest
+from .presentation import directory_rows
+from .session import Session
+
+HELP = """scan PATH | refresh | pwd | ls | open ID | cd NAME | up | summary
+largest files N | largest dirs N | inactive AGE | permissions | compatibility PROFILE
+quota BYTES | report pdf|html|evidence|json|csv|xlsx|svg DESTINATION
+policy FILE (tighten and clear session) | settings | load FILE | reload | defaults | save | save-as FILE | help | exit
+Quote names containing spaces. Backslashes inside quoted Windows paths are literal."""
+
+
+def words(line):
+    # Keep native Windows backslashes. Strip only balanced grouping quotes.
+    lex = shlex.shlex(line, posix=False)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    return [x[1:-1] if len(x) > 1 and x[0] == x[-1] and x[0] in "\"'" else x for x in lex]
+
+
+class Browser:
+    def __init__(self, policy, settings):
+        self.policy, self.settings = policy, settings
+        self.session = None
+        self.path = "."
+        self.roots = set()
+        self.result = None
+        self.quota = None
+
+    def scan(self, path=None, **changes):
+        if path is not None:
+            req = ScanRequest(
+                root=path,
+                policy=self.policy,
+                profile=self.settings.values["profile"],
+                aggregation_depth=self.settings.values["aggregation_depth"],
+                largest_files=self.settings.values["largest_files"],
+                rate_limit=self.settings.values["rate_limit"],
+            )
+            self.session, self.path = Session(req), "."
+            self.quota = None
+            self.roots.add(req.root)
+        if not self.session:
+            raise ValueError("Select a source with scan PATH")
+        req = self.session.request_for(self.path, **changes)
+        result, _ = wait_job(req)
+        if self.session.integrate(result):
+            self.result = result
+        print(
+            summary(result, display_unit(self.settings))
+            if self.policy.aggregates
+            else "Scan " + result["status"]
+        )
+
+    def rows(self):
+        if not self.session:
+            raise ValueError("Select a source with scan PATH")
+        return sorted(directory_rows(self.session, self.path), key=lambda r: (-r["bytes"], r["label"]))
+
+    def listing(self, limit=None):
+        if not self.policy.aggregates:
+            print("Aggregate output restricted by policy.")
+            return
+        rows = self.rows()
+        total = sum(r["bytes"] for r in rows)
+        for i, row in enumerate(rows[:limit], 1):
+            share = row["bytes"] / total if total else 0
+            name = row["label"] if self.policy.identifiers or sys.stdout.isatty() else f"Item {i}"
+            print(
+                f"{i:4}  {name}  {size(row['bytes'], display_unit(self.settings))}  {share:6.1%}  {'#' * round(share * 20)}"
+            )
+
+    def navigate(self, key):
+        if key != self.path:
+            self.quota = None
+        self.path = key
+        if self.session.children(key) is None:
+            print("Collecting missing directory detail in this branch.")
+            self.scan()
+        self.listing()
+
+    def execute(self, args):
+        action, *p = args
+        if action == "help":
+            print(HELP)
+        elif action == "scan" and len(p) == 1:
+            self.scan(p[0])
+        elif action == "policy" and len(p) == 1:
+            from .policy import load_policy
+
+            effective = self.policy.intersect(load_policy(p[0]))
+            if self.session:
+                self.session.clear()
+            self.session = self.result = self.quota = None
+            self.roots.clear()
+            self.settings.auto = False
+            self.path = "."
+            self.policy = effective
+            print("Policy active. Previously exported files remain in their chosen destinations.")
+        elif action == "settings":
+            print(
+                f"Settings target: {printable(self.settings.target)}\n{json.dumps(self.settings.values, indent=2)}"
+            )
+        elif action == "load" and len(p) == 1:
+            self.settings.load(p[0])
+        elif action == "reload":
+            self.settings.reload()
+        elif action == "defaults":
+            self.settings.restore()
+        elif action in {"save", "save-as"}:
+            target = Path(p[0]) if action == "save-as" and len(p) == 1 else self.settings.target
+            overwrite = target.exists()
+            if not overwrite or input("Replace existing settings? [y/N] ").strip().lower() == "y":
+                self.settings.save(target, overwrite=overwrite, roots=self.roots)
+        elif not self.session:
+            raise ValueError("Select a source with scan PATH")
+        elif action == "refresh":
+            self.scan()
+        elif action == "ls":
+            self.listing()
+        elif action == "pwd":
+            print(
+                printable(self.path)
+                if self.policy.identifiers or sys.stdout.isatty()
+                else "Current directory (redacted)"
+            )
+        elif action == "up" or (action == "cd" and p == [".."]):
+            self.navigate(str(PurePosixPath(self.path).parent))
+        elif action in {"open", "cd"} and len(p) == 1:
+            rows = self.rows()
+            if action == "open":
+                idx = int(p[0]) - 1
+                match = rows[idx] if 0 <= idx < len(rows) else None
+            else:
+                match = next((r for r in rows if r["key"] and PurePosixPath(r["key"]).name == p[0]), None)
+            if not match or not match["key"]:
+                raise ValueError("Select a retained directory")
+            self.navigate(match["key"])
+        elif action == "largest" and len(p) == 2 and p[0] == "dirs":
+            self.listing(max(0, int(p[1])))
+        elif action == "largest" and len(p) == 2 and p[0] == "files":
+            self.scan(largest_files=int(p[1]))
+            self._details("largest_files")
+        elif action == "inactive" and len(p) == 1:
+            self.scan(inactive=p[0])
+            self._details("candidates")
+        elif action == "permissions":
+            self.scan(acl=True)
+            self._details("extensions")
+        elif action == "compatibility" and len(p) == 1:
+            self.scan(compatibility=p[0])
+            self._details("extensions")
+        elif action == "quota" and len(p) == 1 and int(p[0]) > 0:
+            if not self.policy.aggregates:
+                raise ValueError("Aggregate output restricted by policy")
+            self.quota = int(p[0])
+            print(
+                f"Observed logical bytes / manual target: {self.session.node(self.path)['logical_bytes'] / self.quota:.1%}"
+            )
+        elif action == "summary":
+            self._details_node()
+        elif action == "report" and len(p) == 2:
+            from .reports import export_report
+
+            res = self.session.report_result(self.path)
+            if not res or str(Path(res["root"]).absolute()) != str(
+                Path(self.session_root, self.path).absolute()
+            ):
+                raise ValueError("Run refresh at this scope for a sealed branch report")
+            print(
+                printable(
+                    export_report(
+                        res, Path(p[1]), policy=self.policy, format=p[0], quota_bytes=self.quota
+                    )
+                )
+            )
+        else:
+            raise ValueError("Unknown command or arguments. Use help.")
+
+    @property
+    def session_root(self):
+        return self.session.latest(".")["root"]
+
+    def _details_node(self):
+        if not self.policy.aggregates:
+            raise ValueError("Aggregate output restricted by policy")
+        row = self.session.node(self.path)
+        allowed = (
+            "logical_bytes",
+            "allocated_bytes",
+            "files",
+            "directories",
+            "direct_files",
+            "direct_bytes",
+            "coverage",
+            "freshness",
+            "stale",
+            "newest_mtime_ns",
+            "missing_file_mtimes",
+        )
+        print(json.dumps({k: row.get(k) for k in allowed}, ensure_ascii=True, indent=2))
+
+    def _details(self, key):
+        from .reports import report_view
+
+        view = report_view(
+            self.result, policy=self.policy, profile="technical", identified=self.policy.identifiers
+        )
+        section = "additional_findings" if key == "extensions" else key
+        print(json.dumps(view.get(section), ensure_ascii=True, indent=2))
+
+
+def interactive_cli(policy, settings, path):
+    state = Browser(policy, settings)
+    print("Diranalyser interactive CLI. Use help for commands.")
+    try:
+        if path:
+            state.scan(path)
+        while True:
+            try:
+                args = words(input("diranalyser> "))
+                if not args:
+                    continue
+                if args[0] in {"exit", "quit"}:
+                    break
+                state.execute(args)
+            except (ValueError, OSError, RuntimeError) as exc:
+                print(printable(exc))
+            except EOFError:
+                break
+    finally:
+        try:
+            warning = settings.close(roots=state.roots)
+            if warning:
+                print(printable(warning))
+        except (ValueError, OSError) as exc:
+            print("Settings: " + printable(exc))
+    return 0

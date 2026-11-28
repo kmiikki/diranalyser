@@ -148,11 +148,56 @@ def mount_view(paths, *, descendants=False):
     return selected, children
 
 
+def _windows_output_namespace(path):
+    """Compare resolved drive/UNC paths even when only one spelling uses an extended prefix."""
+    from pathlib import PureWindowsPath
+
+    name = str(path).replace("/", "\\")
+    upper = name.upper()
+    if upper.startswith("\\\\?\\UNC\\"):
+        name = "\\\\" + name[8:]
+    elif upper.startswith("\\\\?\\"):
+        name = name[4:]
+        if not re.match(r"^[A-Za-z]:\\", name):
+            raise ValueError("Cannot verify this Windows device namespace for output")
+    elif upper.startswith(("\\\\.\\", "\\??\\")):
+        raise ValueError("Windows device namespace is unavailable for output")
+    normalized = PureWindowsPath(name)
+    if not normalized.is_absolute():
+        raise ValueError("An absolute Windows path is required for output validation")
+    return normalized
+
+
+LOCAL_FILESYSTEMS = frozenset(
+    {
+        "ext2",
+        "ext3",
+        "ext4",
+        "btrfs",
+        "xfs",
+        "zfs",
+        "f2fs",
+        "jfs",
+        "reiserfs",
+        "tmpfs",
+        "ramfs",
+        "vfat",
+        "msdos",
+        "exfat",
+        "ntfs3",
+        "ntfs",
+        "hfsplus",
+        "bcachefs",
+        "overlay",
+    }
+)
+
+
 def _local_output(path, sources):
     if sys.platform.startswith("linux"):
         entries, _ = mount_view([path, *sources])
         location, *scopes = entries
-        if location is None or location[2] in NETWORK_TYPES:
+        if location is None or location[2] not in LOCAL_FILESYSTEMS:
             raise ValueError("Select a verified local output destination")
         for scope in scopes:
             if scope is None:
@@ -161,7 +206,13 @@ def _local_output(path, sources):
                 raise ValueError("Output aliases an analysed scope")
     elif os.name == "nt":
         import ctypes
+        import ntpath
 
+        target = _windows_output_namespace(path)
+        if ntpath.isreserved(str(target)):
+            raise ValueError("Reserved Windows output name or alternate stream")
+        if any(target.is_relative_to(_windows_output_namespace(scope)) for scope in sources):
+            raise ValueError("Output aliases an analysed Windows scope")
         # DRIVE_UNKNOWN, NO_ROOT_DIR and DRIVE_REMOTE cannot authorize local output.
         if ctypes.windll.kernel32.GetDriveTypeW(str(path.anchor)) not in (2, 3, 6):
             raise ValueError("Select a verified local output drive")

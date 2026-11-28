@@ -1,0 +1,651 @@
+"""Headless rendering worker. Input consists exclusively of an authorized report view."""
+
+from __future__ import annotations
+
+import csv
+import html
+import json
+import sys
+from pathlib import Path
+
+
+def formatted(value):
+    if value is None:
+        return "Unavailable"
+    if type(value) is bool:
+        return "Yes" if value else "No"
+    if type(value) is int:
+        return f"{value:,}"
+    if type(value) is float:
+        return f"{value:,.2f}"
+    return str(value)
+
+
+def heading(key):
+    return key.replace("_", " ").capitalize()
+
+
+def shorten(text, limit=100):
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def items(view):
+    """Flatten only controlled dictionaries and bounded authorized rows for tabular export."""
+
+    def flatten(section, key, value):
+        if isinstance(value, (list, dict)):
+            parent = heading(key) if section == "Observation" else section + " / " + str(key)
+            children = value.items() if isinstance(value, dict) else enumerate(value, 1)
+            for name, metric in children:
+                yield from flatten(parent, str(name), metric)
+        else:
+            yield section, key, value
+
+    for key, value in view.items():
+        yield from flatten("Observation", key, value)
+
+
+def chart_data(view, kind):
+    if view["profile"] == "performance":
+        return "File size distribution", "Observed files", list(view["file_size_counts"].items())
+    bins = {
+        "age-count": ("age_count_bins", "Age distribution", "Observed files"),
+        "age-bytes": ("age_byte_bins", "Age distribution", "Observed logical bytes"),
+        "file-size": ("size_bins", "File size distribution", "Observed files"),
+    }
+    if kind in bins:
+        field, title, unit = bins[kind]
+        return title, unit, list(view[field].items())
+    if kind in ("monthly", "yearly"):
+        return (
+            f"{kind.title()} file mtime distribution",
+            "Observed logical bytes",
+            sorted(view["period_bytes"][kind].items(), reverse=True),
+        )
+    if kind == "branch-age":
+        return (
+            "Age distribution by branch",
+            "Observed logical bytes",
+            [
+                (row["label"], sum(values))
+                for row, values in zip(view["branches"], view["branch_age_bytes"])
+            ],
+        )
+    if kind in ("cumulative-age", "cumulative-bytes"):
+        key = "age_byte_bins" if kind == "cumulative-bytes" else "age_count_bins"
+        total = 0
+        pairs = []
+        for label, count in reversed(list(view[key].items())):
+            if label in ("future", "unknown", "unknown or future"):
+                continue
+            total += count
+            pairs.append((label, total))
+        return (
+            "Cumulative older file data",
+            ("Logical bytes" if kind == "cumulative-bytes" else "Observed files")
+            + " at or above bin start",
+            list(reversed(pairs)),
+        )
+    field = {"candidates": "candidates", "largest-files": "largest_files"}.get(kind, "branches")
+    measure = kind if kind in ("files", "directories") else "logical_bytes"
+    rows = [(row["label"], row[measure]) for row in view[field] if row[measure] is not None]
+    if field == "branches":
+        direct_key = {"logical_bytes": "direct_bytes", "files": "direct_files"}.get(measure)
+        direct = view["totals"].get(direct_key)
+        if direct is not None and view["totals"].get("direct_files"):
+            rows.append(("Direct files", direct))
+    rows.sort(key=lambda entry: -entry[1])
+    title = {
+        "size": "Observed storage by branch",
+        "files": "Regular files by branch",
+        "directories": "Descendant directories by branch",
+        "tree": "Share of observed tree",
+        "capacity": "Logical size relative to reported capacity",
+        "used": "Logical size relative to reported used space",
+        "quota": "Logical size relative to configured limit",
+        "candidates": "Inactive branches for review",
+        "largest-files": "Largest observed files",
+        "pareto": "Cumulative share by branch",
+    }[kind]
+    denominator = {
+        "tree": view["totals"]["logical_bytes"],
+        "capacity": view["capacity"]["total"],
+        "used": view["capacity"]["used"],
+        "quota": view["quota_bytes"],
+        "pareto": view["totals"]["logical_bytes"],
+    }.get(kind)
+    if kind in ("tree", "capacity", "used", "quota", "pareto"):
+        if not denominator:
+            return title, "Percent (denominator unavailable)", []
+        if kind == "pareto":
+            running = 0
+            cumulative = []
+            for label, value in rows:
+                running += value
+                cumulative.append((label, running * 100 / denominator))
+            rows = cumulative
+        else:
+            rows = [(label, value * 100 / denominator) for label, value in rows]
+        return title, "Percent", rows
+    unit = {
+        "logical_bytes": "Observed logical bytes",
+        "files": "Regular files",
+        "directories": "Descendant directories",
+    }[measure]
+    return title, unit, rows
+
+
+def chart_file(view, kind, fmt, path):
+    import matplotlib as mpl
+    from matplotlib import font_manager, ft2font
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import MaxNLocator, ScalarFormatter
+
+    # Keep the standard installed DejaVu font. Replace unsupported glyphs visibly.
+    mpl.rcParams.update(
+        {
+            "text.usetex": False,
+            "text.parse_math": False,
+            "svg.fonttype": "none",
+            "font.family": "DejaVu Sans",
+            "axes.formatter.use_mathtext": False,
+        }
+    )
+    chars = ft2font.FT2Font(font_manager.findfont("DejaVu Sans")).get_charmap()
+
+    def glyphs(s):
+        return "".join(c if ord(c) in chars else ascii(c)[1:-1] for c in s)
+
+    title, unit, data = chart_data(view, kind)
+    if len(data) > 12:
+        title += f" (12 of {len(data)} rows)"
+    data = data[:12]
+    fig = Figure(figsize=(8.0, max(3.0, len(data) * 0.38 + 1.6)), layout="constrained")
+    FigureCanvasAgg(fig)
+    ax = fig.subplots()
+    if data:
+        labels, values = zip(*data)
+        if kind == "branch-age" and view["profile"] != "performance":
+            left = [0] * len(data)
+            for i, label in enumerate(view["age_byte_bins"]):
+                values = [row[i] for row in view["branch_age_bytes"][: len(data)]]
+                ax.barh(range(len(data)), values, left=left, label=label, height=0.65)
+                left = [a + b for a, b in zip(left, values)]
+            ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1))
+        elif kind.startswith("cumulative") or kind in ("monthly", "yearly"):
+            ax.plot(values, range(len(data)), marker="o", color="#17665e")
+        else:
+            ax.barh(range(len(data)), values, color="#17665e", height=0.60)
+        ax.set_yticks(range(len(data)), [shorten(glyphs(s), 48) for s in labels], fontsize=9)
+        ax.invert_yaxis()
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=unit != "Percent"))
+        ax.xaxis.set_major_formatter(ScalarFormatter(useOffset=False))
+        ax.grid(axis="x", alpha=0.18)
+        ax.set_axisbelow(True)
+    else:
+        ax.text(0.5, 0.5, "No applicable observations", ha="center", va="center", transform=ax.transAxes)
+        ax.set_yticks([])
+    ax.set_title(title, loc="left", color="#163145", fontweight="bold", pad=12)
+    ax.set_xlabel(unit)
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.text(
+        0.99,
+        0.002,
+        f"{view['status'].upper()}  /  {view['coverage'].upper()} COVERAGE",
+        ha="right",
+        fontsize=7,
+    )
+    fig.savefig(path, format="pdf" if fmt == "chart-pdf" else fmt, dpi=160)
+
+
+def pdf_file(v, path):
+    from reportlab import __file__ as reportlab_path
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.platypus import (
+        BaseDocTemplate,
+        Flowable,
+        Frame,
+        LongTable,
+        PageBreak,
+        PageTemplate,
+        Paragraph,
+        TableStyle,
+    )
+
+    fontdir = Path(reportlab_path).parent / "fonts"
+    for name, file in (("Evidence", "Vera.ttf"), ("Evidence-Bold", "VeraBd.ttf")):
+        pdfmetrics.registerFont(TTFont(name, str(fontdir / file)))
+    glyphs = pdfmetrics.getFont("Evidence").face.charWidths
+
+    def safe(s):
+        normalized = "".join(c if ord(c) in glyphs else ascii(c)[1:-1] for c in str(s))
+        return html.escape(normalized, quote=True)
+
+    styles = {
+        k: ParagraphStyle(
+            k,
+            fontName=("Evidence-Bold" if bold else "Evidence"),
+            fontSize=size,
+            leading=lead,
+            textColor=colors.HexColor(color),
+            splitLongWords=1,
+            spaceBefore=above,
+            spaceAfter=below,
+            keepWithNext=k in {"h", "title"},
+        )
+        for k, bold, size, lead, color, above, below in [
+            ("title", True, 25, 31, "#153646", 0, 8),
+            ("h", True, 13, 18, "#185a58", 10, 4),
+            ("body", False, 9, 14, "#1c3440", 0, 4),
+            ("small", False, 8, 12, "#294854", 0, 2),
+            ("num", True, 12, 16, "#104740", 0, 2),
+            ("cell", False, 8, 11, "#213c49", 0, 0),
+            ("th", True, 8, 11, "#ffffff", 0, 0),
+        ]
+    }
+
+    def p(text, style="body"):
+        return Paragraph(safe(text), styles[style])
+
+    title = (
+        "Performance Summary"
+        if v["profile"] == "performance"
+        else "Executive Summary"
+        if v["profile"] == "executive"
+        else v["profile"].title() + " Report"
+    )
+
+    class Doc(BaseDocTemplate):
+        def afterFlowable(self, f):
+            if isinstance(f, Paragraph) and f.style.name in ("title", "h"):
+                label = f.getPlainText()
+                anchor = f"section-{self.seq.nextf('bookmarks')}"
+                self.canv.bookmarkPage(anchor)
+                self.canv.addOutlineEntry(label, anchor, level=0 if f.style.name == "title" else 1)
+
+    w, h = A4
+    doc = Doc(
+        str(path),
+        pagesize=A4,
+        title="Diranalyser | " + title,
+        author="Diranalyser",
+        subject="Storage analysis",
+        leftMargin=42,
+        rightMargin=42,
+        topMargin=54,
+        bottomMargin=49,
+    )
+    width = w - 84
+
+    def header(c, doc):
+        c.setFont("Evidence-Bold", 9)
+        c.setFillColor(colors.HexColor("#17665e"))
+        c.drawString(42, h - 29, "DIRANALYSER")
+        c.setFont("Evidence", 8)
+        c.drawRightString(w - 42, h - 29, title)
+        c.line(42, h - 36, w - 42, h - 36)
+        c.setFont("Evidence", 7)
+        c.drawString(42, 27, v.get("report_id", "Aggregate performance"))
+        c.drawRightString(w - 42, 27, f"Page {doc.page}")
+
+    doc.addPageTemplates(
+        PageTemplate(
+            "summary",
+            [Frame(42, 45, width, h - 95, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)],
+            onPage=header,
+        )
+    )
+
+    def table(rows, widths, header=True):
+        t = LongTable(
+            [
+                [p(str(s), "th" if header and ix == 0 else "cell") for s in row]
+                for ix, row in enumerate(rows)
+            ],
+            colWidths=widths,
+            repeatRows=int(header),
+            splitByRow=1,
+        )
+        commands = [
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            (
+                "ROWBACKGROUNDS",
+                (0, 1 if header else 0),
+                (-1, -1),
+                [colors.white, colors.HexColor("#eff5f4")],
+            ),
+        ]
+        if header:
+            commands.append(("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#215955")))
+        t.setStyle(TableStyle(commands))
+        return t
+
+    story = [p(title, "title"), p(f"{v['status'].upper()}   /   {v['coverage'].upper()} COVERAGE", "num")]
+    if v["profile"] == "performance":
+        story += [
+            p(v["interpretation"]),
+            table(
+                [("Metric", "Value")]
+                + [
+                    (heading(k), formatted(val))
+                    for section, k, val in items(v)
+                    if section == "Observation"
+                    and k not in {"interpretation", "schema_version", "profile", "status", "coverage"}
+                ],
+                [width * 0.48, width * 0.52],
+            ),
+        ]
+        story += [
+            p("Capability selection", "h"),
+            p(", ".join(k for k, val in v["features"].items() if val) or "Core metadata only"),
+        ]
+        if v["file_size_counts"]:
+            story += [
+                p("File size distribution", "h"),
+                table(
+                    [("Bin", "Files")] + list(v["file_size_counts"].items()), [width * 0.6, width * 0.4]
+                ),
+            ]
+    else:
+        story += [
+            p(f"{v['finality'].capitalize()}. Scope: {shorten(v['scope'], 480)}"),
+            p(f"Observed {v['started'] or 'unknown'} to {v['ended'] or 'unknown'} (UTC).", "small"),
+        ]
+        totals = v["totals"]
+        story += [
+            p("Observed storage", "h"),
+            table(
+                [
+                    ("Logical bytes", "Regular files", "Descendant directories"),
+                    tuple(formatted(totals[k]) for k in ("logical_bytes", "files", "directories")),
+                ],
+                [width * 0.36, width * 0.30, width * 0.34],
+            ),
+            p(
+                "Volume capacity: "
+                + formatted(v["capacity"]["total"])
+                + " bytes. Reported used: "
+                + formatted(v["capacity"]["used"])
+                + " bytes. Reported free: "
+                + formatted(v["capacity"]["free"])
+                + " bytes.",
+                "small",
+            ),
+        ]
+        chart_title, unit, data = chart_data(v, "size")
+        data = data[:5]
+        story += [p(chart_title, "h")]
+        if data:
+
+            class Bars(Flowable):
+                def wrap(self, availWidth, availHeight):
+                    self.width = availWidth
+                    self.height = 24 * len(data)
+                    return self.width, self.height
+
+                def draw(self):
+                    c = self.canv
+                    max_v = max(value for _, value in data) or 1
+                    for idx, (label, value) in enumerate(data):
+                        base = self.height - idx * 24 - 11
+                        label = safe(label)
+                        label = html.unescape(label)
+                        while (
+                            len(label) > 2 and pdfmetrics.stringWidth(label, "Evidence", 8) > width * 0.66
+                        ):
+                            label = label[: max(1, len(label) * 9 // 10 - 3)] + "..."
+                        c.setFont("Evidence", 8)
+                        c.setFillColor(colors.HexColor("#284652"))
+                        c.drawString(0, base, label)
+                        c.drawRightString(self.width, base, f"{value:,} B")
+                        c.setFillColor(colors.HexColor("#e7efed"))
+                        c.rect(0, base - 7, self.width, 3, stroke=0, fill=1)
+                        c.setFillColor(colors.HexColor("#247065"))
+                        c.rect(0, base - 7, self.width * value / max_v, 3, stroke=0, fill=1)
+
+            story.append(Bars())
+        else:
+            story.append(p("No applicable branch observations."))
+        story += [
+            p("Inactivity and findings", "h"),
+            p(
+                "Candidate branches: "
+                + formatted(v["candidate_count"])
+                + ". Observed candidate logical bytes: "
+                + formatted(v["candidate_logical_bytes"])
+                + "."
+            ),
+            p(
+                "Additional findings: "
+                + (
+                    ", ".join(
+                        heading(k) + " " + formatted(n) for k, n in v["additional_findings"].items()
+                    )
+                    or "No additional metrics available."
+                ),
+                "small",
+            ),
+            p("Decision context", "h"),
+            p(v["limitations"]),
+            p(v["next_steps"]),
+            PageBreak(),
+            p("Observation record", "title"),
+        ]
+        audit = [
+            ("Report ID", v["report_id"]),
+            ("Result ID / revision", f"{v['result_id']} / {v['revision']}"),
+            ("Schema / application", v["schema_version"] + " / " + v["application_version"]),
+            ("Report generated (UTC)", v["generated_at"]),
+            ("Policy / metrics", v["policy_id"] + " / " + v["metric_id"]),
+            (
+                "Observation status",
+                v["status"] + " / " + v["coverage"] + " / " + v["freshness"] + " / " + v["finality"],
+            ),
+            ("Age at export (seconds)", formatted(v["age_seconds_at_export"])),
+            (
+                "Criteria",
+                ", ".join(f"{k}={formatted(n)}" for k, n in v["criteria"].items())
+                or "Core metadata scope",
+            ),
+            (
+                "Requested capabilities",
+                ", ".join(heading(k) for k, on in v["features"].items() if on) or "Core metadata",
+            ),
+            (
+                "Not requested",
+                ", ".join(heading(k) for k, on in v["features"].items() if not on) or "None",
+            ),
+            (
+                "Coverage events",
+                ", ".join(f"{k}={n}" for k, n in v["reasons"].items()) or "No recorded events",
+            ),
+            (
+                "Excluded scope events",
+                ", ".join(f"{k}={n}" for k, n in v["exclusions"].items()) or "No recorded exclusions",
+            ),
+            (
+                "Detail",
+                f"{len(v['branches'])} of {v['branch_rows_available']} retained first-level rows shown. Profile cap {v['display_cap']}. "
+                + ", ".join(k + "=" + str(n) for k, n in v["retained_detail"].items()),
+            ),
+            (
+                "Capacity context",
+                "OS-reported for access context. Server quotas can affect reported values.",
+            ),
+            ("Configured limit (bytes)", formatted(v["quota_bytes"])),
+        ]
+        story.append(table([("Field", "Observed value")] + audit, [width * 0.31, width * 0.69]))
+        for field, title_ in (
+            ("branches", "Directory summary"),
+            ("candidates", "Candidate branches"),
+            ("largest_files", "Largest files"),
+        ):
+            if not v[field] or (field == "branches" and v["profile"] == "executive"):
+                continue
+            rows = [
+                (shorten(r["label"], 450), formatted(r["logical_bytes"]), r["coverage"]) for r in v[field]
+            ]
+            story += [
+                p(title_, "h"),
+                table(
+                    [("Label (up to 450 characters)", "Logical bytes", "Coverage")] + rows,
+                    [width * 0.58, width * 0.23, width * 0.19],
+                ),
+            ]
+        if v.get("native_permissions"):
+            story.append(p("Native permissions · bounded technical detail", "h"))
+            rows = [("Object", "Native descriptor (first 450 characters)")]
+            rows.extend(
+                (shorten(row["label"], 200), shorten(row["descriptor"], 450))
+                for row in v["native_permissions"]
+            )
+            story.append(table(rows, [width * 0.3, width * 0.7]))
+    doc.build(story)
+
+
+def html_file(view, path, kind):
+    from jinja2 import BaseLoader, Environment, select_autoescape
+    from markupsafe import Markup
+    from plotly.offline import get_plotlyjs
+
+    title, unit, data = chart_data(view, kind)
+
+    def label(v):
+        return html.escape(shorten(v, 120)).replace("$", "&#36;")
+
+    payload = {
+        "labels": [label(k) for k, _ in data[:30]],
+        "values": [v for _, v in data[:30]],
+        "unit": unit,
+    }
+    if len(data) > 30:
+        title += f" (30 of {len(data)} rows)"
+    payload["series"] = []
+    if kind == "branch-age" and view["profile"] != "performance":
+        for i, bin_name in enumerate(view["age_byte_bins"]):
+            payload["series"].append(
+                {"name": label(bin_name), "x": [r[i] for r in view["branch_age_bytes"][:30]]}
+            )
+    payload["curve"] = kind.startswith("cumulative") or kind in ("monthly", "yearly")
+    js = (
+        json.dumps(payload, ensure_ascii=True)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+    env = Environment(loader=BaseLoader(), autoescape=select_autoescape(default=True))
+    template = env.from_string("""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:">
+<title>{{ report_title }} | Diranalyser</title><style>
+*{box-sizing:border-box}body{margin:0;color:#203944;font:16px/1.5 system-ui,sans-serif;background:#f2f6f5}main{max-width:1000px;margin:auto;padding:28px;background:white}
+header{border-bottom:3px solid #206357;padding-bottom:20px}small{color:#36574f}h1{margin:8px 0}h2{color:#214e49}td,th{text-align:left;padding:6px 10px;overflow-wrap:anywhere;vertical-align:top}
+table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{background:#214e49;color:white}tr:nth-child(even){background:#f0f5f3}
+#chart{height:{{ height }}px}caption{text-align:left;font-size:1.1rem;font-weight:bold;padding:1em 0 .3em}button{padding:.45rem .8rem}</style></head>
+<body><main><header><small>DIRANALYSER</small><h1>{{ report_title }}</h1><strong>{{ status }} / {{ coverage }} coverage</strong></header>
+{% if limitations %}<p>{{ limitations }}</p><p>{{ next_steps }}</p>{% endif %}
+<h2>{{ chart_title }}</h2>{% if has_data %}<button id="order" type="button">Reverse chart order</button><div id="chart" role="img" aria-label="{{ chart_title }}"></div>{% else %}<p>No applicable observations.</p>{% endif %}
+<table><caption>Observation record</caption><thead><tr><th>Section</th><th>Field</th><th>Value</th></tr></thead><tbody>
+{% for section,key,value in rows %}<tr><td>{{ section }}</td><td>{{ key }}</td><td>{{ value }}</td></tr>{% endfor %}</tbody></table>
+</main>{% if has_data %}<script>{{ library }}</script><script type="application/json" id="chart-values">{{ payload }}</script><script>
+const d=JSON.parse(document.getElementById('chart-values').textContent);
+let reversed=false;
+function draw() {
+  const ordered = (values) => reversed ? values.slice().reverse() : values.slice();
+  const labels = ordered(d.labels), values = ordered(d.values), y = values.map((_, i) => i);
+  const hover = {text:labels, hovertemplate:'%{text}: %{x}<extra></extra>'};
+  const traces = d.series.length
+    ? d.series.map(s=>({...hover,type:'bar',orientation:'h',name:s.name,x:ordered(s.x),y}))
+    : [{...hover,type:d.curve?'scatter':'bar',...(d.curve?{mode:'lines+markers'}:{orientation:'h'}),x:values,y,marker:{color:'#247065'}}];
+  return Plotly.react('chart',traces,{margin:{l:180,r:20,t:10,b:65},barmode:'stack',
+    yaxis:{tickvals:y,ticktext:labels,autorange:'reversed',automargin:true},
+    xaxis:{title:{text:d.unit}},showlegend:Boolean(d.series.length)},
+    {responsive:true,displayModeBar:false,typesetMath:false});
+}
+document.getElementById('order').addEventListener('click',()=>{reversed=!reversed;draw()});draw();
+</script>{% endif %}</body></html>""")
+    report_title = (
+        "Performance Summary"
+        if view["profile"] == "performance"
+        else "Executive Summary"
+        if view["profile"] == "executive"
+        else view["profile"].title() + " Report"
+    )
+    page = template.render(
+        report_title=report_title,
+        status=view["status"].upper(),
+        coverage=view["coverage"],
+        limitations=view.get("limitations", view.get("interpretation")),
+        next_steps=view.get("next_steps", ""),
+        chart_title=title,
+        has_data=bool(data),
+        height=130 + 31 * min(len(data), 30),
+        rows=((section, heading(k), formatted(val)) for section, k, val in items(view)),
+        library=Markup(get_plotlyjs()) if data else "",
+        payload=Markup(js),
+    )
+    path.write_text(page, encoding="utf-8")
+
+
+def tabular_file(view, fmt, path):
+    def safe(value):
+        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+            return "'" + value
+        return value
+
+    if fmt == "csv":
+        with path.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("Section", "Field", "Value"))
+            for row in items(view):
+                writer.writerow(tuple(safe(x) for x in row))
+    else:
+        from openpyxl import Workbook
+        from openpyxl.cell import WriteOnlyCell
+
+        book = Workbook(write_only=True)
+        book.properties.creator = "Diranalyser"
+        sheet = book.create_sheet("Summary")
+        sheet.column_dimensions["A"].width = 25
+        sheet.column_dimensions["B"].width = 32
+        sheet.column_dimensions["C"].width = 70
+        sheet.append(("Section", "Field", "Value"))
+        for row in items(view):
+            cells = []
+            for value in row:
+                cell = WriteOnlyCell(sheet, value=value)
+                if isinstance(value, str):
+                    cell.data_type = "s"
+                cells.append(cell)
+            sheet.append(cells)
+        book.save(path)
+
+
+def main():
+    fmt, chart, output = sys.argv[1:]
+    view = json.load(sys.stdin.buffer)
+    target = Path(output)
+    if fmt == "pdf":
+        pdf_file(view, target)
+    elif fmt == "html":
+        html_file(view, target, chart)
+    elif fmt in ("csv", "xlsx"):
+        tabular_file(view, fmt, target)
+    else:
+        chart_file(view, chart, fmt, target)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ModuleNotFoundError as error:
+        print(f"Missing renderer dependency: {error.name}", file=sys.stderr)
+        sys.exit(1)

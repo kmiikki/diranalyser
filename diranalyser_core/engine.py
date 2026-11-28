@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from .model import month_shift, timestamp_ns, utc_now
+from .model import authentication_status, month_shift, timestamp_ns, utc_now
 from .policy import NETWORK_TYPES, mount_view
 
 
@@ -23,6 +23,22 @@ class Cancelled(Exception):
 
 
 def reason(exc):
+    winerror = getattr(exc, "winerror", None)
+    code = (
+        authentication_status(winerror, windows=True)
+        if winerror is not None
+        else authentication_status(getattr(exc, "errno", None), windows=False)
+    )
+    if code in {
+        "SESSION_CONFLICT",
+        "AUTHENTICATION_FAILED",
+        "NETWORK_PATH_UNAVAILABLE",
+        "MISSING_SHARE",
+        "NETWORK_UNREACHABLE",
+        "HOST_UNREACHABLE",
+        "TIMEOUT",
+    }:
+        return code
     return {
         errno.EACCES: "ACCESS_DENIED",
         errno.EPERM: "ACCESS_DENIED",
@@ -31,7 +47,7 @@ def reason(exc):
         errno.ELOOP: "REPLACED",
         errno.EMFILE: "RESOURCE_LIMIT",
         errno.ENFILE: "RESOURCE_LIMIT",
-        getattr(errno, "ESTALE", errno.EIO): "REPLACED",
+        getattr(errno, "ESTALE", -1): "REPLACED",
     }.get(getattr(exc, "errno", None), "IO_ERROR")
 
 
@@ -203,6 +219,7 @@ class Frame:
                 files=self.files,
                 newest_mtime_ns=observed,
                 classification="INACTIVITY_REVIEW_CANDIDATE",
+                coverage="complete",
             ),
             self.logical_bytes,
         )
@@ -321,9 +338,9 @@ class NativeFS:
         return entry.stat(follow_symlinks=False)
 
 
-def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=None):
+def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=None, *, reference=None):
     fs = fs or NativeFS()
-    reference = utc_now()
+    reference = reference or utc_now()
     now_ns = timestamp_ns(reference)
     clock = time.monotonic()
     criteria = request.criteria(reference)

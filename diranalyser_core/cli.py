@@ -1,0 +1,532 @@
+"""Portable command line and shared request construction."""
+
+import argparse
+import importlib.metadata
+import importlib.util
+import json
+import os
+import platform
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+
+UNITS = ("SI", "IEC", "bytes", "B", "kB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "PiB")
+
+APP_DIR = Path(__file__).resolve().parent.parent
+
+
+def _policy_options(parser):
+    parser.add_argument("--policy", type=Path, help="Required deployment policy JSON")
+    parser.add_argument(
+        "--personal",
+        action="store_true",
+        help="Authorize personal-mode features within deployment policy",
+    )
+    parser.add_argument(
+        "--config", type=Path, help="Existing preference JSON, relative to current directory"
+    )
+
+
+def _report_options(parser, *, saved=False):
+    if not saved:
+        parser.add_argument(
+            "--report", choices=("executive", "standard", "technical", "performance"), default="executive"
+        )
+    parser.add_argument(
+        "--format", choices=("evidence", "html", "pdf", "json", "csv", "xlsx", "png", "svg", "chart-pdf")
+    )
+    parser.add_argument(
+        "--output", type=Path, help="New output file, or existing directory for an evidence bundle"
+    )
+    parser.add_argument("--chart", help="Chart series for a standalone figure")
+    parser.add_argument(
+        "--identified", action="store_true", help="Include permitted identifiers in an explicit export"
+    )
+
+
+def parser():
+    command = argparse.ArgumentParser(
+        prog="diranalyser", description="Read-only storage analysis and cleanup decision support"
+    )
+    command.add_argument("--version", action="version", version=f"Diranalyser {__version__}")
+    commands = command.add_subparsers(dest="command")
+    for name in ("gui", "cli"):
+        frontend = commands.add_parser(name, help=f"Open the {name.upper()} interface")
+        _policy_options(frontend)
+        frontend.add_argument("path", nargs="?", help="Initial source directory")
+    diag = commands.add_parser("doctor", help="Inspect installed capabilities without scanning")
+    diag.add_argument("--output-directory", type=Path, help="Check existing output directory permissions")
+    diag.add_argument("--json", action="store_true")
+    scan = commands.add_parser("scan", help="Run a supervised metadata scan")
+    scan.add_argument("path")
+    _policy_options(scan)
+    scan.add_argument("--profile", choices=("quick", "inactivity", "detailed", "lifecycle"))
+    scan.add_argument("--inactive", help="Calendar age, such as 5y or 6m")
+    scan.add_argument("--modified-before", help="Strict absolute cutoff (ISO date or timestamp)")
+    scan.add_argument(
+        "--file-only", action="store_true", help="Exclude directory mtimes from inactivity predicate"
+    )
+    scan.add_argument("--departure", help="Explicit departure date (ISO)")
+    scan.add_argument("--waiting-months", type=int, default=4)
+    scan.add_argument("--distribution", action="store_true", help="Collect size and type histograms")
+    for opt in (
+        "largest-files",
+        "traversal-depth",
+        "aggregation-depth",
+        "max-nodes",
+        "max-path-bytes",
+        "max-frames",
+        "candidate-limit",
+        "rate-limit",
+    ):
+        scan.add_argument("--" + opt, type=int)
+    scan.add_argument("--workers", type=int, choices=(1,), default=1)
+    scan.add_argument("--exclude", action="append", help="Scope exclusion pattern", default=[])
+    scan.add_argument("--compatibility", help="Target profile ID")
+    scan.add_argument("--custom-profile", type=Path, help="Custom compatibility rule JSON")
+    scan.add_argument("--media-capacity-bytes", type=int)
+    scan.add_argument("--acl-scope", choices=("directories", "all"), default="all")
+    scan.add_argument("--ldap-host", help="Explicit LDAPS hostname")
+    scan.add_argument("--ldap-base", help="Authorized directory search base")
+    scan.add_argument(
+        "--retain-partial", action="store_true", help="Keep authorized incomplete listing or inventory"
+    )
+    scan.add_argument("--output-budget-bytes", type=int)
+    scan.add_argument("--projected-root", help="Simulated target root (no destination access)")
+    scan.add_argument("--acl", action="store_true", help="Read native ownership and permissions")
+    scan.add_argument("--identity", action="store_true", help="Authorize OS principal-name lookup")
+    scan.add_argument(
+        "--alternate-auth", action="store_true", help="Check alternate connection availability"
+    )
+    scan.add_argument("--nested-groups", type=int, choices=range(33), metavar="0..32", default=0)
+    scan.add_argument(
+        "--directory-service",
+        action="store_true",
+        help="Request separately authorized directory enrichment",
+    )
+    scan.add_argument("--quota-bytes", type=int, help="Manual limit for the scan scope in bytes")
+    scan.add_argument(
+        "--query-quota", action="store_true", help="Query current-user filesystem quota when supported"
+    )
+    scan.add_argument("--quota-file", type=Path, help="Import manual quota from scoped JSON or CSV")
+    scan.add_argument("--inventory", type=Path, help="Explicit new local SQLite inventory")
+    scan.add_argument("--listing", type=Path, help="Explicit new CSV/TSV/gzip/JSONL listing")
+    scan.add_argument("--list-all-files", action="store_true", help="Use --output for a file listing")
+    scan.add_argument("--delimiter")
+    scan.add_argument("--columns", help="Comma-separated listing column names")
+    scan.add_argument("--bom", action="store_true")
+    scan.add_argument("--absolute-paths", action="store_true")
+    scan.add_argument("--json", action="store_true", help="Print aggregate executive JSON")
+    scan.add_argument("--quiet", action="store_true", help="Suppress progress")
+    scan.add_argument("--unit", choices=UNITS)
+    _report_options(scan)
+    check = commands.add_parser("verify", help="Verify a detached evidence manifest")
+    check.add_argument("bundle", type=Path)
+    compare = commands.add_parser("compare", help="Compare authorized saved observations")
+    compare.add_argument("first", type=Path)
+    compare.add_argument("second", type=Path)
+    compare.add_argument("--inventories", action="store_true")
+    _policy_options(compare)
+    inv = commands.add_parser(
+        "export-list", help="Export an authorized saved inventory without rescanning"
+    )
+    inv.add_argument("inventory", type=Path)
+    inv.add_argument("output", type=Path)
+    _policy_options(inv)
+    saved = commands.add_parser("report", help="Render a saved summary offline")
+    saved.add_argument("source", type=Path)
+    saved.add_argument("--source-root", type=Path, help="Declare source scope for output checks")
+    _report_options(saved, saved=True)
+    _policy_options(saved)
+    inspect = commands.add_parser("inspect", help="Read an authorized saved summary")
+    inspect.add_argument("source", type=Path)
+    _policy_options(inspect)
+    for name, description in (
+        ("inventory-info", "Read authorized inventory metadata"),
+        ("resume-inventory", "Resume a retained inventory into a new output"),
+        ("remove-inventory", "Remove a registered Diranalyser inventory"),
+    ):
+        task = commands.add_parser(name, help=description)
+        task.add_argument("inventory", type=Path)
+        if name != "inventory-info":
+            task.add_argument("--source-root", type=Path, required=True)
+        if name == "resume-inventory":
+            task.add_argument("output", type=Path)
+        if name == "remove-inventory":
+            task.add_argument(
+                "--confirm-id", required=True, help="Result UUID recorded in this inventory"
+            )
+        _policy_options(task)
+    return command
+
+
+def qt_binding():
+    """Select one installed binding without initializing a GUI or loading Qt."""
+    allowed = ("PySide6", "PyQt5")
+    preference = os.environ.get("DIRANALYSER_QT")
+    if preference and preference not in allowed:
+        raise ValueError("DIRANALYSER_QT must be PySide6 or PyQt5")
+    loaded = [name for name in allowed if name + ".QtCore" in sys.modules]
+    if len(loaded) > 1 or (loaded and preference and loaded != [preference]):
+        raise RuntimeError("Conflicting Qt bindings. Start a fresh process.")
+    order = loaded or ([preference] if preference else allowed)
+    return next((name for name in order if importlib.util.find_spec(name)), None)
+
+
+def doctor(destination=None):
+    packages = {}
+    for name in (
+        "PySide6",
+        "PyQt5",
+        "matplotlib",
+        "reportlab",
+        "pypdf",
+        "plotly",
+        "Jinja2",
+        "openpyxl",
+        "ldap3",
+    ):
+        try:
+            packages[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            packages[name] = "not installed"
+    from .features import capabilities
+
+    return {
+        "version": __version__,
+        "python": platform.python_version(),
+        "platform": platform.system(),
+        "architecture": platform.machine(),
+        "packages": packages,
+        "providers": capabilities(),
+        "gui": qt_binding() or "unavailable",
+        "display": "available or offscreen" if desktop() else "headless",
+        "retention_default": "session only",
+        "report_scratch": "private temporary staging beside authorized output",
+        "output_directory_writable": (destination.is_dir() and os.access(destination, os.W_OK))
+        if destination
+        else None,
+    }
+
+
+def desktop():
+    return sys.platform in {"win32", "darwin"} or any(
+        os.environ.get(k) for k in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")
+    )
+
+
+def make_request(args, policy, settings):
+    from .model import ScanRequest
+
+    if args.alternate_auth:
+        raise ValueError(
+            "Alternate authentication unavailable. Establish authorized OS access externally and scan the mounted path or UNC share."
+        )
+    if args.compatibility:
+        from .compatibility import PROFILES
+
+        if args.compatibility not in PROFILES:
+            raise ValueError("Unknown compatibility profile; see doctor for available profiles")
+    if args.modified_before and args.inactive:
+        raise ValueError("Select one activity cutoff")
+    if args.quota_file and args.quota_bytes:
+        raise ValueError("Select one quota source")
+    quota = args.quota_bytes
+    if args.quota_file:
+        from .features import import_quota
+
+        quota = import_quota(args.quota_file, args.path)
+    listing = args.listing
+    if args.list_all_files:
+        if args.listing or not args.output or args.format or args.chart:
+            raise ValueError("Use --list-all-files with a dedicated --output")
+        listing, args.output = args.output, None
+    sink = {}
+    if args.inventory or listing:
+        sink["retain_partial"] = args.retain_partial
+        if args.output_budget_bytes is not None:
+            sink["budget_bytes"] = args.output_budget_bytes
+        if args.inventory:
+            sink["inventory"] = str(args.inventory)
+        if listing:
+            sink["listing"] = str(listing)
+        sink.update(
+            delimiter=args.delimiter or settings.values["delimiter"],
+            bom=args.bom,
+            absolute_paths=args.absolute_paths,
+        )
+        if args.columns:
+            sink["columns"] = args.columns.split(",")
+    profile = args.profile or settings.values["profile"]
+    inactive = args.inactive or args.modified_before
+    opts = {
+        "root": args.path,
+        "policy": policy,
+        "profile": profile,
+        "inactive": inactive,
+        "departure": args.departure,
+        "file_only": args.file_only,
+        "waiting_months": args.waiting_months,
+        "excludes": tuple(args.exclude),
+        "compatibility": args.compatibility,
+        "projected_root": args.projected_root,
+        "acl": args.acl or args.identity or args.directory_service,
+        "identity": args.identity,
+        "directory_service": args.directory_service,
+        "quota_bytes": quota,
+        "sink": sink or None,
+        "distribution": args.distribution,
+    }
+    for key in (
+        "aggregation_depth",
+        "largest_files",
+        "rate_limit",
+        "traversal_depth",
+        "candidate_limit",
+        "max_nodes",
+        "max_path_bytes",
+        "max_frames",
+    ):
+        val = getattr(args, key)
+        if val is None:
+            val = settings.values.get(key)
+        if val is not None:
+            opts[key] = val
+    extra = {
+        "acl_scope": args.acl_scope,
+        "nested_groups": args.nested_groups,
+        "query_quota": args.query_quota,
+    }
+    for key in ("ldap_host", "ldap_base", "media_capacity_bytes"):
+        if getattr(args, key) is not None:
+            extra[key] = getattr(args, key)
+    if args.custom_profile:
+        from .policy import bounded_json
+
+        extra["custom_profile"] = bounded_json(args.custom_profile)
+        opts["compatibility"] = "custom"
+    return ScanRequest(**opts, options=extra)
+
+
+def display_unit(settings):
+    return (
+        settings.values["size_system"]
+        if settings.values["size_unit"] == "auto"
+        else settings.values["size_unit"]
+    )
+
+
+def size(value, system="SI"):
+    if value is None:
+        return "N/A"
+    if system in {"bytes", "B"}:
+        return f"{value:,} B"
+    if system in UNITS[4:]:
+        exponent = "kmgtp".index(system[0].lower()) + 1
+        divisor = 1024 if "i" in system else 1000
+        return f"{value / divisor**exponent:,.2f} {system}"
+    step = 1024 if system == "IEC" else 1000
+    for unit in (
+        ("B", "KiB", "MiB", "GiB", "TiB", "PiB") if step == 1024 else ("B", "kB", "MB", "GB", "TB", "PB")
+    ):
+        if abs(value) < step or unit.endswith("PB") or unit.endswith("PiB"):
+            return f"{value:,.0f} {unit}" if unit == "B" else f"{value:,.2f} {unit}"
+        value /= step
+
+
+def wait_job(request, quiet=True):
+    from .supervisor import ScanJob
+
+    job = ScanJob(request)
+    job.start()
+    prev = None
+    interrupted = False
+    while True:
+        try:
+            result = job.poll()
+            if result is not None:
+                return result, interrupted
+            progress = job.progress
+            if not quiet and progress and progress != prev:
+                print(
+                    f"{job.state}  {progress.get('files', 0):,} files  {progress.get('directories', 0):,} directories",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                prev = progress.copy()
+            time.sleep(0.04)
+        except KeyboardInterrupt:
+            interrupted = True
+            job.cancel()
+
+
+def printable(text):
+    from .policy import literal
+
+    safe = literal(str(text))
+    enc = sys.stdout.encoding or "utf-8"
+    return safe.encode(enc, "backslashreplace").decode(enc)
+
+
+def summary(result, system="SI"):
+    s = result["summary"]
+    return (
+        f"{str(result['status']).title()} | {result['coverage']} coverage\n"
+        f"{size(s['logical_bytes'], system)} logical  |  {s['files']:,} files  |  {s['directories']:,} descendant directories\n"
+        f"Inactivity candidates: {result['candidate_count'] if result.get('criteria', {}).get('cutoff') else 'not assessed'}  |  "
+        f"Errors and limitations: {json.dumps(result.get('reasons', {}), ensure_ascii=True)}"
+    )
+
+
+def main(argv=None):
+    cmd = parser()
+    args = cmd.parse_args(argv)
+    if not args.command:
+        args = cmd.parse_args(["gui"])
+    try:
+        if args.command == "doctor":
+            print(json.dumps(doctor(args.output_directory), indent=2))
+            return 0
+        from .policy import load_policy
+
+        policy = load_policy(getattr(args, "policy", None), personal=getattr(args, "personal", False))
+        if args.command == "verify":
+            from .reports import verify_evidence
+
+            good = verify_evidence(args.bundle)
+            print("Verified" if good else "Verification failed")
+            return 0 if good else 4
+        from .settings import Settings
+
+        interactive = args.command in ("cli", "gui")
+        settings = Settings(APP_DIR, args.config, fallback=interactive)
+        if getattr(settings, "warning", None):
+            print(printable(settings.warning), file=sys.stderr)
+        if args.command == "gui":
+            if not desktop() or not qt_binding():
+                print(
+                    "GUI unavailable. Use 'diranalyser.py cli' or 'diranalyser.py scan PATH'.",
+                    file=sys.stderr,
+                )
+                return 4
+            from .gui import launch
+
+            return launch(policy, settings, args.path)
+        if args.command == "cli":
+            from .shell import interactive_cli
+
+            return interactive_cli(policy, settings, args.path)
+        if args.command in {
+            "inspect",
+            "report",
+            "compare",
+            "export-list",
+            "inventory-info",
+            "resume-inventory",
+            "remove-inventory",
+        }:
+            return saved_command(args, policy)
+        request = make_request(args, policy, settings)
+        if bool(args.output) != bool(args.format or args.chart):
+            raise ValueError("Select an explicit --output and --format for a report export")
+        result, interrupted = wait_job(request, args.quiet or not policy.aggregates)
+        if not policy.aggregates:
+            if args.json:
+                print(json.dumps({"status": result["status"], "aggregate_output": "restricted"}))
+            else:
+                print("Scan " + result["status"] + ". Aggregate output restricted by policy.")
+        elif args.json:
+            from .reports import report_view
+
+            print(
+                json.dumps(
+                    report_view(result, policy=policy, profile=args.report, identified=args.identified),
+                    ensure_ascii=True,
+                )
+            )
+        else:
+            print(summary(result, args.unit or display_unit(settings)))
+            from .presentation import batch_findings
+
+            print(batch_findings(result, request, args.unit or display_unit(settings)))
+        if args.output and not interrupted and result["status"] == "completed":
+            from .reports import export_report
+
+            receipt = export_report(
+                result,
+                args.output,
+                policy=policy,
+                profile=args.report,
+                format=args.format or args.output.suffix.lstrip("."),
+                identified=args.identified,
+                chart=args.chart or "size",
+                quota_bytes=request.quota_bytes,
+            )
+            print("Report written to " + printable(receipt), file=sys.stderr)
+        if interrupted or result["status"] == "cancelled":
+            return 130
+        if result["status"] != "completed":
+            return 4
+        from .presentation import feature_gaps
+
+        return 0 if result["coverage"] == "complete" and not feature_gaps(result) else 3
+    except (ValueError, PermissionError) as exc:
+        print("Request refused: " + printable(exc), file=sys.stderr)
+        return 2
+    except (RuntimeError, OSError, ImportError) as exc:
+        print("Operation failed: " + printable(exc), file=sys.stderr)
+        return 4
+    except KeyboardInterrupt:
+        return 130
+
+
+def saved_command(args, policy):
+    from . import features, reports
+
+    if args.command == "inspect":
+        data = reports.load_view(args.source, policy)
+    elif args.command == "report":
+        if not args.output or not args.format:
+            raise ValueError("Select --output and --format")
+        reports.export_saved(
+            args.source,
+            args.output,
+            policy=policy,
+            format=args.format,
+            source_root=args.source_root,
+            chart=args.chart or "size",
+            identified=args.identified,
+        )
+        return 0
+    elif args.command == "export-list":
+        features.list_inventory(args.inventory, args.output, policy)
+        return 0
+    elif args.command == "inventory-info":
+        data = features.inventory_info(args.inventory, policy)
+    elif args.command == "resume-inventory":
+        data = features.resume_inventory(args.inventory, args.output, policy, args.source_root)
+        if policy.aggregates:
+            print(json.dumps(data, ensure_ascii=True, indent=2))
+        else:
+            print("Inventory resume " + printable(data["status"]))
+        if data["status"] == "cancelled":
+            return 130
+        if data["status"] != "completed":
+            return 4
+        return 0 if data["coverage"] == "complete" else 3
+    elif args.command == "remove-inventory":
+        features.remove_inventory(args.inventory, args.source_root, args.confirm_id, policy)
+        print("Removed the confirmed Diranalyser inventory.")
+        return 0
+    elif not policy.history:
+        raise PermissionError("History comparison requires explicit policy permission")
+    elif args.inventories:
+        data = features.compare_inventories(args.first, args.second, policy)
+    else:
+        data = features.compare_summaries(
+            reports.load_view(args.first, policy), reports.load_view(args.second, policy)
+        )
+    print(json.dumps(data, ensure_ascii=True, indent=2))
+    return 0
