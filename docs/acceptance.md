@@ -1,6 +1,42 @@
 # Acceptance, test evidence and open gates
 
-Local 0.1.2 acceptance candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Local 0.1.3 release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.1.3 release candidate
+
+The local Linux x86-64 run discovered 91 tests. Ninety passed and the native Windows-only test was skipped. Test data, identities and provider responses were synthetic. Qt ran offscreen. The deployment and native-platform gates below apply to this candidate.
+
+| Priority and workflow | Verified behavior |
+|---|---|
+| P0 observation and provenance | Scan honors the active view, failed replacement leaves the selected Result ID and scope intact, invalid Custom rules fail before worker launch, cancellation preserves prior evidence, and export never invokes traversal. |
+| P0 privacy and streaming | Ordinary collection enables no identity or persistence operation. Restricted policies suppress identifiable detail on export and saved-view reload. Prior bundle tamper, source protection, local-time transitions, output collisions, million-row pagination and native ACL tests remain in the suite. |
+| P1 combined statistics | Select, reuse, remove or refresh ordinary statistics. Reports show the selected interval, available capabilities and gaps. Targeted file inspection keeps a separate observation. |
+| P1 file detail | One-pass extended CSV retains UTC timestamps. The inspector reuses a complete top-file sample or a matching authorized SQLite inventory. Three scopes, inclusive calendar dates, SI/IEC size filtering, global sort, native path copy and directory actions are covered. A targeted 1,003-match fixture retained 1,000 rows without writing a listing. |
+| P1 paths and compatibility | Independent Top 10/25/100 rankings, deterministic ties, all four measurement units, fewer-than-N results and byte caps. The graphical Custom editor uses the shared request validator. |
+| P1 permission evidence | Independent ownership and owning-group totals reconcile with regular-file bytes. Root directories, ACL references, lookup budgets, cache reuse, cap disclosure, unknown resolver states, confirmed expired/disabled flags, profile-specific projections and re-import restrictions were exercised. |
+| P1 distribution and reporting | Chronological month/year counts, bytes, category drill-down, explicit targeted collection, chart and table populations, source versus report directories, four PDFs and detached integrity verification. |
+
+### Measured workloads
+
+| Version | Generated 1M | Generated 10M | Reducer peak RSS |
+|---|---:|---:|---:|
+| 0.1.1 | 1.149 s | 11.299 s | 29,060 KiB |
+| 0.1.2 | 1.133 s | 11.243 s | 29,404 KiB |
+| 0.1.3 | 1.140 s | 11.554 s | 29,028 KiB |
+
+The fixed-shape Quick adapter retained one directory node at both sizes. The separate native fixture contained 10,000 files and 100 descendant directories. Wall time including worker startup was 0.0773 s for Quick, 0.1143 s for streaming CSV, 0.1262 s for extended CSV and 0.1421 s for all-object native permission acquisition without name resolution. Each made 10,100 traversal metadata calls with zero errors. Native ACL acquisition adds its separate native calls. Cache state was unmeasured. The Qt heartbeat test recorded a 0.101 s 95th percentile, 0.111 s maximum interval and 0.152 s until cancellation completed.
+
+With a 112 MiB allocation in the launching process, the original Linux resource counter reported 142,991,360 bytes on a 100-file Quick fixture. At child startup its own VmHWM was 25,228 KiB. With a small launcher the original counter reported 25,317,376 bytes. The scanning child had loaded no Qt, Matplotlib or Plotly modules. After switching to the process-specific Linux VmHWM, the large-launcher repeat reported 26,169,344 bytes. The inherited pre-exec high-water effect is reproducible. The earlier field observation cannot be attributed retrospectively to a single cause.
+
+### Portable acceptance and examples
+
+Verify the ZIP against its detached SHA-256 file and extract it into a new directory. Run `python -B scripts/smoke.py` there. Use a small synthetic source with a nested directory and files with known winter and summer modification times. In Findings request Top 25 paths, press Scan, then add a distribution with Analyse. An invalid Custom profile must leave the usable observation available. Enable the extended listing for a fresh scan and compare the local display against UTC CSV. Export all reports twice. Check the two sibling directories, the stable base path, the common Result ID/revision and the per-export Report IDs. Run `python diranalyser.py verify "<bundle>/manifest.json"` on each.
+
+An extracted-package Qt run used winter and summer files, produced two consecutive sibling report directories from the same observation and verified both manifests with the extracted CLI. Eight individual PDF report IDs were distinct across the two exports. The original listing digest stayed unchanged. Verification rejected a tampered copy.
+
+The 11 screenshots in docs/examples cover ten demonstration workflows, with separate Owners and Groups images. The Executive, Standard, Technical and Performance PDF examples contain 2, 7, 9 and 1 pages respectively. All 19 pages were rasterized and visually inspected. The examples use real Linux POSIX mode, access and default ACL observations from a disposable synthetic tree. Fixture identifiers are substituted before aggregation. Account resolution, authority and account states are synthetic. Four PDFs and Executive JSON are linked to one observation in the detached manifest. Regenerate comparable examples with `python -B scripts/examples.py EMPTY_STAGING_DIRECTORY` on an authorized Linux test filesystem with POSIX ACL support. The script is part of the development repository.
+
+Native Windows/NTFS/UNC, real SMB/AD, physical Raspberry Pi, enforced quotas and offline HTML browser interaction await separate acceptance. The tests cover report/HTML generation and simulated Windows provider contracts.
 
 ## 0.1.2 acceptance results
 
@@ -17,7 +53,7 @@ The Linux x86-64 suite exercised 78 cases using Python 3.14. One Windows-only na
 
 The fixed-shape Quick adapter observed one million records in 1.133 s (883 thousand records/s) and ten million in 11.243 s (889 thousand/s). Linux in-process peak RSS was 29,404 KiB at both sizes with one retained node. Version 0.1.1 recorded 1.149 s, 11.299 s and 29,060 KiB. On a separate run over 10,000 native files, Quick took 0.0774 s and streaming CSV 0.1163 s including worker startup. Each made 10,100 metadata calls and recorded zero errors. Cache state was unmeasured. The generated benchmark measures the reducer, while the native benchmark includes filesystem and process costs.
 
-For manual acceptance, check local date/offset and directory names on the target OS, immediate-file navigation and readable tables at the intended screen size. Export two bundles into the same approved folder, verify both, inspect the source listing and check the four profiles against the decision being documented. On an authorized share, exercise a read-only destination, connection failure and retry. Repeat on native Windows and Raspberry Pi before platform sign-off.
+For manual acceptance, check local date/offset and directory names on the target OS, immediate-file navigation and readable tables at the intended screen size. Export two bundles into the same approved directory, verify both, inspect the source listing and check the four profiles against the decision being documented. On an authorized share, exercise a read-only destination, connection failure and retry. Repeat on native Windows and Raspberry Pi before platform sign-off.
 
 ## Requirement traceability
 

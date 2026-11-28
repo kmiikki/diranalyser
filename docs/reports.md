@@ -37,7 +37,7 @@ Human times use system-local time at each instant, including the zone abbreviati
 
 All processing rates use elapsed monotonic wall seconds including pauses. Average time per object is elapsed time divided by the combined count. Active time subtracts acknowledged pauses. Empty or unavailable denominators produce unavailable metrics. The worker samples its process high-water RSS at completion where supported, or its Windows peak working set when available. Application-wide peak, storage transfer rates and cache temperature remain unmeasured.
 
-Each manifest artifact has a relative filename, media type, role, finalized SHA-256 and applicable Report ID. Verification checks required profiles, digests, PDF provenance and JSON references. A copied listing retains its exact bytes and is linked by Result ID, revision and row count. A failed export preserves the observation and base folder. Use the GUI artifact selector or pass the manifest path to the verify command for flat output. The verifier also accepts legacy two-artifact evidence bundles.
+Each manifest artifact has a relative filename, media type, role, finalized SHA-256 and applicable Report ID. Verification checks required profiles, digests, PDF provenance and JSON references. A copied listing retains its exact bytes and is linked by Result ID, revision and row count. A failed export preserves the observation and base directory. Use the GUI artifact selector or pass the manifest path to the verify command for flat output. The verifier also accepts legacy two-artifact evidence bundles.
 
 ## Other exports
 
@@ -52,3 +52,9 @@ The offline `report` command regenerates the profile retained in the saved Execu
 ## Local verification
 
 The synthetic report suite generates and reads real PDF, HTML, XLSX, CSV, PNG, SVG and JSON. It verifies IDs, detached digests, immutable destinations, partial status, saved input restrictions, extension handling, literal strings and hidden identifiers. pypdf checks text, bookmarks and page counts. All four demonstration PDFs were rasterized and visually inspected on Linux for header/footer alignment, labels, readable values and complete table rows. The source repository includes four synthetic PDFs, Executive JSON, a detached manifest and Storage, Findings and Reports screenshots under docs/examples. See acceptance.md for release gates and actual offline browser evidence.
+
+## Permission evidence and measurement scope
+
+The Executive Summary gives observed object counts, retained owner/group cardinalities and applicable disabled, expired or unresolved ownership findings. These populations can overlap. The Standard Report adds bounded ownership and group summaries with representative affected objects. The Technical Report includes native descriptors and authorized lookup facts for retained principals. The original and current policies must both allow identifiers, identified reports, ACLs, file findings and inventory before identifiable principal detail can be exported. Interactive name resolution alone does not authorize persistence. The report states when detail export is restricted. Saved evidence is reprojected on import and when pseudonymised.
+
+Performance reports show metadata processing rates, microseconds or milliseconds per object, SI file sizes and worker peak MiB. Exact machine fields retain seconds and bytes. Linux reads the scanner process's VmHWM before serializing its result. The fallback uses process resource accounting where available. The measurement excludes the desktop and renderer. Process startup, pause time, sampling and output transport are distinct from scan work. Permission scope, lookup budget, cache hits and provider failures are reported without identifiers.

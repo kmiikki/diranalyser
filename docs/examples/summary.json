@@ -1,36 +1,36 @@
 {
   "schema_version": "diranalyser.report/1",
-  "application_version": "0.1.2",
+  "application_version": "0.1.3",
   "profile": "executive",
-  "report_id": "b608aa26-1a13-459f-ba2d-f11ccc0e8d7e",
-  "result_id": "c658b673-4a00-4f45-81d1-44d96ae41a78",
+  "report_id": "28fafb9b-4f8a-4110-a7c7-595a320093d1",
+  "result_id": "8de3edf4-6e14-4def-9cbc-7fb5e13a1cc2",
   "revision": 1,
-  "elapsed_seconds": 0.012013948005915154,
-  "generated_at": "2026-11-28T15:35:23+00:00",
-  "started": "2026-11-28T15:35:22+00:00",
-  "ended": "2026-11-28T15:35:22+00:00",
-  "age_seconds_at_export": 1,
+  "elapsed_seconds": 0.02253613499487983,
+  "generated_at": "2026-11-28T17:00:18+00:00",
+  "started": "2026-11-28T17:00:18+00:00",
+  "ended": "2026-11-28T17:00:18+00:00",
+  "age_seconds_at_export": 0,
   "identified": true,
-  "scope": "/tmp/synthetic-survey-hn3bbcr7/Survey archive",
-  "policy_id": "e2befe13568ee18016ad4125257eeb65502bfd540916fa301a91fbbbf6b1e97b",
-  "history_permitted": false,
-  "scope_definition_id": "7fd6e184ef5bdf804a9cef170096b543ea04546dd7c0d163cf9438adf84a6517",
-  "metric_id": "0640f04226055d7fab1452c507b44fbbf2b1f94c6c5ba10c79a71c0446873278",
+  "scope": "/tmp/synthetic-survey-7i874eb0/Synthetic provider survey",
+  "policy_id": "f77f684b662a5737b166cf558a03255267402f949e262ad08f5e4cf1f4e6b2b9",
+  "history_permitted": true,
+  "scope_definition_id": "0a01bd8a0538341ed15bbb6be9010ffcfc33a81a29d32747c33ac1db26eb1150",
+  "metric_id": "4d3bc11d97648b835b9f03c2b8f0b02c62de8c815b83a6a96b6a98313d06a843",
   "status": "completed",
   "coverage": "complete",
   "freshness": "sealed",
   "criteria": {
-    "cutoff": "2021-11-28T15:35:22+00:00",
-    "reference": "2026-11-28T15:35:22+00:00",
+    "cutoff": "2021-11-28T17:00:18+00:00",
+    "reference": "2026-11-28T17:00:18+00:00",
     "departure": null,
     "earliest_review": null,
-    "cutoff_ns": 1638113722985764000,
+    "cutoff_ns": 1638118818762902000,
     "waiting_months": null,
     "eligible": null,
     "rule": "files_and_directories",
     "comparison": "strictly_before",
     "predicate": "NO_OBSERVED_MTIME_AT_OR_AFTER_CUTOFF",
-    "preset": "lifecycle",
+    "preset": "quick",
     "traversal_depth": null,
     "retention_depth": 2,
     "excluded_count": 0,
@@ -40,67 +40,61 @@
   "excluded_patterns": [],
   "features": {
     "timestamps": true,
+    "path_statistics": true,
+    "directory_service": true,
     "age": true,
     "largest_files": true,
     "file_types": true,
     "size_histogram": true,
     "compatibility": true,
     "permissions": true,
-    "identity": false,
+    "identity": true,
     "inventory": false,
-    "listing": false,
-    "quota": true
+    "listing": true,
+    "quota": false
   },
   "totals": {
-    "logical_bytes": 2608200016,
-    "files": 25,
-    "directories": 4,
+    "logical_bytes": 1806022,
+    "files": 43,
+    "directories": 3,
     "direct_files": 1,
-    "direct_bytes": 16,
+    "direct_bytes": 22,
     "allocated_bytes": 4096,
-    "newest_mtime_ns": 1795880122909508010
+    "newest_mtime_ns": 1795885218703313364
   },
   "capacity": {
-    "total": 17179869184,
-    "used": 8228864,
-    "free": 17171640320
+    "total": 1000000000,
+    "used": 600000000,
+    "free": 400000000
   },
-  "quota_bytes": 3000000000,
+  "quota_bytes": null,
   "branches": [
     {
-      "label": "Measurements",
-      "logical_bytes": 1680000000,
-      "files": 6,
+      "label": "Reference",
+      "logical_bytes": 630000,
+      "files": 14,
       "directories": 0,
-      "newest_mtime_ns": 1483228800000000000,
+      "newest_mtime_ns": 1795885218703281915,
       "coverage": "complete"
     },
     {
-      "label": "Reference",
-      "logical_bytes": 525000000,
-      "files": 6,
+      "label": "Fieldwork",
+      "logical_bytes": 602000,
+      "files": 14,
       "directories": 0,
-      "newest_mtime_ns": 1483228800000000000,
+      "newest_mtime_ns": 1795885218703270513,
       "coverage": "complete"
     },
     {
       "label": "Archive",
-      "logical_bytes": 273000000,
-      "files": 6,
+      "logical_bytes": 574000,
+      "files": 14,
       "directories": 0,
-      "newest_mtime_ns": 1483228800000000000,
-      "coverage": "complete"
-    },
-    {
-      "label": "Models",
-      "logical_bytes": 130200000,
-      "files": 6,
-      "directories": 0,
-      "newest_mtime_ns": 1483228800000000000,
+      "newest_mtime_ns": 1506859200000000000,
       "coverage": "complete"
     }
   ],
-  "branch_rows_available": 4,
+  "branch_rows_available": 3,
   "display_cap": 5,
   "retained_detail": {
     "nodes_omitted": 0,
@@ -109,76 +103,66 @@
   },
   "candidates": [
     {
-      "label": "Measurements",
-      "logical_bytes": 1680000000,
-      "files": 6,
-      "directories": 0,
-      "newest_mtime_ns": 1483228800000000000,
-      "coverage": "complete"
-    },
-    {
-      "label": "Reference",
-      "logical_bytes": 525000000,
-      "files": 6,
-      "directories": 0,
-      "newest_mtime_ns": 1483228800000000000,
-      "coverage": "complete"
-    },
-    {
       "label": "Archive",
-      "logical_bytes": 273000000,
-      "files": 6,
+      "logical_bytes": 574000,
+      "files": 14,
       "directories": 0,
-      "newest_mtime_ns": 1483228800000000000,
-      "coverage": "complete"
-    },
-    {
-      "label": "Models",
-      "logical_bytes": 130200000,
-      "files": 6,
-      "directories": 0,
-      "newest_mtime_ns": 1483228800000000000,
+      "newest_mtime_ns": 1506859200000000000,
       "coverage": "complete"
     }
   ],
-  "candidate_count": 4,
-  "candidate_logical_bytes": 2608200000,
+  "candidate_count": 1,
+  "candidate_logical_bytes": 574000,
   "largest_files": [],
   "size_bins": {
     "< 1 KiB": 1,
-    "1 KiB to < 1 MiB": 0,
-    "1 to < 10 MiB": 1,
-    "10 to < 100 MiB": 16,
-    "100 MiB to < 1 GiB": 7,
+    "1 KiB to < 1 MiB": 42,
+    "1 to < 10 MiB": 0,
+    "10 to < 100 MiB": 0,
+    "100 MiB to < 1 GiB": 0,
     ">= 1 GiB": 0
   },
   "age_count_bins": {
     "< 1 months": 1,
     "1 to < 3 months": 0,
     "3 to < 12 months": 0,
-    "12 to < 24 months": 0,
-    "24 to < 60 months": 0,
-    "60 to < 120 months": 24,
+    "12 to < 24 months": 3,
+    "24 to < 60 months": 25,
+    "60 to < 120 months": 14,
     ">= 120 months": 0,
     "unknown or future": 0
   },
   "age_byte_bins": {
-    "< 1 months": 16,
+    "< 1 months": 22,
     "1 to < 3 months": 0,
     "3 to < 12 months": 0,
-    "12 to < 24 months": 0,
-    "24 to < 60 months": 0,
-    "60 to < 120 months": 2608200000,
+    "12 to < 24 months": 144000,
+    "24 to < 60 months": 1088000,
+    "60 to < 120 months": 574000,
     ">= 120 months": 0,
     "unknown or future": 0
   },
   "additional_findings": {
-    "compatibility_objects_checked": 29,
-    "compatibility_affected_objects": 4,
-    "compatibility_affected_bytes": 124200000,
-    "permissions_objects_checked": 30,
-    "permissions_descriptor_groups_retained": 2,
-    "effective_access": "unknown"
+    "compatibility_objects_checked": 46,
+    "compatibility_affected_objects": 42,
+    "compatibility_affected_bytes": 1806000,
+    "permissions_objects_checked": 47,
+    "permissions_descriptor_groups_retained": 4,
+    "permissions_owner_count_retained": 3,
+    "permissions_group_count_retained": 2,
+    "permissions_detail_count": 47,
+    "effective_access": "unknown",
+    "identity_owned_unresolved_objects": 14,
+    "identity_owned_unresolved_logical_bytes": 630000,
+    "identity_owned_disabled_objects": 14,
+    "identity_owned_disabled_logical_bytes": 574000,
+    "identity_owned_expired_objects": 14,
+    "identity_owned_expired_logical_bytes": 574000,
+    "identity_resolved": 80,
+    "identity_unresolved": 47,
+    "identity_enabled": 19,
+    "identity_disabled": 14,
+    "identity_not_found_in_scope": 47
   },
   "assessment": "review required",
   "physical_reclaimable_bytes": null,
@@ -186,22 +170,46 @@
   "next_steps": "Review the largest observed branches with their data owners. Confirm retention, dependencies and backup requirements before making a decision. No execution is authorized.",
   "period_bytes": {
     "monthly": {
-      "2026-11": 16,
-      "2017-01": 2608200000
+      "2026-11": 22,
+      "2024-06": 192000,
+      "2024-03": 168000,
+      "2024-12": 144000,
+      "2024-09": 126000,
+      "2024-05": 184000,
+      "2024-02": 160000,
+      "2024-11": 138000,
+      "2024-08": 120000,
+      "2017-04": 176000,
+      "2017-01": 152000,
+      "2017-10": 132000,
+      "2017-07": 114000
     },
     "yearly": {
-      "2026": 16,
-      "2017": 2608200000
+      "2026": 22,
+      "2024": 1232000,
+      "2017": 574000
     }
   },
   "local_period_bytes": {
     "monthly": {
-      "2026-11": 16,
-      "2017-01": 2608200000
+      "2026-11": 22,
+      "2024-06": 192000,
+      "2024-03": 168000,
+      "2024-12": 144000,
+      "2024-09": 126000,
+      "2024-05": 184000,
+      "2024-02": 160000,
+      "2024-11": 138000,
+      "2024-08": 120000,
+      "2017-04": 176000,
+      "2017-01": 152000,
+      "2017-10": 132000,
+      "2017-07": 114000
     },
     "yearly": {
-      "2026": 16,
-      "2017": 2608200000
+      "2026": 22,
+      "2024": 1232000,
+      "2017": 574000
     }
   },
   "branch_age_bytes": [
@@ -209,9 +217,19 @@
       0,
       0,
       0,
+      144000,
+      486000,
       0,
       0,
-      1680000000,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      602000,
+      0,
       0,
       0
     ],
@@ -221,55 +239,39 @@
       0,
       0,
       0,
-      525000000,
-      0,
-      0
-    ],
-    [
-      0,
-      0,
-      0,
-      0,
-      0,
-      273000000,
-      0,
-      0
-    ],
-    [
-      0,
-      0,
-      0,
-      0,
-      0,
-      130200000,
+      574000,
       0,
       0
     ]
   ],
   "native_permissions": [],
+  "permission_scope": "all",
+  "permission_detail_status": "aggregate management view",
+  "principal_summaries": [],
+  "identity_evidence": [],
   "protected_scopes": [
-    "/tmp/synthetic-survey-hn3bbcr7/Survey archive"
+    "/tmp/synthetic-survey-7i874eb0/Synthetic provider survey"
   ],
   "reasons": {},
   "exclusions": {},
   "finality": "final for observed scope",
   "performance_metrics": {
     "paused_seconds": 0.0,
-    "active_seconds": 0.012013948005915154,
-    "objects_per_second": 2413.8609544274404,
-    "elapsed_seconds_per_object": 0.0004142740691694881,
-    "scanner_peak_bytes": 32538624,
-    "files_per_second": 2080.9146158857247,
-    "directories_per_second": 332.94633854171593
+    "active_seconds": 0.02253613499487983,
+    "objects_per_second": 2041.1663317800997,
+    "elapsed_seconds_per_object": 0.0004899159781495615,
+    "scanner_peak_bytes": 32858112,
+    "files_per_second": 1908.0467884031366,
+    "directories_per_second": 133.11954337696304
   },
-  "policy_profile": "Administration",
+  "policy_profile": "Personal",
   "policy_source": "built-in",
   "policy_permissions": {
     "identifiers": true,
     "file_listing": true,
-    "inventory": false,
-    "history": false,
-    "identity": false,
+    "inventory": true,
+    "history": true,
+    "identity": true,
     "enrichment": true,
     "acl": true,
     "in_scope_output": true,
@@ -281,23 +283,23 @@
     "max_nodes": 4096,
     "max_frames": 64,
     "max_path_bytes": 1048576,
-    "largest_files": 8,
+    "largest_files": 25,
     "rate_limit": 0,
     "candidate_limit": 100
   },
-  "direct_mtime_ns": 1795880122909508010,
-  "compatibility_profile": "windows-legacy",
+  "direct_mtime_ns": 1795885218703313364,
+  "compatibility_profile": "custom",
   "compatibility_rules": {
-    "win32_device_name": 4
+    "max_component": 42
   },
   "directory_age_counts": [
     0,
-    4,
+    1,
     0,
     0,
     0,
     0,
-    0,
+    2,
     0
   ],
   "operational_labels": []

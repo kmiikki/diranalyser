@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.1.3 — local release candidate
+
+- Preserve the selected observation through invalid requests, failed scans and cancellation. Scan and Analyse share ordinary selections. Reports show the selected interval and missing capabilities.
+- Inspect extended timestamps, three file scopes and bounded session-only distribution groups. Rank files, directories and components independently of compatibility. Configure Custom rules graphically.
+- Separate actual ownership, ACL references, account state and effective-access uncertainty. Support policy-authorized on-screen resolution and independently gated report detail.
+- Report Linux worker memory using process-specific high-water RSS. Improve permission and performance reporting and update the synthetic portable acceptance examples.
+
 ## 0.1.2 — local acceptance candidate
 
 - Inspect immediate files and page through complete retained listings. The desktop retains listing and multi-report selections for the session. Findings can collect multiple ordinary statistics in one scan.
