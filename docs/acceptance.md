@@ -1,0 +1,99 @@
+# Acceptance, test evidence and open gates
+
+Local 0.1.0 acceptance build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## Requirement traceability
+
+| ID / priority | Delivered behavior | Evidence / open gate |
+|---|---|---|
+| STO / P0 | Recursive and direct totals, allocation where reported, bounded top files, capacity, first-level rows and synthetic buckets | Native Linux and generated totals, budgets, deep/wide cases; no exact deduplicated physical size |
+| NAV / P0 | Retained directory views, branch investigation, stale/mixed observation handling, synchronized clickable chart and table | Session and offscreen Qt navigation tests. Desktop assistive technology and physical displays await checks |
+| AGE / P0 | Fixed calendar cutoffs, file/combined predicate, departure waiting period, maximal non-overlapping branches, distributions | Generated 10,000 old siblings versus qualifying parent, equality, future and missing evidence |
+| PRIV / P0 | Frozen policy, transient default, explicit output guards, policy-filtered renderers, bytecode suppression, no mutation path for source data | Invalid required policy, restrictive categories, source-inside-program, redacted exports, cancellation and isolated cache tests |
+| RUN / P0 | Spawn, coalesced progress, pause, cancellation, kill/reap and failure states | Blocked and killed synthetic workers, native delayed Qt scan, heartbeat and cancel UI measurements |
+| REP / P0 | Executive, Standard, Technical and aggregate Performance views, evidence bundle, headless charts and HTML/PDF/CSV/XLSX/JSON | See reports.md for actual renderer evidence and schema boundary |
+| CFG / P0 | Validated portable JSON, allowlisted preference serialization, alternate target, create-only first exit and checked overwrites | Settings race/conflict and shell shutdown tests |
+| DIST / P0 | Source-only allowlisted ZIP, checksum, cross-CWD Unicode extraction and startup | Linux package tool exercises extracted files. Windows/RPi native package gate open |
+| PATH / P1 | Versioned Windows/POSIX/optical and custom simulations, bounded sibling collisions, capacity and feature-loss warnings | Rule and Unicode boundary tests; no transfer or physical mastering verification |
+| ACL / P1 | POSIX modes and ACLs including masks/default ACL, Windows descriptors and ACEs, bounded findings | Linux native plus synthetic. Windows native DACL evaluation and server share ACLs unverified |
+| ID / P1 | Separate numeric identifiers, opt-in OS resolution and scoped LDAPS/Kerberos adapter | Synthetic directory states/group cycles; actual AD/LDAP and Windows resolver NOT TESTED |
+| NET / P1 | Reuse established OS access, classify errors, preserve existing mappings, provide external authentication workflow | Alternate credential acquisition and direct SMB NOT SUPPORTED. Actual CIFS/NFS/UNC NOT TESTED |
+| INV / P1 | Stream listings and local SQLite, explicit partial handling, checkpoint reuse to a new destination, export from inventory | Native synthetic round trips, output authorization, comparison and resume |
+| HIST / P1 | Explicit saved observations, scope-compatible aggregate/file comparisons, conservative handling of missing observations | Local synthetic comparisons; redacted scopes cannot establish a compatible identified history |
+| QUOTA / P1 | Manual/imported limits and optional current-user filesystem query | Manual units and scope tested; actual enforced server quota and Windows quota provider unverified |
+| ADD-01/02/03 / P0 | Matched PDF/JSON evidence, detached verification, no source cleanup executor | Report tests cover integrity, tamper, partial and policy restrictions. Check visible evidence with an authorized reviewer |
+| ADD-04 / P1 | Aggregate Performance Summary from existing counters | Zero/partial and privacy tests; physical I/O throughput is unknown |
+| ADD-05 / P0 and P2 | Default link/reparse/placeholder boundaries, provider uncertainty | Mock placeholders and native Linux links; full sync topology deferred |
+| ADD-06 | Repository instructions, docs, tests, deterministic package verification | Follow the reproducible handover procedure below |
+| ADV, PDF-A / P2 | Backlog for hashing, external dependencies/usage evidence, costs, full storage topology and PDF/A | Deferred. No classification relies on these capabilities |
+
+## Recorded suite result
+
+The final local Linux suite ran 53 tests: 52 passed and one native Windows extended-path/Unicode/DACL fixture was skipped on this platform. Ruff static checks for syntax and undefined/unused names passed. The privacy checks include the separate offscreen GUI startup/shutdown, spawn and empty-profile assertions, offline report de-identification and restricted terminal output. The Windows provider mock and native Linux ACL checks exercise different evidence. An actual default ACL on a synthetic Linux directory was inherited by its child; the permission mask and source metadata were checked.
+
+## Test procedure
+
+```sh
+python -B -m unittest discover -s tests -v
+python -B tests/bench_stream.py
+python -B tests/bench_filesystem.py
+python -B scripts/package.py
+python -B scripts/package.py --verify-only
+```
+
+REV-01 through REV-03 exercise bounded wide, deep and fixed-shape traversal. REV-04/05 cover cooperative cancellation, stalled worker termination, process death and staged output. REV-06/07 cover maximal collapse, revisions and replacement evidence. REV-08 through REV-13 concern policy, lookup suppression, settings concurrency, write boundaries and literal treatment in reports. REV-14/15 concern actual renderer and GUI behavior. REV-16 requires a native Windows long-path/UNC test. Consult individual test names for the exact exercised cases. Linux GUI tests use Qt's offscreen platform. Mocked endpoints, unavailable providers and CI definitions do not constitute physical tests.
+
+## Engineering measurements
+
+The declared scale criteria were exact counts/bytes, one metadata call per generated file, bounded retained rows and no file-count-dependent rise in peak RSS after warm-up. GUI targets were p95 below 250 ms on a 100 ms heartbeat, no interval above one second and cancel display below 500 ms. Linux x86-64, Python 3.14.10, one worker; synthetic local data only. Storage cache was not flushed. Elapsed time includes process startup for the filesystem test. These observations are workload-specific.
+
+| Generated Quick records | Elapsed seconds | Process peak RSS (KiB) | Retained nodes |
+|---:|---:|---:|---:|
+| 10,000 (warm-up) | 0.014 | 28,268 | 1 |
+| 1,000,000 | 1.146 | 28,268 | 1 |
+| 10,000,000 | 11.251 | 28,268 | 1 |
+
+The generated adapter produces seven logical bytes per file with no source I/O. In-process measurement isolates the reducer. A separate native filesystem benchmark creates 100 subdirectories and 10,000 nine-byte files in temporary memory-backed storage. The baseline walk/stat took 0.0334 s. All modes returned 90,000 logical bytes, 101 retained nodes, 10,100 entry metadata calls and zero scan errors.
+
+| Native mode | Elapsed seconds | Files/s | Sampled peak child RSS (MiB) | Output bytes |
+|---|---:|---:|---:|---:|
+| Quick | .0804 | 124366 | 25.2 | 0 |
+| Inactivity | .0755 | 132524 | 26.4 | 0 |
+| Largest 100 | .0754 | 132703 | 26.6 | 0 |
+| Compatibility | .1426 | 70145 | 29.9 | 0 |
+| CSV | .1141 | 87604 | 30.1 | 268907 |
+| SQLite | .0929 | 107697 | 30.7 | 417792 |
+| ACL | .1256 | 79627 | 29.9 | 0 |
+| Lifecycle | .0832 | 120158 | 33.6 | 0 |
+
+An additional 100,000-file, 100-directory test passed the same exactness checks in all eight modes. The reference traversal took 0.2677 s, Quick took 0.2683 s, compatibility 0.9108 s and ACL 0.8096 s. SQLite occupied 5,414,912 bytes and CSV 2,788,907 bytes. Every mode made 100,100 entry metadata calls with zero scan errors.
+
+RSS for a short-lived spawned process is sampled and may miss the true peak. The offscreen native delayed scan ran at 20 entries/s. A measured 100 ms heartbeat had p95 101 ms and max 102 ms. The cancel control updated in under 1 ms; the job reached terminal state after 61 ms. Forced termination of a blocked synthetic worker is tested separately. No 30–90 minute network workload, production data or platform capacity guarantee is implied.
+
+The tested runtime included Python 3.14.10, PySide6 6.12.0, PyQt5 5.15.11 (Qt 5.15.15), Matplotlib 3.11.2, Plotly 7.2.0, ReportLab 5.1.2, pypdf 7.2.0, Jinja2 3.1.6, Pillow 13.0.0 and openpyxl 3.1.5. Primary desktop interaction tests used PySide6. A separate PyQt5 process scanned a synthetic directory and rendered the selected chart.
+
+Actual offline browser interaction is **NOT TESTED**. HTML parser tests verified embedded Plotly and zero external script/image references. Chromium startup was blocked by the sandbox, and the installed QtWebEngine QA backend could not load a compatible QtPositioning symbol. For the outstanding check, open a synthetic HTML report in an approved offline browser, inspect the bars and tooltips, click Reverse chart order twice and verify that the original values and order return. Neither acceptance tool is needed at application runtime.
+
+## Platform acceptance
+
+| Gate | Linux x86-64 | Windows 11 x64 | Raspberry Pi OS ARM64 | Institutional environment |
+|---|---|---|---|---|
+| Startup, CLI, synthetic scans and portable source | PASS locally | NOT TESTED | NOT TESTED | NOT TESTED |
+| GUI navigation and responsiveness | PASS offscreen | NOT TESTED | NOT TESTED | NOT TESTED |
+| Headless reports and synthetic decision evidence | PASS PDF/HTML generation; browser interaction NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED |
+| Network, share ACL and authentication | NOT TESTED on network | NOT TESTED | NOT TESTED | NOT TESTED |
+| Alternate authentication / direct SMB | NOT SUPPORTED | NOT SUPPORTED | NOT SUPPORTED | NOT SUPPORTED |
+| Active Directory against a real directory | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED |
+| Physical long-path and optical target behavior | Rule simulation only | NOT TESTED | NOT TESTED | NOT TESTED |
+
+Use a separately authorized native environment for each outstanding gate. Verify the detached ZIP hash; extract to a Unicode path with spaces and run doctor and scripts/smoke.py from a different directory. Open the GUI, test table/bar navigation and cancel a delayed synthetic scan. Generate an evidence bundle outside the fixture; verify it, alter a disposable copy and confirm verification fails. Check restricted file-list rejection. On Windows include long native paths and a specifically authorized UNC scope. On Raspberry Pi record actual lab314 binding, libraries, memory and results. For institutional use establish authorized scope, policy, retention and pre-existing access separately; check native ownership semantics, partial/error reporting and report usefulness with the responsible human reviewer.
+
+CI is prepared for Linux and Windows. Remote CI execution, native device acceptance, source license selection and publication are pending. No real credential, privileged installation or network-share setup is part of the synthetic procedure.
+
+## Handover
+
+From a fresh extracted package, discover the version and dependencies with doctor and run scripts/smoke.py. From the repository, read AGENTS.md, this matrix and architecture.md, then run a representative test via unittest discovery. The detailed user/CLI instructions, provider limits and evidence fields are in guide.md, optional-capabilities.md and reports.md.
+
+A fresh agent used repository documentation without prior discussion. It identified version 0.1.0 via doctor, ran all 16 core tests and the smoke test from a different working directory, verified a new evidence bundle and detected a modified copy. Invalid inventory output was rejected; the synthetic source contents and mtimes were preserved. This exercise also uncovered shell-output policy and offline export problems, subsequently covered by regression tests.
+
+The fresh agent also independently verified the detached checksum, extracted a 33-file package in a Unicode location, and checked that offline regeneration of identified evidence produced redacted PDF, JSON and manifest by default. File hashes for the installation tree and synthetic source were checked. The final package build reruns extraction and smoke validation after documentation changes.

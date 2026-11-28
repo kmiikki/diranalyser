@@ -1,0 +1,27 @@
+name: Portable source validation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: CI-only dependencies
+        run: python -m pip install PySide6 matplotlib reportlab pypdf plotly Jinja2 pillow openpyxl psutil
+      - name: Parse tracked Python
+        run: python -B -c "import ast, pathlib; [ast.parse(p.read_bytes(), filename=str(p)) for p in pathlib.Path('.').rglob('*.py')]"
+      - run: python -B -m unittest discover -s tests -v
+      - run: python -B scripts/package.py
+      - run: python -B scripts/package.py --verify-only

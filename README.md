@@ -1,0 +1,35 @@
+# Diranalyser
+
+Investigate where a directory tree consumes storage and which branches merit human review. A quick scan counts logical bytes, files and directories, with bounded directory detail. Optional analysis adds modification cutoffs, target compatibility, permissions, inventory and reports. Ordinary analysis reads metadata and keeps results in memory.
+
+## Run
+
+Extract the portable ZIP, activate your existing Python 3.14 environment and run the entry script. Use the path to the extracted script when working from another directory. Qt is optional for the CLI. The desktop client selects PySide6 first and can use an existing PyQt5 installation. Run the diagnostic to see local capabilities.
+
+```sh
+python diranalyser.py doctor
+python diranalyser.py gui
+python diranalyser.py cli
+python diranalyser.py scan "./Synthetic tree" --inactive 5y --largest-files 10
+python diranalyser.py scan "./Synthetic tree" --format evidence --output "./Approved outputs"
+python diranalyser.py scan "./Synthetic tree" --report performance --format json --output "./Approved outputs/performance.json"
+python diranalyser.py verify "./Approved outputs/decision-REPORT-ID"
+```
+
+Create the approved output directory separately. Each evidence export gets its own directory and report ID. Scan only authorized sources. Default durable views redact names. File listings require an explicit destination and permission under the effective policy. Refer to [the operator guide](docs/guide.md), [optional capabilities](docs/optional-capabilities.md) and [report evidence](docs/reports.md).
+
+## Acceptance and development
+
+From the repository root, run the following with the same Python environment. The ZIP has its own smoke test. It contains neither a Python interpreter nor development dependencies.
+
+```sh
+python -B -m unittest discover -s tests -v
+python -B tests/bench_stream.py
+python -B tests/bench_filesystem.py
+python -B scripts/package.py
+python -B scripts/package.py --verify-only
+```
+
+The package command verifies the allowlist, builds the versioned ZIP and detached SHA-256 file under `dist/`, extracts to a temporary Unicode path and runs the application from another working directory. In an extracted distribution run `python -B scripts/smoke.py`. See [architecture and decisions](docs/architecture.md) and [requirements and platform acceptance](docs/acceptance.md) for the implementation boundary, synthetic evidence, open gates and handover procedure.
+
+This is a local acceptance build. Publication and source licensing require maintainer approval. The application supports human decisions. Retention authority, execution, verification and the deletion record belong to an external process.

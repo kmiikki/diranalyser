@@ -1,0 +1,15 @@
+[project]
+name = "diranalyser"
+description = "Read-only storage analysis and cleanup decision support"
+dynamic = ["version"]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.8"]
+reports = ["matplotlib", "reportlab", "plotly", "Jinja2", "openpyxl", "pillow"]
+directory = ["ldap3", "gssapi"]
+development = ["pypdf", "psutil"]
+
+[tool.setuptools.dynamic]
+version = {attr = "diranalyser_core.__version__"}
