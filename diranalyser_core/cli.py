@@ -114,8 +114,17 @@ def parser():
         "--exact-csv", action="store_true", help="Preserve literal path fields for machine processing"
     )
     scan.add_argument("--projected-root", help="Simulated target root (no destination access)")
-    scan.add_argument("--acl", action="store_true", help="Read native ownership and permissions")
-    scan.add_argument("--identity", action="store_true", help="Authorize OS principal-name lookup")
+    scan.add_argument(
+        "--acl",
+        action="store_true",
+        help="Read native ownership and permissions; OS names default on and may use network services",
+    )
+    scan.add_argument(
+        "--identity",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Resolve OS names during permission analysis (may contact directory services); --no-identity uses native IDs",
+    )
     scan.add_argument(
         "--alternate-auth", action="store_true", help="Check alternate connection availability"
     )
@@ -351,8 +360,10 @@ def make_request(args, policy, settings):
         "excludes": tuple(args.exclude),
         "compatibility": args.compatibility,
         "projected_root": args.projected_root,
-        "acl": args.acl or args.identity or args.directory_service,
-        "identity": args.identity,
+        "acl": bool(args.acl or args.identity or args.directory_service),
+        "identity": args.identity
+        if args.identity is not None
+        else bool(args.acl and settings.values["resolve_os_names"] and policy.identity),
         "directory_service": args.directory_service,
         "quota_bytes": quota,
         "sink": sink or None,

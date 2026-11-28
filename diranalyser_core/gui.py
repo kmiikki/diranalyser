@@ -26,7 +26,8 @@ else:
     Signal, Shortcut = C.pyqtSignal, W.QShortcut
 
 from .output import filename, friendly_error, output_directory, publication_risk, validate_directory
-from .report_renderer import local_time
+from .report_renderer import local_time, lookup_description
+from . import permission_display as pd
 from .cli import UNITS, size
 from .model import ScanRequest
 from .policy import literal, load_policy
@@ -63,6 +64,17 @@ def combo(items):
     widget = W.QComboBox()
     widget.addItems(items)
     return widget
+
+
+class SizeItem(W.QTableWidgetItem):
+    def __init__(self, amount):
+        super().__init__()
+        self.amount = amount
+
+    def __lt__(self, other):
+        if isinstance(other, SizeItem):
+            return self.amount < other.amount
+        return super().__lt__(other)
 
 
 class Coordinator(C.QThread):
@@ -1047,7 +1059,7 @@ class Window(W.QMainWindow):
         self.dist_order = combo(["Category order", "Largest value first"])
         self.dist_scale = combo(["Linear", "Log"])
         self.permission_view = combo(
-            ["Summary", "Owners", "Groups", "Permissions", "Account status", "Unresolved identities"]
+            ["Permissions", "Summary", "Owners", "Groups", "Account status", "Unresolved identities"]
         )
         self.ldap_setup = button("Provider settings…", self.provider_settings)
         for control in (
@@ -1086,6 +1098,16 @@ class Window(W.QMainWindow):
             self.ldap_setup,
         ):
             parameters.addWidget(widget)
+        perm_tools = W.QHBoxLayout()
+        self.permission_filter = W.QLineEdit()
+        self.permission_filter.setPlaceholderText("Filter by name or native identifier")
+        self.permission_filter.textChanged.connect(self.show_findings)
+        self.column_button = button("Select columns…", self.select_permission_columns)
+        perm_tools.addWidget(self.permission_filter)
+        perm_tools.addStretch()
+        perm_tools.addWidget(self.column_button)
+        findbox.addLayout(perm_tools)
+        self.column_scope = None
         self.find_note = label()
         self.find_note.setWordWrap(True)
         findbox.addWidget(self.find_note)
@@ -1289,7 +1311,7 @@ class Window(W.QMainWindow):
         self.analysis_selection.clear()
         self.project_root.clear()
         self.keep_acl.setChecked(False)
-        self.os_identity.setChecked(False)
+        self.permission_filter.clear()
         self.enrichment.setChecked(False)
         self.notice(
             "Policy active. Session observations cleared. Previously exported files remain in their chosen destinations."
@@ -1386,6 +1408,7 @@ class Window(W.QMainWindow):
                     "identity": self.os_identity,
                     "directory_service": self.enrichment,
                 }[key]
+                checks[key].setChecked(control.isChecked())
                 checks[key].setEnabled(control.isEnabled())
                 checks[key].setToolTip(control.toolTip())
             form.addRow(checks[key])
@@ -1413,11 +1436,11 @@ class Window(W.QMainWindow):
                 data.update((k, True) for k, w in checks.items() if w.isChecked())
                 data.setdefault("options", dict(self.options.get("options", {})))
                 self.options = data
-                self.keep_acl.setChecked(
-                    bool(data.get("acl") or data.get("identity") or data.get("directory_service"))
-                )
+                self.keep_acl.setChecked(bool(data.get("acl") or data.get("directory_service")))
                 self.os_identity.setChecked(bool(data.get("identity")))
                 self.enrichment.setChecked(bool(data.get("directory_service")))
+                if not self.keep_acl.isChecked():
+                    self.permission_selection(False)
                 if data.get("compatibility"):
                     self.compat_profile.setCurrentText(data["compatibility"])
                     self.project_root.setText(data.get("projected_root", ""))
@@ -1554,7 +1577,7 @@ class Window(W.QMainWindow):
         if self.keep_acl.isChecked() or advanced and mode == "Permissions and identity":
             opts.update(
                 acl=True,
-                identity=self.os_identity.isChecked(),
+                identity=self.policy.identity and self.os_identity.isChecked(),
                 directory_service=self.enrichment.isChecked(),
             )
             extra["acl_scope"] = self.acl_scope.currentText()
@@ -2114,48 +2137,128 @@ class Window(W.QMainWindow):
                 return
             dialog = W.QDialog(self)
             dialog.setWindowTitle("Observed native permission detail")
-            dialog.resize(840, 540)
+            dialog.resize(900, min(680, self.screen().availableGeometry().height() - 70))
             layout = W.QVBoxLayout(dialog)
             layout.addWidget(label(literal(result["root"]) + " · " + view))
             objects = W.QListWidget()
             for row in found:
-                objects.addItem(literal(row.get("path", "Account observation")))
-            objects.setMaximumHeight(120)
+                objects.addItem(
+                    literal(Path(result["root"], row["path"]))
+                    if "path" in row
+                    else "Account observation"
+                )
+            objects.setMaximumHeight(45 if len(found) <= 1 else 100)
             layout.addWidget(objects)
-            detail = W.QPlainTextEdit()
-            detail.setReadOnly(True)
+            summary = label()
+            summary.setWordWrap(True)
+            summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            layout.addWidget(summary)
+            tabs = W.QTabWidget()
+            layout.addWidget(tabs)
 
             def show(i):
-                if 0 <= i < len(found):
-                    record = found[i]
-                    descriptor = record.get("descriptor")
-                    if descriptor:
-                        lines = [
-                            f"{record['kind'].title()}  {literal(record['path'])}",
-                            f"Owner: {descriptor.get('owner', 'Unknown')}    Group: {descriptor.get('group', 'Unknown')}",
-                            f"Provider: {descriptor.get('provider', 'unknown')}    Status: {descriptor['status']}",
-                        ]
-                        if "mode" in descriptor:
-                            lines.append(f"POSIX mode: {descriptor['mode']:#06o}")
-                        for field in ("access_acl", "default_acl", "aces"):
-                            if field in descriptor:
-                                lines.append(field.replace("_", " ").upper())
-                                lines.extend(
-                                    "  " + "  ".join(f"{k}={v}" for k, v in ace.items())
-                                    for ace in descriptor[field]
+                while tabs.count():
+                    page = tabs.widget(0)
+                    tabs.removeTab(0)
+                    page.deleteLater()
+                if not 0 <= i < len(found):
+                    return
+                record = found[i]
+                desc = record.get("descriptor", {})
+                entries = record.get("identities", [record] if "type" in record else [])
+                index = pd.identity_index(entries)
+                lines = []
+                if desc:
+                    lines.append(
+                        f"{record['kind'].title()} · {literal(Path(result['root'], record['path']))}"
+                    )
+                    for role, kind in (("Owner", "user"), ("Group", "group")):
+                        identifier = desc.get(role.lower())
+                        lines.append(
+                            f"{role}: {literal(pd.observed_name(kind, identifier, index))}   ·   Native ID: {literal(identifier) if identifier is not None else 'Unavailable'}"
+                        )
+                    if "mode" in desc:
+                        lines.append(
+                            f"POSIX permissions: {pd.mode_text(desc['mode'])} ({pd.mode_octal(desc['mode'])})"
+                        )
+                    if "dacl" in desc:
+                        lines.append("DACL: " + pd.dacl_text(desc))
+                    if "descriptor_control" in desc:
+                        control = desc["descriptor_control"]
+                        lines.append(
+                            f"DACL protected: {'Yes' if control & 0x1000 else 'No'} · Descriptor control: 0x{control:04X}"
+                        )
+                    lines.append(
+                        f"Native status: {pd.status_text(desc.get('status'))} · Provider: {desc.get('provider', 'Unknown')} · Effective access: Unknown"
+                    )
+                else:
+                    lines.append(literal(pd.principal(record["type"], record["id"], record)))
+                summary.setText("\n".join(lines))
+                for title, columns, rows in pd.native_tables(desc, index):
+                    table = W.QTableWidget(len(rows), len(columns))
+                    table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
+                    table.verticalHeader().hide()
+                    table.setHorizontalHeaderLabels(columns)
+                    for r, values in enumerate(rows):
+                        for c, value in enumerate(values):
+                            table.setItem(
+                                r, c, W.QTableWidgetItem(literal(value) if value is not None else "—")
+                            )
+                    table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+                    def copy_menu(pos, t=table):
+                        cell = t.itemAt(pos)
+                        if cell:
+                            menu = W.QMenu(t)
+                            menu.addAction(
+                                "Copy cell", lambda: W.QApplication.clipboard().setText(cell.text())
+                            )
+                            menu.exec(t.viewport().mapToGlobal(pos))
+
+                    table.customContextMenuRequested.connect(copy_menu)
+                    table.resizeColumnsToContents()
+                    page = W.QWidget()
+                    page_box = W.QVBoxLayout(page)
+                    if "aces" in desc:
+                        self.apply_permission_columns(table, ("windows", "ACE"))
+                        page_box.addWidget(
+                            button(
+                                "Select columns…",
+                                lambda _, t=table: self.select_permission_columns(
+                                    table=t, scope=("windows", "ACE")
+                                ),
+                            )
+                        )
+                    page_box.addWidget(table)
+                    tabs.addTab(page, title)
+                facts = W.QPlainTextEdit()
+                facts.setReadOnly(True)
+                facts.setPlainText(
+                    "\n\n".join(
+                        literal(pd.principal(entry["type"], entry["id"], entry))
+                        + f" · {entry['type']} {entry['id']}\n"
+                        + literal(
+                            lookup_description(
+                                json.dumps(
+                                    {k: v for k, v in entry.items() if k not in ("id", "type", "name")}
                                 )
-                        lines += [
-                            "",
-                            "Full native record",
-                            json.dumps(record, indent=2, ensure_ascii=False),
-                        ]
-                        detail.setPlainText("\n".join(lines))
-                    else:
-                        detail.setPlainText(json.dumps(record, indent=2, ensure_ascii=False))
+                            )
+                        )
+                        for entry in entries
+                    )
+                    or "No identity observations retained."
+                )
+                tabs.addTab(facts, "Identity lookup")
 
             objects.currentRowChanged.connect(show)
             objects.setCurrentRow(0)
-            layout.addWidget(detail)
+
+            def copy_json():
+                i = objects.currentRow()
+                if 0 <= i < len(found):
+                    W.QApplication.clipboard().setText(json.dumps(found[i], indent=2, ensure_ascii=True))
+
+            layout.addWidget(button("Copy technical JSON", copy_json))
 
             def associated_menu(pos):
                 item = objects.itemAt(pos)
@@ -2241,6 +2344,14 @@ class Window(W.QMainWindow):
         from .findings import DISTRIBUTIONS, PATH_MODES, categories, exact_bytes, group_filter
 
         mode = self.find_view.currentText()
+        permission_mode = mode == "Permissions and identity" and self.named_display() and self.policy.acl
+        self.permission_filter.setVisible(
+            permission_mode and self.permission_view.currentText() in ("Owners", "Groups")
+        )
+        self.column_button.setVisible(
+            permission_mode and self.permission_view.currentText() != "Summary"
+        )
+        self.column_scope = None
         rank_mode = mode.startswith(("Largest", "Longest"))
         size_mode = mode in ("Largest directories", "Largest files", "Inactivity")
         for w, on in (
@@ -2299,8 +2410,8 @@ class Window(W.QMainWindow):
             self.enrichment.setChecked(False)
         self.enrichment.setToolTip(reason or "Explicit lookup with existing Kerberos credentials")
         self.os_identity.setToolTip(
-            "Explicit OS name resolution"
-            if self.policy.identity
+            "When ownership or ACL analysis is selected, OS name resolution may contact network directory services."
+            if self.policy.identity and self.policy.acl
             else "Identity lookup restricted by policy"
         )
         self.chart_scroll.hide()
@@ -2359,6 +2470,7 @@ class Window(W.QMainWindow):
             self.details.setPlainText(json.dumps(view, ensure_ascii=True, indent=2))
             return
         self.details.clear()
+        sort_bytes = []
         headings = ("Metric", "Value")
         rows = []
         keys = []
@@ -2513,85 +2625,24 @@ class Window(W.QMainWindow):
                 self.find_note.setText(
                     "Identifying permission details disabled by policy or pseudonymisation."
                 )
-            elif view in ("Owners", "Groups"):
-                role = "owner" if view == "Owners" else "group"
-                headings = (
-                    "Name",
-                    "UID / GID / SID",
-                    "Directories",
-                    "Regular files",
-                    "Owned logical size",
-                )
-                for entry in perm.get("ownership", {}).get(role, []):
-                    keys.append(entry["id"])
-                    rows.append(
-                        (
-                            entry["identity"].get("name", "Name not resolved"),
-                            str(entry["id"]),
-                            entry["directories"],
-                            entry["files"],
-                            size(entry["logical_bytes"], self.unit.currentText()),
-                        )
-                    )
-            elif view == "Permissions":
-                headings = (
-                    "Observed path",
-                    "Kind",
-                    "Owner ID",
-                    "Group ID",
-                    "Mode / DACL",
-                    "Native status",
-                )
-                for entry in perm.get("details", []):
-                    desc = entry["descriptor"]
-                    keys.append(entry["path"])
-                    rows.append(
-                        (
-                            entry["path"],
-                            entry.get("kind", ""),
-                            str(desc.get("owner", "—")),
-                            str(desc.get("group", "—")),
-                            oct(desc["mode"]) if "mode" in desc else f"{len(desc.get('aces', []))} ACEs",
-                            desc["status"],
-                        )
-                    )
             else:
-                headings = (
-                    "Identifier",
-                    "Kind",
-                    "Account name",
-                    "Resolution",
-                    "Account state",
-                    "Disabled",
-                    "Expired",
-                    "Lookup time (local)",
-                )
-                for i, entry in enumerate(perm.get("accounts", [])):
-                    if view == "Unresolved identities" and not any(
-                        entry.get(k)
-                        in ("UNRESOLVED", "NOT_FOUND_IN_SCOPE", "PROVIDER_UNAVAILABLE", "BUDGET_LIMIT")
-                        for k in ("enrichment", "resolution")
-                    ):
-                        continue
-                    account = entry.get("account", {})
-                    keys.append(i)
-                    rows.append(
-                        (
-                            str(entry["id"]),
-                            account.get("account_type", entry["type"]),
-                            entry.get("name") or account.get("name", "—"),
-                            entry["resolution"],
-                            "Group"
-                            if entry["type"] == "group" or account.get("account_type") == "group"
-                            else entry["enrichment"],
-                            account.get("disabled"),
-                            account.get("expired"),
-                            local_time(entry.get("time")),
-                        )
-                    )
+                platform = pd.platform_of(perm, "windows" if os.name == "nt" else "posix")
+                self.column_scope = (platform, view)
+                headings, _ = pd.layout(platform, view)
+                for key, cells, amount in pd.permission_rows(
+                    perm,
+                    platform,
+                    view,
+                    self.permission_filter.text().casefold(),
+                    lambda n: size(n, self.unit.currentText()),
+                    local_time,
+                ):
+                    keys.append(key)
+                    rows.append(cells)
+                    sort_bytes.append(amount)
             if perm and named:
                 self.find_note.setText(
-                    f"Scope: {perm['scope']} · Root included · {perm['objects_checked']} checked · {len(perm['details'])} native rows retained · {perm.get('provider', '')} · Effective access unknown. Double-click for retained detail."
+                    f"Scope: {perm['scope']} · Root included · {perm['objects_checked']} checked · {len(perm['details'])} native rows retained · Directory service: {perm.get('provider', '')} · Effective access unknown. Double-click for retained detail."
                 )
         elif mode == "File listing":
             receipt = result.get("listing_receipt")
@@ -2768,7 +2819,11 @@ class Window(W.QMainWindow):
         table.setRowCount(len(rows))
         for i, values in enumerate(rows):
             for j, value in enumerate(values):
-                item = W.QTableWidgetItem()
+                item = (
+                    SizeItem(sort_bytes[i])
+                    if j == 3 and sort_bytes and sort_bytes[i] is not None
+                    else W.QTableWidgetItem()
+                )
                 item.setData(
                     READ,
                     value
@@ -2779,12 +2834,47 @@ class Window(W.QMainWindow):
                 )
                 if j == 0:
                     item.setData(ROLE, keys[i] if i < len(keys) else str(value))
+                if j == 0 or self.column_scope:
                     item.setToolTip("<p>" + html.escape(literal(value)) + "</p>")
                 table.setItem(i, j, item)
+        for j in range(len(headings)):
+            table.setColumnHidden(j, False)
+        if self.column_scope:
+            self.apply_permission_columns(table, self.column_scope)
         table.resizeColumnsToContents()
         table.horizontalHeader().setSectionResizeMode(0, W.QHeaderView.ResizeMode.Stretch)
         table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         table.setSortingEnabled(True)
+
+    def apply_permission_columns(self, table, scope):
+        columns, defaults = pd.layout(*scope)
+        visible = self.settings.values["permission_columns"].get("/".join(scope), defaults)
+        for j, name in enumerate(columns):
+            table.setColumnHidden(j, name not in visible)
+
+    def select_permission_columns(self, checked=False, *, table=None, scope=None):
+        table = self.find_table if table is None else table
+        scope = scope or self.column_scope
+        if not scope or not self.named_display() or not self.policy.acl:
+            return
+        dialog = W.QDialog(table)
+        dialog.setWindowTitle("Select columns")
+        box = W.QVBoxLayout(dialog)
+        columns, defaults = pd.layout(*scope)
+        checks = []
+        for i, name in enumerate(columns):
+            check = W.QCheckBox(name)
+            check.setChecked(not table.isColumnHidden(i))
+            check.setEnabled(i != 0)
+            box.addWidget(check)
+            checks.append(check)
+        box.addWidget(button("Apply", dialog.accept))
+        if dialog.exec():
+            visible = [c.text() for c in checks if c.isChecked()]
+            choices = self.settings.values["permission_columns"].copy()
+            choices["/".join(scope)] = visible
+            self.settings.values["permission_columns"] = choices
+            self.apply_permission_columns(table, scope)
 
     def quota_text(self, amount):
         limit = self.settings.values["manual_quota"]
@@ -2857,8 +2947,12 @@ class Window(W.QMainWindow):
             and not self.policy.file_findings
         ):
             return
-        if mode == "Permissions and identity" and self.permission_view.currentText() != "Permissions":
-            return
+        if mode == "Permissions and identity" and self.policy.acl:
+            if self.permission_view.currentText() != "Permissions":
+                menu = W.QMenu(self)
+                menu.addAction("Copy cell", lambda: W.QApplication.clipboard().setText(item.text()))
+                menu.exec(self.find_table.viewport().mapToGlobal(pos))
+                return
         if not (
             mode.startswith(("Largest", "Longest"))
             or "compatibility" in mode.lower()
@@ -2880,7 +2974,8 @@ class Window(W.QMainWindow):
         path = Path(result["root"], key)
         menu = W.QMenu(self)
         if mode == "Permissions and identity":
-            directory = self.find_table.item(item.row(), 1).text() == "directory"
+            menu.addAction("Copy cell", lambda: W.QApplication.clipboard().setText(item.text()))
+            directory = self.find_table.item(item.row(), 1).text().lower() == "directory"
         elif mode.startswith("Longest"):
             stats = result.get("extensions", {}).get("path_statistics", {})
             directory = any(
@@ -2922,7 +3017,7 @@ class Window(W.QMainWindow):
             ("Refresh selected directory", {}),
             ("Find largest files", {"largest_files": 25}),
             ("Review inactivity", {"inactive": "5y"}),
-            ("Inspect permissions", {"acl": True}),
+            ("Inspect permissions", self.collection_options("Permissions and identity", advanced=True)),
             ("Check compatibility", {"compatibility": "windows-legacy"}),
         ):
             menu.addAction(title, lambda checked=False, opts=opts: investigate(**opts))
@@ -2935,6 +3030,9 @@ class Window(W.QMainWindow):
         return self.named_display() and self.policy.identified_reports
 
     def apply_preferences(self):
+        self.os_identity.setChecked(
+            self.settings.values["resolve_os_names"] and self.policy.identity and self.policy.acl
+        )
         self.timestamps.setChecked(self.settings.values["extended_listing"])
         values = self.settings.values
         self.exp_profile.setCurrentIndex(self.exp_profile.findData(values["report_profile"]))
@@ -3344,6 +3442,8 @@ class Window(W.QMainWindow):
             self.close()
 
     def persist_display(self):
+        if self.policy.acl and self.policy.identity:
+            self.settings.values["resolve_os_names"] = self.os_identity.isChecked()
         for key in ("aggregation_depth", "largest_files", "rate_limit"):
             if key in self.options:
                 self.settings.values[key] = self.options[key]

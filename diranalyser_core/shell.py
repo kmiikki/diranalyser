@@ -10,9 +10,10 @@ from .presentation import directory_rows
 from .session import Session
 
 HELP = """scan PATH | refresh | pwd | ls | open ID | cd NAME | up | summary
-largest files N | largest dirs N | inactive AGE | permissions | compatibility PROFILE
+largest files N | largest dirs N | inactive AGE | permissions [--no-identity|--identity] | compatibility PROFILE
 quota BYTES | report pdf|html|evidence|json|csv|xlsx|svg DESTINATION
 policy FILE (tighten and clear session) | settings | load FILE | reload | defaults | save | save-as FILE | help | exit
+Permission analysis resolves OS names by default and may contact directory services.
 Quote names containing spaces. Backslashes inside quoted Windows paths are literal."""
 
 
@@ -188,9 +189,36 @@ class Browser:
         elif action == "inactive" and len(p) == 1:
             self.scan(inactive=p[0])
             self._details("candidates")
-        elif action == "permissions":
-            self.scan(acl=True)
+        elif action == "permissions" and p in ([], ["--identity"], ["--no-identity"]):
+            resolve = (
+                p == ["--identity"]
+                if p
+                else self.settings.values["resolve_os_names"] and self.policy.identity
+            )
+            self.scan(acl=True, identity=resolve)
             self._details("extensions")
+            if (
+                self.result
+                and self.policy.acl
+                and self.policy.identifiers
+                and not self.settings.values["pseudonymise"]
+            ):
+                from .permission_display import principal
+
+                perm = self.result.get("extensions", {}).get("permissions", {})
+                for role, entries in perm.get("ownership", {}).items():
+                    print(role.title(), "| Directories | Files | Logical size")
+                    for row in entries:
+                        name = principal(
+                            "user" if role == "owner" else "group", row["id"], row["identity"]
+                        )
+                        print(
+                            printable(name),
+                            row["directories"],
+                            row["files"],
+                            size(row["logical_bytes"], display_unit(self.settings)),
+                            sep=" | ",
+                        )
         elif action == "compatibility" and len(p) == 1:
             self.scan(compatibility=p[0])
             self._details("extensions")

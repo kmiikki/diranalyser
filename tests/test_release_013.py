@@ -204,7 +204,7 @@ class Ownership(Fixture):
         self.assertEqual(owners[320]["identity"]["enrichment"], "NOT_FOUND_IN_SCOPE")
 
     def test_projections_and_saved_evidence_restrictions(self):
-        result = scan(self.request(acl=True))
+        result = scan(self.request(acl=True, identity=False))
         result["extensions"]["permissions"] = self.observed()
         result["features"]["identity"] = True
         views = {
@@ -233,7 +233,7 @@ class Ownership(Fixture):
             self.assertNotIn("identity_owned_expired_objects", view["additional_findings"])
 
     def test_principal_and_descriptor_caps_disclose_omissions(self):
-        p = Permissions(self.request(acl=True, options={"acl_scope": "all"}))
+        p = Permissions(self.request(acl=True, identity=False, options={"acl_scope": "all"}))
         with patch("diranalyser_core.permissions.native_descriptor", side_effect=self.descriptor):
             for i in range(300):
                 p.observe(str(i), str(i), SimpleNamespace(st_uid=10000 + i, st_size=7), "file")
@@ -251,7 +251,7 @@ class Ownership(Fixture):
             patch("diranalyser_core.permissions.native_descriptor", side_effect=self.descriptor),
             patch("diranalyser_core.permissions.resolve_identifier") as resolve,
         ):
-            p = Permissions(self.request(acl=True))
+            p = Permissions(self.request(acl=True, identity=False))
             p.observe(".", ".", SimpleNamespace(st_uid=310, st_size=0), "directory")
             resolve.assert_not_called()
             self.assertEqual(p.result()["ownership"]["owner"][0]["id"], 310)

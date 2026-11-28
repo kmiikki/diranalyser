@@ -10,6 +10,12 @@ import sys
 from pathlib import Path
 
 
+if __package__:
+    from . import permission_display as pd
+else:  # Executed directly by the isolated report worker.
+    import permission_display as pd
+
+
 def formatted(value):
     if value is None:
         return "Unavailable"
@@ -65,7 +71,14 @@ def lookup_description(raw):
                 yield from entries(val)
             elif val is not None:
                 when = key in ("time", "queried_at") or key.endswith("_utc")
-                yield f"{heading(key)}: {local_time(val) if when else formatted(val)}"
+                display = (
+                    local_time(val)
+                    if when
+                    else pd.status_text(val)
+                    if key in ("resolution", "enrichment", "status")
+                    else formatted(val)
+                )
+                yield f"{heading(key)}: {display}"
 
     return " · ".join(entries(facts)) or "No lookup detail"
 
@@ -131,6 +144,10 @@ def criteria_text(criteria):
 
 def heading(key):
     return {
+        "time": "Lookup time (local)",
+        "queried_at": "Provider query (local)",
+        "expires_utc": "Account expiry (local)",
+        "approximate_account_logon_utc": "Approximate account logon (local)",
         "scanner_peak_bytes": "Scanner peak memory",
         "application_peak_bytes": "Application peak memory",
         "elapsed_seconds_per_object": "Average elapsed time per object",
@@ -158,6 +175,109 @@ def items(view):
 
     for key, value in view.items():
         yield from flatten("Observation", key, value)
+
+
+def permission_sections(view):
+    """Render bounded, policy-projected records identically for PDF and HTML."""
+
+    def unpack(raw):
+        try:
+            value = json.loads(raw)
+            return value if isinstance(value, dict) else {}
+        except TypeError, ValueError, RecursionError:
+            return {}
+
+    index = {}
+    technical = view["profile"] == "technical"
+    for role in ("owner", "group"):
+        records = [r for r in view.get("principal_summaries", []) if r["role"] == role]
+        if not records:
+            continue
+        rows = []
+        for row in records:
+            kind = "user" if role == "owner" else "group"
+            facts = unpack(row["lookup"])
+            identifier = row["identifier"]
+            index[kind, identifier] = facts
+            name = pd.principal(kind, identifier, facts)
+            cells = [
+                name,
+                row["directories"],
+                row["files"],
+                human_size(row["logical_bytes"]),
+                ", ".join(row["objects"]),
+            ]
+            if technical:
+                cells.insert(1, identifier)
+            else:
+                account = facts.get("account", {})
+                states = [facts.get("resolution", "NOT_CHECKED"), facts.get("enrichment", "NOT_CHECKED")]
+                if account.get("expired") is True and "EXPIRED" not in states:
+                    states.append("EXPIRED")
+                cells.append(" / ".join(pd.status_text(s) for s in states))
+            rows.append(cells)
+        columns = [role.title(), "Directories", "Files", "Logical size", "Observed objects"]
+        if technical:
+            columns.insert(1, "Native ID")
+        else:
+            columns.append("Resolution / account status")
+        yield role.title() + " observations", columns, rows
+    identities = []
+    for kind, identifier, raw in view.get("identity_evidence", []):
+        facts = unpack(raw)
+        index[kind, identifier] = facts
+        if len(identities) < 24:
+            identities.append(
+                (
+                    pd.principal(kind, identifier, facts),
+                    kind,
+                    identifier,
+                    shorten(lookup_description(raw), 950),
+                )
+            )
+    if identities:
+        yield (
+            "Identity lookups · bounded technical evidence",
+            ("Principal", "Kind", "Native ID", "Observed lookup facts"),
+            identities,
+        )
+    seen = set()
+    for record in view.get("native_permissions", []):
+        raw = record["descriptor"]
+        if raw in seen or len(seen) >= 8:
+            continue
+        seen.add(raw)
+        desc = unpack(raw)
+        caption = "Native permissions · " + shorten(record["label"], 160)
+        if not desc:
+            yield caption, ("Evidence",), [("Native descriptor unavailable or truncated",)]
+            continue
+        fields = []
+        for role, kind in (("owner", "user"), ("group", "group")):
+            identifier = desc.get(role)
+            if identifier is not None:
+                fields.append((role.title(), pd.observed_name(kind, identifier, index), identifier))
+        fields.extend(
+            [
+                ("Native status", desc.get("status", "Unknown"), desc.get("provider", "Unknown")),
+                ("Effective access", "Unknown", "Configured observations only"),
+            ]
+        )
+        if "mode" in desc:
+            fields.append(("POSIX permissions", pd.mode_text(desc["mode"]), pd.mode_octal(desc["mode"])))
+        if "dacl" in desc:
+            fields.append(("DACL", pd.dacl_text(desc), desc["dacl"]))
+        if "descriptor_control" in desc:
+            control = desc["descriptor_control"]
+            fields.append(
+                ("DACL protected", formatted(bool(control & 0x1000)), f"Control 0x{control:04X}")
+            )
+        if record["capped"]:
+            fields.append(("Coverage", "Descriptor shortened", "Ordered prefix only"))
+        yield caption, ("Field", "Observation", "Native value / context"), fields
+        for title, columns, rows in pd.native_tables(desc, index):
+            if rows:
+                yield title, columns, rows
 
 
 def chart_data(view, kind):
@@ -638,6 +758,9 @@ def pdf_file(v, path):
                 ownership += f" Retained owners: {summary_metrics['permissions_owner_count_retained']:,}. Retained groups: {summary_metrics['permissions_group_count_retained']:,}."
             for state in ("disabled", "expired", "unresolved"):
                 key = "identity_owned_" + state
+                distinct = summary_metrics.get("identity_unique_" + state)
+                if distinct is not None:
+                    ownership += f" {state.title()} distinct {'principals' if state == 'unresolved' else 'accounts'} observed: {distinct:,}."
                 if key + "_objects" in summary_metrics:
                     ownership += f" {state.title()} owner findings: {summary_metrics[key + '_objects']:,} objects ({human_size(summary_metrics[key + '_logical_bytes'])})."
             story.append(p(ownership))
@@ -959,69 +1082,25 @@ def pdf_file(v, path):
                     "small",
                 )
             )
-        if v.get("principal_summaries"):
-            for role in ("owner", "group"):
-                records = [r for r in v["principal_summaries"] if r["role"] == role]
-                if records:
-                    story.append(p(role.title() + " observations", "h"))
-                    story.append(
-                        table(
-                            [
-                                (
-                                    "Identifier",
-                                    "Directories",
-                                    "Files",
-                                    "Logical size",
-                                    "Observed objects / lookup",
-                                )
-                            ]
-                            + [
-                                (
-                                    r["identifier"],
-                                    r["directories"],
-                                    r["files"],
-                                    human_size(r["logical_bytes"]),
-                                    ", ".join(r["objects"])
-                                    + " "
-                                    + shorten(
-                                        lookup_description(r["lookup"]),
-                                        600 if v["profile"] == "technical" else 180,
-                                    ),
-                                )
-                                for r in records
-                            ],
-                            [width * 0.14, width * 0.12, width * 0.10, width * 0.14, width * 0.50],
-                        )
-                    )
-        if v.get("identity_evidence"):
-            story.append(p("Identity lookups · bounded technical evidence", "h"))
-            story.append(
-                table(
-                    [("Principal", "Identifier", "Lookup facts")]
-                    + [
-                        (role, identifier, shorten(lookup_description(facts), 950))
-                        for role, identifier, facts in v["identity_evidence"]
-                    ],
-                    [width * 0.12, width * 0.14, width * 0.74],
-                )
-            )
         if v.get("native_permissions"):
-            story.append(p("Native permissions · bounded technical detail", "h"))
-            rows = [("Object", "Native descriptor (bounded)")]
-            seen = set()
-            for row in v["native_permissions"]:
-                if row["descriptor"] not in seen:
-                    seen.add(row["descriptor"])
-                    rows.append((shorten(row["label"], 200), shorten(row["descriptor"], 1400)))
-                if len(rows) == 9:
-                    break
             story.append(
                 p(
-                    f"Representative native descriptors from {len(v['native_permissions'])} authorized object records. Repeated descriptors are shown once.",
+                    "Representative evidence shows up to eight distinct native descriptors and the first 24 lookup records. Repeated descriptors share a table. Full retained records are available in the authorized technical JSON.",
                     "small",
                 )
             )
-            story.append(table(rows, [width * 0.3, width * 0.7]))
+        for title, columns, rows in permission_sections(v):
+            widths = {
+                "Observed objects": 2.2,
+                "Principal": 1.6,
+                "Observed lookup facts": 4.2,
+                "Observation": 1.8,
+                "Native value / context": 1.6,
+                "Configured rights": 2.1,
+            }
+            weights = [widths.get(c, 1) for c in columns]
+            story.append(p(title, "h"))
+            story.append(table([columns, *rows], [width * w / sum(weights) for w in weights]))
     doc.build(story)
     marker = f"%Diranalyser {v['report_id']} {v['result_id']} {v['revision']}\n".encode("ascii")
     with path.open("r+b") as stream:
@@ -1076,6 +1155,7 @@ table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{
 {% if criteria %}<h2>Scan criteria</h2><p>{{ criteria }}</p>{% endif %}
 {% if directories %}<table><caption>Directories</caption><tr><th>Relative path</th><th>Size</th><th>Files</th><th>Directories</th><th>Latest modification (local)</th></tr>
 {% for row in directories %}<tr><td>{{ row.label }}</td><td>{{ human_size(row.logical_bytes) }}</td><td>{{ row.files }}</td><td>{{ row.directories }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
+{% for title,columns,records in permissions %}<table><caption>{{ title }}</caption><thead><tr>{% for col in columns %}<th>{{ col }}</th>{% endfor %}</tr></thead><tbody>{% for row in records %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% endfor %}
 <table><caption>Observation record</caption><thead><tr><th>Section</th><th>Field</th><th>Value</th></tr></thead><tbody>
 {% for section,key,value in rows %}<tr><td>{{ section }}</td><td>{{ key }}</td><td>{{ value }}</td></tr>{% endfor %}</tbody></table>
 </main>{% if has_data %}<script>{{ library }}</script><script type="application/json" id="chart-values">{{ payload }}</script><script>
@@ -1115,7 +1195,17 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         directories=view.get("branches", []),
         human_size=human_size,
         local_time=local_time,
-        rows=((section, heading(k), display_value(k, val)) for section, k, val in items(view)),
+        permissions=permission_sections(view),
+        rows=(
+            (section, heading(k), display_value(k, val))
+            for section, k, val in items(
+                {
+                    k: v
+                    for k, v in view.items()
+                    if k not in ("principal_summaries", "identity_evidence", "native_permissions")
+                }
+            )
+        ),
         library=Markup(get_plotlyjs()) if data else "",
         payload=Markup(js),
     )

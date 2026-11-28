@@ -118,7 +118,7 @@ class Rules(unittest.TestCase):
             st = SimpleNamespace(st_uid=111, st_gid=222, st_mode=0o750)
             d = native_descriptor("synthetic", st, "directory")
             self.assertEqual(d["default_acl"][1], {"tag": "mask", "rwx": 4, "id": None})
-            perms = Permissions(ScanRequest(".", policy=PERSONAL, acl=True))
+            perms = Permissions(ScanRequest(".", policy=PERSONAL, acl=True, identity=False))
             perms.observe("x", "/fictional", st, "directory")
             self.assertEqual(perms.result()["additional_principal_lookups"], 0)
             self.assertEqual(perms.result()["details"][0]["descriptor"]["owner"], 111)
@@ -310,7 +310,9 @@ class Storage(unittest.TestCase):
         self.assertEqual(import_quota(q, self.src), 3)
         with self.assertRaises(ValueError):
             import_quota(q, self.work)
-        result = scan(self.request(quota_bytes=3, compatibility="windows-legacy", acl=True))
+        result = scan(
+            self.request(quota_bytes=3, compatibility="windows-legacy", acl=True, identity=False)
+        )
         self.assertGreater(result["extensions"]["quota"]["percent"], 100)
         self.assertEqual(result["extensions"]["permissions"]["objects_checked"], 4)
         from diranalyser_core.reports import report_view

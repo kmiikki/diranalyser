@@ -60,7 +60,7 @@ def main():
                 },
             ),
             ("inventory", {"sink": {"inventory": str(Path(td, "inventory.sqlite"))}}),
-            ("acl", {"acl": True}),
+            ("acl", {"acl": True, "identity": False}),
             ("lifecycle", {"profile": "lifecycle"}),
         ):
             start = time.monotonic()

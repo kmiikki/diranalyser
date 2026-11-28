@@ -1,5 +1,7 @@
 {
   "schema_version": 1,
+  "resolve_os_names": true,
+  "permission_columns": {},
   "profile": "quick",
   "aggregation_depth": 2,
   "size_unit": "auto",

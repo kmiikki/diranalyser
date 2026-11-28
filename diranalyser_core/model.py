@@ -68,7 +68,7 @@ class ScanRequest:
     compatibility: str | None = None
     projected_root: str | None = None
     acl: bool = False
-    identity: bool = False
+    identity: bool | None = None
     directory_service: bool = False
     distribution: bool = False
     quota_bytes: int | None = None
@@ -110,6 +110,8 @@ class ScanRequest:
             raise ValueError("Age bin boundaries must be strictly increasing calendar months")
         if self.largest_files and not self.policy.file_findings:
             raise ValueError("Individual file findings are disabled by policy")
+        if self.identity is None:
+            object.__setattr__(self, "identity", bool(self.acl and self.policy.identity))
         if self.identity or self.directory_service:
             if not self.policy.identity:
                 raise ValueError("Identity resolution is disabled by policy")

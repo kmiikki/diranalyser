@@ -11,6 +11,8 @@ from .policy import check_output
 
 DEFAULTS = dict(
     profile="quick",
+    resolve_os_names=True,
+    permission_columns={},
     aggregation_depth=2,
     size_unit="auto",
     size_system="SI",
@@ -73,6 +75,11 @@ def validate(values):
             raise ValueError(f"Invalid {key} preference type")
         if key == "output_directory" and value and (not Path(value).is_absolute() or len(value) > 32767):
             raise ValueError("Select an absolute output directory")
+        if key == "permission_columns":
+            from .permission_display import valid_columns
+
+            if not valid_columns(value):
+                raise ValueError("Invalid permission column selection")
         if key == "custom_stem" and len(value) > 200:
             raise ValueError("Use a shorter custom filename")
         if key == "delimiter" and not valid_delimiter(value):
@@ -83,7 +90,7 @@ def validate(values):
             raise ValueError(f"Invalid {key} preference")
         if key in RANGES and (type(value) is not int or not RANGES[key][0] <= value <= RANGES[key][1]):
             raise ValueError(f"Invalid {key} preference")
-    return {**DEFAULTS, **values}
+    return {**DEFAULTS, "permission_columns": {}, **values}
 
 
 class Settings:
@@ -93,7 +100,7 @@ class Settings:
         self.default = Path(directory).absolute() / "diranalyser.json"
         self.target = self.default if config is None else Path(config).absolute()
         self.auto = config is None and not self.default.exists()
-        self.values = DEFAULTS.copy()
+        self.values = validate({})
         self.digest = None
         self.warning = None
         if not self.auto:
@@ -129,7 +136,7 @@ class Settings:
         self.load(self.target)
 
     def restore(self):
-        self.values = DEFAULTS.copy()
+        self.values = validate({})
 
     def save(self, path=None, overwrite=False, roots=(), auto_create=False):
         target = check_output(path or self.target, roots)

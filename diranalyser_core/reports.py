@@ -154,6 +154,7 @@ def _histograms(result):
 
 
 OWNERSHIP_METRICS = (
+    *(f"identity_unique_{state}" for state in ("disabled", "expired", "unresolved")),
     "permissions_owner_count_retained",
     "permissions_group_count_retained",
     "permissions_unattributed_owner_objects",
@@ -351,6 +352,32 @@ def _criteria(raw):
     return safe
 
 
+def _lookup_json(facts, limit):
+    """Keep an intact principal label when the full provider response exceeds its budget."""
+
+    def encode(value):
+        return json.dumps(value, ensure_ascii=True)
+
+    raw = encode(facts)
+    if len(raw) <= limit:
+        return raw
+    compact = {k: facts[k] for k in ("name", "resolution", "time", "enrichment") if k in facts}
+    account = facts.get("account", {})
+    if account:
+        compact["account"] = {
+            k: account[k] for k in ("name", "status", "disabled", "expired") if k in account
+        }
+    compact["detail_capped"] = True
+    # Keep original printable Unicode characters within the serialized text limit.
+    raw = json.dumps(compact, ensure_ascii=False)
+    if len(raw) <= limit and _literal(raw) == raw:
+        return raw
+    for record in (compact.get("account", {}), compact):
+        if "name" in record:
+            record["name"] = record["name"][:100] + "…"
+    return encode(compact)
+
+
 def report_view(
     result, *, policy, profile="executive", identified=None, quota_bytes=None, generated_at=None
 ):
@@ -536,12 +563,22 @@ def report_view(
         )
     ):
         for row in permissions.get("details", [])[:40]:
-            descriptor = json.dumps(row["descriptor"], ensure_ascii=True, sort_keys=True)
+            native = row["descriptor"]
+            descriptor = json.dumps(native, ensure_ascii=True, sort_keys=True)
+            capped = len(descriptor) > 2048
+            if capped:
+                native = {k: v[:8] if isinstance(v, list) else v for k, v in native.items()}
+                while len(descriptor) > 2048:
+                    arrays = [v for v in native.values() if isinstance(v, list) and v]
+                    if not arrays:
+                        break
+                    max(arrays, key=len).pop()
+                    descriptor = json.dumps(native, ensure_ascii=True, sort_keys=True)
             view["native_permissions"].append(
                 {
                     "label": _literal(row["path"])[:4096],
                     "descriptor": descriptor[:2048],
-                    "capped": len(descriptor) > 2048,
+                    "capped": capped,
                 }
             )
     gates = ("identifiers", "acl", "inventory", "file_findings")
@@ -565,7 +602,17 @@ def report_view(
     view["principal_summaries"] = []
     view["identity_evidence"] = []
     if profile == "technical" and detail_allowed and lookup_allowed:
-        for entry in permissions.get("accounts", [])[:24]:
+        referenced = {
+            (p["type"], p["id"])
+            for row in permissions.get("details", [])[:40]
+            for p in row.get("identities", [])
+        }
+        for i, entry in enumerate(permissions.get("accounts", [])):
+            if i >= 24 and (
+                (entry["type"], entry["id"]) not in referenced
+                or not (entry.get("name") or entry.get("account", {}).get("name"))
+            ):
+                continue
             facts = {
                 k: entry[k]
                 for k in ("resolution", "name", "time", "current_process_group_member")
@@ -574,11 +621,17 @@ def report_view(
             if enrichment_allowed:
                 facts.update({k: entry[k] for k in ("account", "enrichment") if k in entry})
                 facts["provider"] = permissions.get("provider", "unknown")
+            if i >= 24:
+                facts = {k: facts[k] for k in ("resolution", "name") if k in facts} | (
+                    {"account": {"name": facts["account"]["name"]}}
+                    if facts.get("account", {}).get("name")
+                    else {}
+                )
             view["identity_evidence"].append(
                 [
                     _literal(entry["type"]),
                     _literal(str(entry["id"]))[:1024],
-                    _literal(json.dumps(facts, ensure_ascii=True))[:4096],
+                    _lookup_json(facts, 2304),
                 ]
             )
 
@@ -606,11 +659,18 @@ def report_view(
                         directories=row["directories"],
                         files=row["files"],
                         logical_bytes=row["logical_bytes"],
-                        lookup=_literal(json.dumps(facts, ensure_ascii=True))[:2048] if facts else "",
+                        lookup=_lookup_json(facts, 2048) if facts else "",
                         objects=[_literal(v)[:4096] for v in matching],
                     )
                 )
     if lookup_allowed and current.get("acl") and source.get("acl"):
+        for state, count in permissions.get("unique_principals", {}).items():
+            if (
+                enrichment_allowed
+                or state == "unresolved"
+                and not permissions.get("directory_service_requested")
+            ):
+                view["additional_findings"]["identity_unique_" + state] = count
         for state, metrics in permissions.get("owner_impacts", {}).items():
             if not enrichment_allowed and (
                 state in ("disabled", "expired") or permissions.get("directory_service_requested")
@@ -1253,7 +1313,7 @@ def load_view(path, policy):
         identities = data.setdefault("identity_evidence", [])
         _require(
             isinstance(identities, list)
-            and len(identities) <= 24
+            and len(identities) <= 536
             and (not identities or profile == "technical" and data["identified"])
         )
         for row in identities:
@@ -1263,11 +1323,28 @@ def load_view(path, policy):
                 and row[0] in ("user", "group", "sid")
                 and all(isinstance(v, str) and _literal(v) == v and len(v) <= 4096 for v in row)
             )
+
+        def os_only(raw):
+            try:
+                facts = json.loads(raw)
+            except TypeError, ValueError, RecursionError:
+                return ""
+            if not isinstance(facts, dict):
+                return ""
+            allowed = {
+                k: facts[k]
+                for k in ("resolution", "name", "time", "current_process_group_member")
+                if isinstance(facts.get(k), (bool, str))
+            }
+            return _lookup_json(allowed, 2048) if allowed else ""
+
         if not all(
-            current.get(k)
-            for k in ("identifiers", "acl", "inventory", "file_findings", "identity", "enrichment")
+            current.get(k) for k in ("identifiers", "acl", "inventory", "file_findings", "identity")
         ):
             identities.clear()
+        elif not current.get("enrichment"):
+            for row in identities:
+                row[2] = os_only(row[2])
         principal_rows = data.setdefault("principal_summaries", [])
         detail_status = data.setdefault("permission_detail_status", "not collected")
         _require(
@@ -1305,16 +1382,30 @@ def load_view(path, policy):
                     for v in [row["identifier"], row["lookup"], *row["objects"]]
                 )
             )
-            if not all(current.get(k) for k in ("identity", "enrichment")):
+            if not current.get("identity"):
                 row["lookup"] = ""
+            elif not current.get("enrichment"):
+                row["lookup"] = os_only(row["lookup"])
         if not all(current.get(k) for k in ("identifiers", "acl", "inventory", "file_findings")):
             principal_rows.clear()
             if detail_status == "bounded authorized detail":
                 data["permission_detail_status"] = "identifiable permission export restricted"
         if not current.get("enrichment") or not current.get("acl"):
             for k in list(data["additional_findings"]):
+                if (
+                    current.get("acl")
+                    and not data["features"]["directory_service"]
+                    and (k.startswith("identity_owned_unresolved_") or k == "identity_unique_unresolved")
+                ):
+                    continue
                 if k.startswith(
-                    ("identity_owned_", "identity_disabled", "identity_enabled", "identity_expired")
+                    (
+                        "identity_owned_",
+                        "identity_unique_",
+                        "identity_disabled",
+                        "identity_enabled",
+                        "identity_expired",
+                    )
                 ):
                     del data["additional_findings"][k]
         native = data.setdefault("native_permissions", [])

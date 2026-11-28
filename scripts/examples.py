@@ -65,7 +65,7 @@ class FixtureFS(NativeFS):
                 value["group"] = 73002 if "archive" in marker else 73001
                 for row in value["access_acl"] + value["default_acl"]:
                     if row["id"] is not None:
-                        row["id"] = 72003 if row["tag"] == "user" else 73002
+                        row["id"] = 72002 if row["tag"] == "user" else 73002
             return value
 
         def resolve(kind, identifier):
@@ -103,7 +103,7 @@ def generate(dest):
         root.mkdir()
         entries = [
             (1, 7, 0xFFFFFFFF),
-            (2, 5, os.geteuid()),
+            (2, 7, os.geteuid()),
             (4, 5, 0xFFFFFFFF),
             (16, 5, 0xFFFFFFFF),
             (32, 0, 0xFFFFFFFF),
@@ -217,10 +217,21 @@ def generate(dest):
             "Modification month · February 2024",
         )
         win.find_view.setCurrentText("Permissions and identity")
-        for name in ("Owners", "Groups", "Account status"):
+        for name in ("Owners", "Groups", "Account status", "Unresolved identities"):
             win.permission_view.setCurrentText(name)
-            grab(win, name.lower().replace(" ", "-"))
+            grab(
+                win, "unresolved" if name == "Unresolved identities" else name.lower().replace(" ", "-")
+            )
         win.permission_view.setCurrentText("Permissions")
+        grab(win, "permission-table")
+        from diranalyser_core.permission_display import layout
+
+        defaults = layout("posix", "Permissions")[1]
+        settings.values["permission_columns"] = {"posix/Permissions": [*defaults, "UID", "GID"]}
+        win.show_findings()
+        grab(win, "permission-identifiers")
+        settings.values["permission_columns"] = {}
+        win.show_findings()
         for idx in range(win.find_table.rowCount()):
             if win.find_table.item(idx, 0).text() == ".":
                 win.find_table.setCurrentCell(idx, 0)

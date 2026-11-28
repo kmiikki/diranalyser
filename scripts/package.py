@@ -40,6 +40,7 @@ MODULES = (
     "model",
     "quota",
     "permissions",
+    "permission_display",
     "policy",
     "presentation",
     "report_renderer",
@@ -74,6 +75,9 @@ FILES = (
             "owners.png",
             "groups.png",
             "permissions.png",
+            "permission-table.png",
+            "permission-identifiers.png",
+            "unresolved.png",
             "account-status.png",
         )
     ),

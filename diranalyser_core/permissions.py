@@ -120,7 +120,10 @@ class Permissions:
         item = {"resolution": "NOT_CHECKED", "enrichment": "NOT_CHECKED"}
         if self.resolve or self.enrich:
             if self.lookups >= self.query_budget:
-                return {"resolution": "BUDGET_LIMIT", "enrichment": "BUDGET_LIMIT"}
+                return {
+                    "resolution": "BUDGET_LIMIT" if self.resolve else "NOT_CHECKED",
+                    "enrichment": "BUDGET_LIMIT" if self.enrich else "NOT_CHECKED",
+                }
             self.lookups += 1
             item["time"] = datetime.now(timezone.utc).isoformat()
         if kind == "group" and self.current_groups is not None:
@@ -244,7 +247,30 @@ class Permissions:
                 self.retained_bytes += n
 
     def result(self):
+        # A Windows SID can occur both in the owner field and in an ACE.
+        affected = {state: set() for state in ("disabled", "expired", "unresolved")}
+        for (kind, identifier), facts in self.cache.items():
+            principal_key = ("sid" if isinstance(identifier, str) else kind, identifier)
+            account = facts.get("account", {})
+            if facts["resolution"] == "UNRESOLVED" or facts["enrichment"] in (
+                "UNRESOLVED",
+                "NOT_FOUND_IN_SCOPE",
+            ):
+                affected["unresolved"].add(principal_key)
+            if kind != "group" and account.get("account_type") != "group":
+                for state in ("disabled", "expired"):
+                    if account.get(state) is True:
+                        affected[state].add(principal_key)
+        uncached = {
+            "resolution": "BUDGET_LIMIT" if self.resolve else "NOT_CHECKED",
+            "enrichment": "BUDGET_LIMIT" if self.enrich else "NOT_CHECKED",
+        }
         return {
+            "unique_principals": {
+                state: len(keys)
+                for state, keys in affected.items()
+                if self.enrich or state == "unresolved" and self.resolve
+            },
             "objects_checked": self.checked,
             "ownership": {
                 role: [
@@ -252,7 +278,7 @@ class Permissions:
                         id=identifier,
                         **totals,
                         identity=self.cache.get(
-                            ("user" if role == "owner" else "group", identifier), {}
+                            ("user" if role == "owner" else "group", identifier), uncached
                         ),
                     )
                     for identifier, totals in table.items()
@@ -275,7 +301,10 @@ class Permissions:
             ),
             "os_resolution_requested": self.resolve,
             "directory_service_requested": self.enrich,
-            "accounts": [dict(type=k[0], id=k[1], **v) for k, v in self.cache.items()]
+            "accounts": [
+                dict(type=k[0], id=k[1], **self.cache.get(k, uncached))
+                for k in dict.fromkeys((*self.cache, *self.owners))
+            ]
             if self.identifiers
             else [],
             "detail_limit": 128,
