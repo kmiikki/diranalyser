@@ -1,8 +1,19 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.5 is the current beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.5 is the current Linux-tested release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
-## 0.9.5 beta candidate
+## 0.9.5 release candidate
+
+### Maintainer acceptance on Linux
+
+The maintainer accepted the 0.9.5 build from commit `ff2ad46` on Linux.
+
+| Manual check | Result |
+|---|---|
+| Storage Compact layout with the Linear scale | PASS |
+| Storage Compact layout with the Log10 scale | PASS |
+
+### Automated verification
 
 - Linear and log tests use a maximum of 303. They check in-range ticks and gridlines, an unchanged decade ratio on Log10 and a bar reaching the right edge. Tests cover zero and equal values.
 - The Qt regression checks full-width maxima and a stable axis across Compact scroll pages for all seven metrics. The side-label Horizontal and Vertical retain their rounded bounds.
