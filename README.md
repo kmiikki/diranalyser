@@ -38,7 +38,7 @@ python -B scripts/package.py --verify-only
 
 The package command verifies the allowlist, builds the versioned ZIP and detached SHA-256 file under `dist/`, extracts to a temporary Unicode path and runs the application from another working directory. In an extracted distribution run `python -B scripts/smoke.py`. See [architecture and decisions](docs/architecture.md) and [requirements and platform acceptance](docs/acceptance.md) for the implementation boundary, synthetic evidence, open gates and handover procedure.
 
-Version 0.9.2 is the current beta candidate. See the [acceptance record](docs/acceptance.md) for the current verification status. The application supports human decisions. Retention authority, execution, verification and the deletion record belong to an external process.
+Version 0.9.3 is the current beta candidate. See the [acceptance record](docs/acceptance.md) for the current verification status. The application supports human decisions. Retention authority, execution, verification and the deletion record belong to an external process.
 
 ## License
 

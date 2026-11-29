@@ -220,6 +220,11 @@ class CoreTests(unittest.TestCase):
         alt.write_text('{"schema_version":1}')
         Settings(self.root, alt).close()
         self.assertFalse((self.root / "diranalyser.json").exists())
+        first, second = Settings(self.root), Settings(self.root)
+        self.assertIsNone(second.close())
+        created = second.target.read_bytes()
+        self.assertIsNone(first.close(roots=[self.root]))
+        self.assertEqual(second.target.read_bytes(), created)
 
     def test_branch_replacement_stale_and_generation(self):
         d = self.root / "d"

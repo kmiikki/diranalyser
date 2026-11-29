@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.9.3 — Compact Storage charts and first-close feedback
+
+- Restore full-width horizontal Storage bars with labels above each bar as the default Compact layout. Keep the side-label layout available.
+- Draw base-10 gridlines at each decade and add lighter intermediate lines when the plot has room.
+- Explain why automatic preference creation is blocked when the installation lies within a scanned scope.
+
 ## 0.9.2 — Storage chart axes
 
 - Add numeric axes, consistent scale units and a persistent Show grid option to both desktop chart orientations.

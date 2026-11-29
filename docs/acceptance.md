@@ -1,6 +1,13 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.2 is the current beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.3 is the current beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.3 beta candidate
+
+- Fresh 0.9.0 and 0.9.1 ZIP extractions reproduced the first-close ValueError when a scan included the installation. The destination validator refused an in-scope write, and the close handler exposed only the exception class.
+- Fresh 0.9.3 ZIP tests used the normal GUI close path. A first scan outside the installation produced valid JSON next to the launcher, including when launched from another working directory. A restart loaded the saved values and left the file unchanged on exit. When the installation lay within a scanned source, the new diagnostic identified the scope conflict and the settings file remained absent.
+- Compact and side-label Horizontal layouts were exercised with Linear and Log and a shared axis and grid. Compact provided more drawing width, preserved the selected observation without another scan, and survived navigation, a new scan, orientation changes and a restart after Save Settings. The Vertical plot rendered identically across the two values of the Compact preference.
+- Large and narrow Log plots were visually inspected in Vertical and both Horizontal layouts. Major lines mark every decade, even where a tick label is skipped. Minor lines use the same transform as the bars and thin out with the available plot width or height. Show grid switches both line weights off while preserving the axes.
 
 ## 0.9.2 beta candidate
 
@@ -170,7 +177,7 @@ For manual acceptance, check local date/offset and directory names on the target
 | PRIV / P0 | Frozen policy, transient default, explicit output guards, policy-filtered renderers, bytecode suppression, no mutation path for source data | Invalid required policy, restrictive categories, source-inside-program, redacted exports, cancellation and isolated cache tests |
 | RUN / P0 | Spawn, coalesced progress, pause, cancellation, kill/reap and failure states | Blocked and killed synthetic workers, native delayed Qt scan, heartbeat and cancel UI measurements |
 | REP / P0 | Executive, Standard, Technical and aggregate Performance views, evidence bundle, headless charts and HTML/PDF/CSV/XLSX/JSON | 0.9.1 verified semantic numeric alignment and offline Chromium interaction. See reports.md for the schema boundary |
-| CFG / P0 | Validated portable JSON, allowlisted preference serialization, alternate target, create-only first exit and checked overwrites | Settings race/conflict and shell shutdown tests |
+| CFG / P0 | Validated portable JSON, allowlisted preference serialization, alternate target, create-only first exit and checked overwrites | Settings race/conflict, shell shutdown and the extracted 0.9.3 GUI close/restart tests |
 | DIST / P0 | Source-only allowlisted ZIP, checksum, executable Linux launcher, offline guide, cross-CWD Unicode extraction and startup | Linux portable check exercised both launcher forms and Help after extraction. Windows/RPi native package gates open |
 | PATH / P1 | Versioned Windows/POSIX/optical and custom simulations, bounded sibling collisions, capacity and feature-loss warnings | Rule and Unicode boundary tests; no transfer or physical mastering verification |
 | ACL / P1 | POSIX modes and ACLs including masks/default ACL, Windows descriptors and ACEs, bounded findings | Linux native plus synthetic. Windows native DACL evaluation and server share ACLs unverified |

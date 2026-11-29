@@ -295,6 +295,10 @@ LOCAL_FILESYSTEMS = frozenset(
 )
 
 
+class OutputScopeConflict(ValueError):
+    """The destination is within or aliases a protected source."""
+
+
 def _local_output(path, sources, network=False):
     if sys.platform.startswith("linux"):
         entries, _ = mount_view([path, *sources])
@@ -307,7 +311,7 @@ def _local_output(path, sources, network=False):
             if scope is None:
                 raise ValueError("Cannot establish source mount identity")
             if scope[0] == location[0] and location[1].is_relative_to(scope[1]):
-                raise ValueError("Output aliases an analysed scope")
+                raise OutputScopeConflict("Output aliases an analysed scope")
     elif os.name == "nt":
         import ctypes
         import ntpath
@@ -316,7 +320,7 @@ def _local_output(path, sources, network=False):
         if ntpath.isreserved(str(target)):
             raise ValueError("Reserved Windows output name or alternate stream")
         if any(target.is_relative_to(_windows_output_namespace(scope)) for scope in sources):
-            raise ValueError("Output aliases an analysed Windows scope")
+            raise OutputScopeConflict("Output aliases an analysed Windows scope")
         # DRIVE_UNKNOWN, NO_ROOT_DIR and DRIVE_REMOTE cannot authorize local output.
         if ctypes.windll.kernel32.GetDriveTypeW(str(path.anchor)) not in (
             (2, 3, 4, 6) if network else (2, 3, 6)
@@ -340,7 +344,7 @@ def check_output(destination, roots, *, artifact_policy=None):
                 sources = []
         for resolved in sources:
             if path == resolved or path.is_relative_to(resolved):
-                raise ValueError("Output is inside an analysed scope")
+                raise OutputScopeConflict("Output is inside an analysed scope")
         _local_output(path, sources, network=bool(artifact_policy and artifact_policy.network_output))
     except PermissionError:
         raise

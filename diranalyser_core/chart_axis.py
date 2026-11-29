@@ -31,7 +31,7 @@ class NumericAxis:
     start: float
     end: float
     ticks: tuple
-    minor: tuple = ()
+    major_grid: tuple
     log: bool = False
 
     def fraction(self, value):
@@ -43,6 +43,18 @@ class NumericAxis:
             )
         return value / self.end
 
+    def minor_grid(self, pixels):
+        if not self.log:
+            return ()
+        per_decade = pixels / (len(self.major_grid) - 1)
+        if per_decade * math.log10(10 / 9) >= 5:
+            multipliers = range(2, 10)
+        elif per_decade * math.log10(2) >= 5:
+            multipliers = (2, 5)
+        else:
+            return ()
+        return tuple(decade * k for decade in self.major_grid[:-1] for k in multipliers)
+
 
 def linear_axis(peak, intervals, *, integer=False):
     """Round the upper bound outwards and include zero and the last tick."""
@@ -53,7 +65,8 @@ def linear_axis(peak, intervals, *, integer=False):
     if integer:
         step = max(1, step)
     count = max(1, math.ceil(peak / step))
-    return NumericAxis(0, count * step, tuple(i * step for i in range(count + 1)))
+    ticks = tuple(i * step for i in range(count + 1))
+    return NumericAxis(0, count * step, ticks, ticks)
 
 
 def logarithmic_axis(smallest, peak, pixels, tick_spacing):
@@ -64,7 +77,7 @@ def logarithmic_axis(smallest, peak, pixels, tick_spacing):
     powers = tuple(range(low, high + 1, stride))
     if powers[-1] != high and (high - powers[-1]) * pixels >= tick_spacing * (high - low):
         powers += (high,)
-    minor = ()
-    if pixels / (high - low) * math.log10(10 / 9) >= 5:
-        minor = tuple(multiplier * 10.0**n for n in range(low, high) for multiplier in range(2, 10))
-    return NumericAxis(10.0**low, 10.0**high, tuple(10.0**n for n in powers), minor, True)
+    major_grid = tuple(10.0**n for n in range(low, high + 1))
+    return NumericAxis(
+        major_grid[0], major_grid[-1], tuple(10.0**n for n in powers), major_grid, log=True
+    )

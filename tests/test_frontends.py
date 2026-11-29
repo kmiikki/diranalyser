@@ -12,11 +12,133 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 APP = Path(__file__).resolve().parents[1]
 
 
 class EntryTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("PySide6"), "requires PySide6")
+    def test_portable_gui_first_close_readback_and_scanned_installation_guard(self):
+        from scripts.package import build
+
+        with tempfile.TemporaryDirectory(prefix="diranalyser-portable-settings-") as td:
+            base = Path(td).resolve()
+            archive = base / "portable.zip"
+            build(archive)
+            workspace = base / "Other working directory"
+            workspace.mkdir()
+            fixture = base / "Outside fixture"
+            fixture.mkdir()
+            (fixture / "entry").write_bytes(b"synthetic")
+            hook = base / "hook"
+            hook.mkdir()
+            (hook / "sitecustomize.py").write_text(
+                """import os
+import traceback
+from pathlib import Path
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMainWindow
+
+run_loop = QApplication.exec
+
+def checked_exec():
+    app = QApplication.instance()
+    window = next(w for w in app.topLevelWidgets() if isinstance(w, QMainWindow))
+    source = os.environ["FIXTURE_SOURCE"]
+
+    def close():
+        try:
+            if source:
+                assert window.last and window.last["root"] == source, window.state_text.text()
+            assert window.close()
+            QTimer.singleShot(0, app.quit)
+        except Exception:
+            traceback.print_exc()
+            app.exit(3)
+
+    def start():
+        try:
+            target = Path(os.environ["EXPECTED_SETTINGS"])
+            assert window.settings.target == target
+            assert window.settings.warning is None
+            if target.exists():
+                assert window.unit.currentText() == "IEC"
+                assert not window.compact_layout.isChecked()
+                window.unit.setCurrentText("SI")
+            else:
+                assert window.settings.auto
+                assert window.compact_layout.isChecked()
+                window.unit.setCurrentText("IEC")
+                window.compact_layout.setChecked(False)
+            if source:
+                window.address.setText(source)
+                window.start.click()
+                window.job.finished.connect(lambda: QTimer.singleShot(0, close))
+            else:
+                close()
+        except Exception:
+            traceback.print_exc()
+            app.exit(3)
+
+    QTimer.singleShot(0, start)
+    QTimer.singleShot(12000, lambda: app.exit(2))
+    return run_loop()
+
+QApplication.exec = staticmethod(checked_exec)
+""",
+                encoding="utf-8",
+            )
+            env = dict(
+                os.environ,
+                PYTHONPATH=str(hook),
+                PYTHONDONTWRITEBYTECODE="1",
+                DIRANALYSER_QT="PySide6",
+                QT_QPA_PLATFORM="offscreen",
+            )
+            env.pop("DIRANALYSER_POLICY", None)
+
+            def launch(install, cwd, source=None):
+                proc = subprocess.run(
+                    [sys.executable, "-B", str(install / "diranalyser.py")],
+                    cwd=cwd,
+                    env=dict(
+                        env,
+                        FIXTURE_SOURCE=str(source or ""),
+                        EXPECTED_SETTINGS=str(install / "diranalyser.json"),
+                    ),
+                    capture_output=True,
+                    text=True,
+                    timeout=16,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertFalse((workspace / "diranalyser.json").exists())
+                return proc.stdout
+
+            parent = base / "Protected source"
+            install = parent / "Portable Å"
+            with ZipFile(archive) as portable:
+                portable.extractall(install)
+            settings = install / "diranalyser.json"
+            self.assertFalse(settings.exists())
+            output = launch(install, install, parent)
+            self.assertIn("Output is inside an analysed scope", output)
+            self.assertIn("Save settings as", output)
+            self.assertNotIn("ValueError", output)
+            self.assertFalse(settings.exists())
+
+            self.assertNotIn("Could not create", launch(install, workspace, fixture))
+            original = settings.read_bytes()
+            saved = json.loads(original)
+            self.assertEqual(saved["schema_version"], 1)
+            self.assertEqual(saved["size_system"], "IEC")
+            self.assertFalse(saved["compact_layout"])
+            self.assertEqual(saved["output_directory"], "")
+            self.assertNotIn(str(fixture), original.decode())
+            self.assertNotIn("Could not create", launch(install, workspace, parent))
+            self.assertEqual(settings.read_bytes(), original)
+            self.assertFalse(list(install.glob(".diranalyser-settings-*")))
+
     def test_batch_and_redirection(self):
         with tempfile.TemporaryDirectory() as td:
             fixture = Path(td, "source")
@@ -248,6 +370,7 @@ class GuiTests(unittest.TestCase):
             self.pump(lambda: window.job is None)
             chart = window.chart
             self.assertTrue(window.show_grid.isChecked())
+            self.assertTrue(window.compact_layout.isChecked())
             baseline = window.last["result_id"]
             with patch.object(window, "run", side_effect=AssertionError("unexpected collection")):
                 for orientation in ("Horizontal", "Vertical"):
@@ -299,10 +422,36 @@ class GuiTests(unittest.TestCase):
                     self.assertIn("2,002,468 B", tooltip.call_args.args[1])
                 QtTest.QTest.mouseClick(chart, QtCore.Qt.MouseButton.LeftButton, pos=target.center())
                 self.assertEqual(window.table.currentIndex().data(gui.ROLE), "Fieldwork")
+                self.assertFalse(window.compact_layout.isEnabled())
+                vertical = chart.grab().toImage()
+                window.compact_layout.setChecked(False)
+                self.assertEqual(chart.grab().toImage(), vertical)
+                window.orient.setCurrentText("Horizontal")
+                self.assertTrue(window.compact_layout.isEnabled())
+                self.assertFalse(window.compact_layout.isChecked())
+                for scale in ("Linear", "Log"):
+                    window.scale.setCurrentText(scale)
+                    with patch.object(chart, "draw_bars", wraps=chart.draw_bars) as drawn:
+                        side_labels = chart.grab().toImage()
+                        side_plot = drawn.call_args.args[1]
+                    window.compact_layout.click()
+                    with (
+                        patch.object(chart, "draw_bars", wraps=chart.draw_bars) as drawn,
+                        patch.object(chart, "draw_compact_bar", wraps=chart.draw_compact_bar) as bars,
+                    ):
+                        compact = chart.grab().toImage()
+                        self.assertGreater(drawn.call_args.args[1].width(), side_plot.width())
+                        self.assertEqual(bars.call_count, len(chart.hit))
+                    self.assertNotEqual(compact, side_labels)
+                    window.compact_layout.click()
+                window.orient.setCurrentText("Vertical")
+                self.assertFalse(window.compact_layout.isEnabled())
+                self.assertFalse(window.compact_layout.isChecked())
                 window.show_grid.click()
                 self.assertTrue(window.settings_action("save"))
             self.assertEqual(window.last["result_id"], baseline)
             self.assertFalse(Settings(td).values["show_grid"])
+            self.assertFalse(Settings(td).values["compact_layout"])
             window.navigate("Fieldwork")
             self.pump(lambda: window.job is None)
             window.go_up()
@@ -310,10 +459,13 @@ class GuiTests(unittest.TestCase):
             window.start.click()
             self.pump(lambda: window.job is None)
             self.assertFalse(chart.show_grid)
+            self.assertFalse(chart.compact_layout)
             window.close()
             restarted = gui.Window(policy, Settings(td))
             self.assertFalse(restarted.show_grid.isChecked())
             self.assertFalse(restarted.chart.show_grid)
+            self.assertFalse(restarted.compact_layout.isChecked())
+            self.assertFalse(restarted.chart.compact_layout)
             restarted.close()
 
         chart = gui.DirectoryChart()

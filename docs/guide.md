@@ -1,6 +1,6 @@
 # Operating guide
 
-Diranalyser 0.9.2 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
+Diranalyser 0.9.3 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Desktop](#desktop)
@@ -35,9 +35,9 @@ Mounted directories in Storage show **Mount boundary – not scanned** and **N/A
 
 The Findings tab gives the selected observation's criteria, feature status, bounded findings and omissions. The Reports tab takes a sealed observation and an explicit local output. Refresh a branch if it has no sealed observation of its own. The Settings menu displays the active settings target. Apply stricter policy stops active work before dropping old session views. Existing authorized outputs remain the operator's responsibility.
 
-The **Horizontal** chart places the numeric axis along the bottom and the directory labels on the left. **Vertical** places the numeric axis on the left and the directory labels along the bottom. Logical size uses one unit per axis. With **SI** or **IEC**, the largest displayed bar determines the unit. You can also select a fixed unit. Counts use whole-number ticks on a linear axis, and proportions use percent. Proportions can exceed 100% when logical size exceeds the selected capacity, used-space or quota reference.
+Both **Horizontal** layouts place the numeric axis along the bottom. **Compact layout** starts enabled and shows directory names and values above full-width bars. Clear it to put the names on the Y-axis and values on the right. The choice is available in Horizontal and survives orientation changes, navigation and scans. **Save Settings** keeps it for later launches. **Vertical** places the numeric axis on the left and the directory labels along the bottom. Logical size uses one unit per axis. With **SI** or **IEC**, the largest displayed bar determines the unit. You can also select a fixed unit. Counts use whole-number ticks on a linear axis, and proportions use percent. Proportions can exceed 100% when logical size exceeds the selected capacity, used-space or quota reference.
 
-The **Linear** scale starts at zero. **Log** uses base 10 with ticks at powers of ten. Zero values have no bar and are shown at the baseline. An unavailable measurement has no bar and is shown as **N/A** where labels fit. Hover over a row or bar for the exact observed bytes or count. Percentage tooltips show the numerator and denominator. **Show grid** starts enabled. Clear it to hide the gridlines while keeping both axes. The choice applies across Storage navigation and scans. Use **Save Settings** to keep it for future launches. Reports use their own presentation.
+The **Linear** scale starts at zero. **Log** uses base 10. Its major gridlines mark every power of ten, even when labels are spaced farther apart. Minor gridlines mark 2–9 within each decade when space permits. Smaller plots may show only 2 and 5 or only the decade lines. Zero values have no bar and are shown at the baseline. An unavailable measurement has no bar and is shown as **N/A** where labels fit. Hover over a row or bar for the exact observed bytes or count. Percentage tooltips show the numerator and denominator. **Show grid** starts enabled. Clear it to hide the major and minor gridlines while keeping both axes. The choice applies across Storage navigation and scans. Use **Save Settings** to keep it for future launches. Reports use their own presentation.
 
 ![Storage table and chart from a synthetic demonstration](examples/storage.png)
 
@@ -114,7 +114,7 @@ An mtime strictly before the fixed cutoff qualifies. Equality counts as recent. 
 
 ## Preferences, policy and upgrades
 
-Factory preferences live in code. A versioned `diranalyser.json` beside the script overrides them. See `diranalyser.example.json`. Command-line/session choices apply last. Interactive exit creates missing default settings once. An existing file requires explicit Save. Save As and Load choose an explicit target. Factory Defaults affects the session. External changes to a previously loaded target trigger a save conflict. Settings inside observed source scopes are protected. An invalid existing preference file is preserved. Basic batch, help, version and doctor do not create preferences.
+Factory preferences live in code. A versioned `diranalyser.json` beside the script overrides them. See `diranalyser.example.json`. Command-line/session choices apply last. Interactive exit creates missing default settings once, next to the launcher even when started from another working directory. If the installation is inside a scanned source, the exit message explains why it was protected. Use **Save settings as…** outside every scanned source or close a session that keeps the installation outside the scanned scope. An existing file requires explicit Save. Save As and Load choose an explicit target. Factory Defaults affects the session. External changes to a previously loaded target trigger a save conflict. An invalid existing preference file is preserved. Basic batch, help, version and doctor do not create preferences.
 
 Administration is the factory operational profile. It displays real directory names, permits ordinary identified reports and allows an explicitly requested file listing. Quick Scan starts with no listing, SQLite inventory, history, reporting, ACL collection, identity lookup or directory enrichment. Personal mode can request additional permissions for persistent inventory or history. Neither profile grants OS rights.
 
@@ -126,4 +126,4 @@ For upgrades, extract into a clean directory and verify the published checksum a
 
 ## Platform testing
 
-The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.2 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.
+The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.3 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.

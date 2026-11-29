@@ -251,6 +251,7 @@ class DirectoryChart(W.QWidget):
         self.setMinimumSize(280, 190)
         self.vertical = self.preserve_order = False
         self.show_grid = True
+        self.compact_layout = False
 
     def amount(self, row):
         if self.chart_metric in {"Files", "Directories"}:
@@ -315,7 +316,13 @@ class DirectoryChart(W.QWidget):
         font = p.fontMetrics()
         line = font.height() + 3
         labels = [self.value_text(self.amount(row), total, exact=self.vertical) for row in ranked]
-        numeric_length = self.height() - 3 * line if self.vertical else self.width() * 0.55
+        numeric_length = (
+            self.height() - 3 * line
+            if self.vertical
+            else self.width() - 48
+            if self.compact_layout
+            else self.width() * 0.55
+        )
         tick_spacing = line + 4 if self.vertical else 70
         if log:
             smallest = min((n / divisor for n in measured if n > 0), default=0)
@@ -337,6 +344,14 @@ class DirectoryChart(W.QWidget):
             )
             if font.horizontalAdvance(title) > plot.height():
                 title = title.replace("Size / ", "").replace("Logical size", "Size")
+        elif self.compact_layout:
+            margin = max(12, math.ceil(tick_width / 2) + 3)
+            plot = C.QRectF(
+                margin,
+                line / 2,
+                max(1, bounds.width() - 2 * margin),
+                min(bounds.height() - 3 * line, len(ranked) * 46),
+            )
         else:
             left = min(max(70, int(bounds.width() * 0.24)), 170)
             right = min(
@@ -373,8 +388,16 @@ class DirectoryChart(W.QWidget):
             )
 
         if self.show_grid:
-            for ticks, color in ((axis.minor, "#edf2ef"), (axis.ticks, "#dbe5df")):
-                p.setPen(G.QColor(color))
+            length = plot.height() if vertical else plot.width()
+            p.save()
+            for ticks, color, width in (
+                (axis.minor_grid(length), "#e3ece7", 0.6),
+                (axis.major_grid, "#dbe5df", 1.0),
+            ):
+                p.setRenderHint(G.QPainter.RenderHint.Antialiasing, width < 1)
+                pen = G.QPen(G.QColor(color))
+                pen.setWidthF(width)
+                p.setPen(pen)
                 for tick in ticks:
                     at = point(tick)
                     endpoints = (
@@ -383,6 +406,7 @@ class DirectoryChart(W.QWidget):
                         else (at, plot.top(), at, plot.bottom())
                     )
                     p.drawLine(C.QLineF(*endpoints))
+            p.restore()
 
         font = p.fontMetrics()
         every = max(1, math.ceil((54 if vertical else line) / step))
@@ -415,6 +439,8 @@ class DirectoryChart(W.QWidget):
                     )
                     p.setPen(G.QColor("#61746e"))
                     p.drawLine(C.QLineF(center, plot.bottom(), center, plot.bottom() + 3))
+            elif self.compact_layout:
+                self.draw_compact_bar(p, plot, at, step, line, ratio, color, row["label"], value)
             else:
                 thickness = min(12, step * 0.62)
                 p.fillRect(
@@ -441,7 +467,8 @@ class DirectoryChart(W.QWidget):
 
         p.setPen(G.QColor("#61746e"))
         p.drawLine(plot.bottomLeft(), plot.bottomRight())
-        p.drawLine(plot.bottomLeft(), plot.topLeft())
+        if vertical or not self.compact_layout:
+            p.drawLine(plot.bottomLeft(), plot.topLeft())
         # Thin tick labels when adjacent text would collide in a narrow pane.
         previous_right = -1
         for tick, label_text in zip(axis.ticks, tick_labels):
@@ -476,6 +503,29 @@ class DirectoryChart(W.QWidget):
                 C.QRectF(4, plot.bottom() + line + 5, self.width() - 8, line),
                 Qt.AlignmentFlag.AlignCenter,
                 title,
+            )
+
+    @staticmethod
+    def draw_compact_bar(p, plot, top, step, line, ratio, color, name, value):
+        thickness = min(10, step / 3)
+        gap = min(5, step / 7)
+        p.fillRect(
+            C.QRectF(plot.left(), top + step - gap - thickness, plot.width() * ratio, thickness),
+            color,
+        )
+        if step >= line + thickness + gap:
+            font = p.fontMetrics()
+            value_width = font.horizontalAdvance(value) + 2
+            name_width = max(1, plot.width() - value_width - 8)
+            p.drawText(
+                C.QRectF(plot.left(), top, name_width, line),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                font.elidedText(name, Qt.TextElideMode.ElideRight, int(name_width)),
+            )
+            p.drawText(
+                C.QRectF(plot.right() - value_width, top, value_width, line),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                value,
             )
 
     def row_at(self, event):
@@ -1303,15 +1353,23 @@ class Window(W.QMainWindow):
         self.orient = combo(["Horizontal", "Vertical"])
         self.show_grid = W.QCheckBox("Show grid")
         self.show_grid.setChecked(settings.values["show_grid"])
+        self.compact_layout = W.QCheckBox("Compact layout")
+        self.compact_layout.setChecked(settings.values["compact_layout"])
+        self.compact_layout.setToolTip("Place labels above full-width horizontal bars.")
         self.orient.currentTextChanged.connect(self.chart_options)
         for column, widget in enumerate((self.chart_metric, self.scale, self.orient)):
             chartopts.addWidget(widget, 0, column)
-        chartopts.addWidget(self.show_grid, 1, 0, Qt.AlignmentFlag.AlignLeft)
-        chartopts.addWidget(self.topn, 1, 1, 1, 2, Qt.AlignmentFlag.AlignRight)
+        display = W.QHBoxLayout()
+        display.addWidget(self.show_grid)
+        display.addWidget(self.compact_layout)
+        display.addStretch()
+        chartopts.addLayout(display, 1, 0, 1, 2)
+        chartopts.addWidget(self.topn, 1, 2, Qt.AlignmentFlag.AlignRight)
         chartopts.setColumnStretch(0, 1)
         chartbox.addLayout(chartopts)
         self.chart = DirectoryChart()
         self.chart.show_grid = self.show_grid.isChecked()
+        self.chart.compact_layout = self.compact_layout.isChecked()
         chartbox.addWidget(self.chart)
         split.addWidget(pane)
         split.setSizes([600, 450])
@@ -1323,6 +1381,7 @@ class Window(W.QMainWindow):
         self.scale.currentTextChanged.connect(self.chart_options)
         self.topn.valueChanged.connect(self.chart_options)
         self.show_grid.toggled.connect(self.chart_options)
+        self.compact_layout.toggled.connect(self.chart_options)
         self.details = W.QPlainTextEdit()
         self.details.setReadOnly(True)
         findings = W.QWidget()
@@ -3713,6 +3772,8 @@ class Window(W.QMainWindow):
         )
         self.chart.vertical = self.orient.currentText() == "Vertical"
         self.chart.show_grid = self.show_grid.isChecked()
+        self.chart.compact_layout = self.compact_layout.isChecked()
+        self.compact_layout.setEnabled(not self.chart.vertical)
         self.chart.limit = self.topn.value()
         observation, node, _ = self.session.view(self.current) if self.session else (None, None, [])
         capacity = (observation or self.last or {}).get("capacity") or {}
@@ -3863,6 +3924,7 @@ class Window(W.QMainWindow):
         self.timestamps.setChecked(self.settings.values["extended_listing"])
         values = self.settings.values
         self.show_grid.setChecked(values["show_grid"])
+        self.compact_layout.setChecked(values["compact_layout"])
         self.exp_profile.setCurrentIndex(self.exp_profile.findData(values["report_profile"]))
         self.fmt.setCurrentText(values["output_format"])
         self.pseudonym.setEnabled(self.policy.identifiers)
@@ -4273,6 +4335,7 @@ class Window(W.QMainWindow):
 
     def persist_display(self):
         self.settings.values["show_grid"] = self.show_grid.isChecked()
+        self.settings.values["compact_layout"] = self.compact_layout.isChecked()
         self.settings.values["permission_scope"] = self.acl_scope.currentText()
         if self.policy.acl and self.policy.identity:
             self.settings.values["resolve_os_names"] = self.os_identity.isChecked()

@@ -7,7 +7,7 @@ import tempfile
 from hashlib import sha256
 from pathlib import Path
 
-from .policy import check_output
+from .policy import OutputScopeConflict, check_output
 from .permission_selection import LIMITS, SCOPES
 
 DEFAULTS = dict(
@@ -22,6 +22,7 @@ DEFAULTS = dict(
     size_unit="auto",
     size_system="SI",
     show_grid=True,
+    compact_layout=True,
     largest_files=0,
     delimiter=",",
     extended_listing=False,
@@ -211,12 +212,20 @@ class Settings:
             Path(temporary).unlink(missing_ok=True)
 
     def close(self, roots=()):
-        if self.auto:
+        if self.auto and not self.target.exists():
             try:
                 self.save(roots=roots, auto_create=True)
             except FileExistsError:
                 pass
+            except OutputScopeConflict as exc:
+                self.warning = (
+                    f"Could not create default preferences. {exc}. "
+                    "Use Save settings as… outside the scanned sources, or close a session "
+                    "that keeps the installation outside the scanned scope."
+                )
             except (ValueError, OSError) as exc:
-                self.warning = "Could not create default preferences: " + type(exc).__name__
+                from .output import friendly_error
+
+                self.warning = "Could not create default preferences. " + friendly_error(exc)
         self.auto = False
         return self.warning

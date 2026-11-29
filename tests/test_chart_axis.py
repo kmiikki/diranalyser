@@ -1,5 +1,6 @@
 """Numeric scales for Storage charts, independent of Qt and scan data."""
 
+import math
 import unittest
 
 from diranalyser_core.chart_axis import linear_axis, logarithmic_axis, size_axis, tick_text
@@ -33,8 +34,10 @@ class NumericScales(unittest.TestCase):
         self.assertEqual(axis.fraction(1), 0.25)
         self.assertEqual(axis.fraction(10), 0.5)
         self.assertEqual(axis.fraction(100), 0.75)
-        self.assertIn(2, axis.minor)
-        self.assertIn(90, axis.minor)
+        self.assertEqual(axis.major_grid, axis.ticks)
+        self.assertEqual([tick for tick in axis.minor_grid(460) if 1 < tick < 10], list(range(2, 10)))
+        self.assertIn(90, axis.minor_grid(460))
+        self.assertAlmostEqual(axis.fraction(2) - axis.fraction(1), math.log10(2) / 4)
         self.assertGreater(axis.fraction(2), axis.fraction(1))
         self.assertLess(axis.fraction(2), axis.fraction(3))
 
@@ -42,7 +45,10 @@ class NumericScales(unittest.TestCase):
         wide = logarithmic_axis(1, 10**12, 600, 42)
         narrow = logarithmic_axis(1, 10**12, 125, 42)
         self.assertLess(len(narrow.ticks), len(wide.ticks))
-        self.assertFalse(narrow.minor)
+        self.assertEqual(narrow.major_grid, wide.major_grid)
+        self.assertTrue(set(narrow.ticks) < set(narrow.major_grid))
+        self.assertFalse(narrow.minor_grid(125))
+        self.assertEqual([tick for tick in narrow.minor_grid(270) if 1 < tick < 10], [2, 5])
         self.assertTrue(set(narrow.ticks) <= set(wide.ticks))
         same = logarithmic_axis(1.0000001, 1.0000001, 150, 25)
         self.assertLess(same.start, 1.0000001)
