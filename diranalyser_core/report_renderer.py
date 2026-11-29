@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import html
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -101,7 +100,13 @@ def display_value(key, value):
             return f"{value:,.6f} s"
         if key in ("average_regular_file_bytes", "logical_bytes"):
             return human_size(value)
-    if (
+    if is_timestamp(key):
+        return local_time(value)
+    return formatted(value)
+
+
+def is_timestamp(key):
+    return (
         key
         in {
             "started",
@@ -117,9 +122,52 @@ def display_value(key, value):
         }
         or key.endswith("_mtime_ns")
         or key == "mtime_ns"
-    ):
-        return local_time(value)
-    return formatted(value)
+    )
+
+
+def observation_measurement(section, key, value):
+    # The observation record mixes measurements and text. Keep its field types
+    # through formatting, including fields whose measurement was unavailable.
+    if is_timestamp(key):
+        return False
+    return (
+        type(value) in (int, float)
+        or key
+        in {
+            "access_denied",
+            "age_seconds_at_export",
+            "allocated_bytes",
+            "application_peak_bytes",
+            "average_regular_file_bytes",
+            "candidate_count",
+            "candidate_logical_bytes",
+            "descendant_directories",
+            "directories",
+            "directories_per_second",
+            "direct_bytes",
+            "direct_files",
+            "elapsed_seconds",
+            "elapsed_seconds_per_object",
+            "active_seconds",
+            "paused_seconds",
+            "physical_reclaimable_bytes",
+            "error_events",
+            "files",
+            "files_per_second",
+            "free",
+            "logical_bytes",
+            "objects",
+            "objects_per_second",
+            "quota_bytes",
+            "regular_files",
+            "retention_depth",
+            "scanner_peak_bytes",
+            "total",
+            "traversal_depth",
+            "used",
+        }
+        or (section.startswith("Operational labels / ") and key == "3")
+    )
 
 
 def criteria_text(criteria):
@@ -309,6 +357,11 @@ def permission_sections(view):
                 yield title, columns, rows
 
 
+def permission_numeric_columns(columns):
+    measurements = {"Directories", "Files", "Logical size", "Order", "Access mask"}
+    return tuple(i for i, column in enumerate(columns) if column in measurements)
+
+
 def chart_data(view, kind):
     if view["profile"] == "performance":
         return "File size distribution", "Observed files", list(view["file_size_counts"].items())
@@ -477,6 +530,7 @@ def mount_exclusion_note(view):
 def pdf_file(v, path):
     from reportlab import __file__ as reportlab_path
     from reportlab.lib import colors
+    from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.pdfbase import pdfmetrics
@@ -523,6 +577,10 @@ def pdf_file(v, path):
             ("th", True, 8, 11, "#ffffff", 0, 0),
         ]
     }
+    for style in ("cell", "th"):
+        styles[style + "_numeric"] = ParagraphStyle(
+            style + "_numeric", parent=styles[style], alignment=TA_RIGHT
+        )
 
     def p(text, style="body"):
         return Paragraph(safe(text), styles[style])
@@ -549,6 +607,7 @@ def pdf_file(v, path):
         pagesize=A4,
         title="Diranalyser | " + title,
         author="Diranalyser",
+        creator="Diranalyser " + v["application_version"],
         subject="Storage analysis",
         leftMargin=42,
         rightMargin=42,
@@ -576,34 +635,32 @@ def pdf_file(v, path):
         )
     )
 
-    def table(rows, widths, header=True):
-        # Allocate measured width for numeric cells before laying out wrapped text.
+    def table(rows, widths, numeric=(), *, numeric_fields=()):
         widths = list(widths)
-        for col, w in enumerate(widths):
-            samples = [
-                str(row[col])
-                for row in rows[1:]
-                if re.fullmatch(r"[0-9][0-9,.]*(?: %|%)?", str(row[col]))
-            ]
-            need = max((pdfmetrics.stringWidth(v, "Evidence", 8) + 13 for v in samples), default=0)
-            if need > w:
-                donor = max((i for i in range(len(widths)) if i != col), key=widths.__getitem__)
-                extra = min(need - w, max(0, widths[donor] - 65))
-                widths[col] += extra
-                widths[donor] -= extra
+        # Make room for a measurement when another column has room to spare.
+        for col in numeric:
+            need = max(
+                (pdfmetrics.stringWidth(str(row[col]), "Evidence", 8) + 13 for row in rows[1:]),
+                default=0,
+            )
+            if need > widths[col]:
+                donors = [i for i in range(len(widths)) if i not in numeric]
+                if donors:
+                    donor = max(donors, key=widths.__getitem__)
+                    extra = min(need - widths[col], max(0, widths[donor] - 65))
+                    widths[col] += extra
+                    widths[donor] -= extra
 
-        def cell(value, header):
-            if not header and re.fullmatch(r"[0-9][0-9,.]*(?: %|%)?", str(value)):
-                return Paragraph(
-                    safe(value),
-                    ParagraphStyle("numeric", parent=styles["cell"], alignment=2, splitLongWords=0),
-                )
-            return p(str(value), "th" if header else "cell")
+        def cell(row, col, header):
+            style = "th" if header else "cell"
+            if col in numeric or (col == 1 and row[0] in numeric_fields):
+                style += "_numeric"
+            return p(row[col], style)
 
         t = LongTable(
-            [[cell(s, header and ix == 0) for s in row] for ix, row in enumerate(rows)],
+            [[cell(row, col, ix == 0) for col in range(len(row))] for ix, row in enumerate(rows)],
             colWidths=widths,
-            repeatRows=int(header),
+            repeatRows=1,
             splitByRow=1,
         )
         commands = [
@@ -614,13 +671,12 @@ def pdf_file(v, path):
             ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
             (
                 "ROWBACKGROUNDS",
-                (0, 1 if header else 0),
+                (0, 1),
                 (-1, -1),
                 [colors.white, colors.HexColor("#eff5f4")],
             ),
         ]
-        if header:
-            commands.append(("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#215955")))
+        commands.append(("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#215955")))
         t.setStyle(TableStyle(commands))
         return t
 
@@ -642,7 +698,7 @@ def pdf_file(v, path):
             (heading(a), display_value(a, v[a]), heading(b), display_value(b, v[b])) for a, b in primary
         ]
         story += [
-            table(rows, [width * 0.29, width * 0.21, width * 0.3, width * 0.2]),
+            table(rows, [width * 0.29, width * 0.21, width * 0.3, width * 0.2], (1, 3)),
             p(v["interpretation"]),
         ]
         story += [
@@ -707,7 +763,9 @@ def pdf_file(v, path):
             story += [
                 p("File size distribution", "h"),
                 table(
-                    [("Bin", "Files")] + list(v["file_size_counts"].items()), [width * 0.6, width * 0.4]
+                    [("Bin", "Files")] + list(v["file_size_counts"].items()),
+                    [width * 0.6, width * 0.4],
+                    (1,),
                 ),
             ]
     else:
@@ -728,6 +786,7 @@ def pdf_file(v, path):
                     ),
                 ],
                 [width * 0.36, width * 0.30, width * 0.34],
+                (0, 1, 2),
             ),
             p(
                 "Volume capacity: "
@@ -948,7 +1007,18 @@ def pdf_file(v, path):
                 p("Rates use elapsed wall seconds including recorded pauses."),
                 p(" · ".join(f"{heading(k)}: {display_value(k, metrics.get(k))}" for k in keys)),
             ]
-        story.append(table([("Field", "Observed value")] + audit, [width * 0.31, width * 0.69]))
+        story.append(
+            table(
+                [("Field", "Observed value")] + audit,
+                [width * 0.31, width * 0.69],
+                numeric_fields={
+                    "Result revision",
+                    "Analysis duration (seconds)",
+                    "Age at export (seconds)",
+                    "Configured limit (bytes)",
+                },
+            )
+        )
         for field, title_ in (
             ("branches", "Directory summary"),
             ("candidates", "Candidate branches"),
@@ -1015,7 +1085,7 @@ def pdf_file(v, path):
                     (r[0], r[1], r[4]) for r in rows
                 ]
                 story.extend(
-                    [p(title_, "h"), table(listing, [width * 0.49, width * 0.16, width * 0.35])]
+                    [p(title_, "h"), table(listing, [width * 0.49, width * 0.16, width * 0.35], (1,))]
                 )
                 continue
             if v["profile"] == "executive" and field == "branches":
@@ -1024,7 +1094,7 @@ def pdf_file(v, path):
                 ]
                 story[decision_table_index:decision_table_index] = [
                     p(title_, "h"),
-                    table(compact, [width * f for f in (0.43, 0.25, 0.16, 0.16)]),
+                    table(compact, [width * f for f in (0.43, 0.25, 0.16, 0.16)], (1, 2, 3)),
                 ]
                 continue
             section = [
@@ -1042,6 +1112,7 @@ def pdf_file(v, path):
                     ]
                     + rows,
                     [width * f for f in (0.32, 0.15, 0.10, 0.09, 0.19, 0.15)],
+                    (1, 2, 3),
                 ),
             ]
             if field == "branches" and v["profile"] == "executive":
@@ -1075,6 +1146,7 @@ def pdf_file(v, path):
                             [("Band", "Logical size" if "logical size" in name else "Files")]
                             + [(k, formatted(n)) for k, n in list(mapping.items())[:30]],
                             [width * 0.55, width * 0.45],
+                            (1,),
                         ),
                     ]
             if v.get("directory_age_counts"):
@@ -1086,6 +1158,7 @@ def pdf_file(v, path):
                         + list(zip(v["age_count_bins"], reversed(counts[:-1])))
                         + [("Unknown or future", counts[-1])],
                         [width * 0.6, width * 0.4],
+                        (1,),
                     ),
                 ]
             if v.get("operational_labels"):
@@ -1102,6 +1175,7 @@ def pdf_file(v, path):
                             )
                         ],
                         [width * 0.32, width * 0.48, width * 0.20],
+                        (2,),
                     ),
                 ]
         if v.get("permission_detail_status") and v["permission_detail_status"] != "not collected":
@@ -1142,7 +1216,13 @@ def pdf_file(v, path):
             }
             weights = [widths.get(c, 1) for c in columns]
             story.append(p(section_title, "h"))
-            story.append(table([columns, *rows], [width * w / sum(weights) for w in weights]))
+            story.append(
+                table(
+                    [columns, *rows],
+                    [width * w / sum(weights) for w in weights],
+                    permission_numeric_columns(columns),
+                )
+            )
     doc.build(story)
     marker = f"%Diranalyser {v['report_id']} {v['result_id']} {v['revision']}\n".encode("ascii")
     with path.open("r+b") as stream:
@@ -1186,9 +1266,11 @@ def html_file(view, path, kind):
     env = Environment(loader=BaseLoader(), autoescape=select_autoescape(default=True))
     template = env.from_string("""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:">
+<meta name="generator" content="Diranalyser {{ application_version }}">
 <title>{{ report_title }} | Diranalyser</title><style>
 *{box-sizing:border-box}body{margin:0;color:#203944;font:16px/1.5 system-ui,sans-serif;background:#f2f6f5}main{max-width:1000px;margin:auto;padding:28px;background:white}
 header{border-bottom:3px solid #206357;padding-bottom:20px}small{color:#36574f}h1{margin:8px 0}h2{color:#214e49}td,th{text-align:left;padding:6px 10px;overflow-wrap:anywhere;vertical-align:top}
+th.numeric,td.numeric{text-align:right}
 table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{background:#214e49;color:white}tr:nth-child(even){background:#f0f5f3}
 #chart{height:{{ height }}px}caption{text-align:left;font-size:1.1rem;font-weight:bold;padding:1em 0 .3em}button{padding:.45rem .8rem}</style></head>
 <body><main><header><small>DIRANALYSER</small><h1>{{ report_title }}</h1><strong>{{ status }} / {{ coverage }} coverage</strong></header>
@@ -1196,11 +1278,12 @@ table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{
 {% if limitations %}<p>{{ limitations }}</p><p>{{ next_steps }}</p>{% endif %}
 <h2>{{ chart_title }}</h2>{% if has_data %}<button id="order" type="button">Reverse chart order</button><div id="chart" role="img" aria-label="{{ chart_title }}"></div>{% else %}<p>No applicable observations.</p>{% endif %}
 {% if criteria %}<h2>Scan criteria</h2><p>{{ criteria }}</p>{% endif %}
-{% if directories %}<table><caption>Directories</caption><tr><th>Relative path</th><th>Size</th><th>Files</th><th>Directories</th><th>Latest modification (local)</th></tr>
-{% for row in directories %}<tr><td>{{ row.label }}</td><td>{{ human_size(row.logical_bytes) }}</td><td>{{ row.files }}</td><td>{{ row.directories }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
-{% for title,columns,records in permissions %}<table><caption>{{ title }}</caption><thead><tr>{% for col in columns %}<th>{{ col }}</th>{% endfor %}</tr></thead><tbody>{% for row in records %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% endfor %}
+{% if directories %}<table><caption>Directories</caption><tr><th>Relative path</th><th class="numeric">Size</th><th class="numeric">Files</th><th class="numeric">Directories</th><th>Latest modification (local)</th></tr>
+{% for row in directories %}<tr><td>{{ row.label }}</td><td class="numeric">{{ human_size(row.logical_bytes) }}</td><td class="numeric">{{ row.files }}</td><td class="numeric">{{ row.directories }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
+{% macro align(numeric) %}{% if numeric %} class="numeric"{% endif %}{% endmacro %}
+{% for title,columns,records,numeric in permissions %}<table><caption>{{ title }}</caption><thead><tr>{% for col in columns %}<th{{ align(loop.index0 in numeric) }}>{{ col }}</th>{% endfor %}</tr></thead><tbody>{% for row in records %}<tr>{% for cell in row %}<td{{ align(loop.index0 in numeric) }}>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% endfor %}
 <table><caption>Observation record</caption><thead><tr><th>Section</th><th>Field</th><th>Value</th></tr></thead><tbody>
-{% for section,key,value in rows %}<tr><td>{{ section }}</td><td>{{ key }}</td><td>{{ value }}</td></tr>{% endfor %}</tbody></table>
+{% for section,key,value,numeric in rows %}<tr><td>{{ section }}</td><td>{{ key }}</td><td{{ align(numeric) }}>{{ value }}</td></tr>{% endfor %}</tbody></table>
 </main>{% if has_data %}<script>{{ library }}</script><script type="application/json" id="chart-values">{{ payload }}</script><script>
 const d=JSON.parse(document.getElementById('chart-values').textContent);
 let reversed=false;
@@ -1227,6 +1310,7 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
     )
     page = template.render(
         report_title=report_title,
+        application_version=view["application_version"],
         status=view["status"].upper(),
         coverage=view["coverage"],
         limitations=view.get("limitations", view.get("interpretation")),
@@ -1239,9 +1323,12 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         directories=view.get("branches", []),
         human_size=human_size,
         local_time=local_time,
-        permissions=permission_sections(view),
+        permissions=(
+            (title, columns, records, permission_numeric_columns(columns))
+            for title, columns, records in permission_sections(view)
+        ),
         rows=(
-            (section, heading(k), display_value(k, val))
+            (section, heading(k), display_value(k, val), observation_measurement(section, k, val))
             for section, k, val in items(
                 {
                     k: v

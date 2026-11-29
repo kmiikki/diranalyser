@@ -1,6 +1,6 @@
 # Operating guide
 
-Diranalyser 0.9.0 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
+Diranalyser 0.9.1 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Desktop](#desktop)
@@ -25,7 +25,7 @@ Quick mode counts regular file entries by logical bytes, including direct files 
 
 ## Desktop
 
-Enter an authorized path, or use Browse to explicitly enumerate its immediate directories. Choose the profile and optional features, then Scan. Quick is the lightest mode. Inactivity enables timestamp review and distributions. Detailed collects distributions. Lifecycle includes inactivity and distributions. Inventory and exports have separate, explicit controls. Options can request extra per-object I/O or OS/directory lookups. Review the source, capability checks and destinations before starting. Browse does not keep a persistent recent-directory list. **Help** or **F1** opens this guide in a separate, resizable offline window. You can select and copy text while the main window remains usable.
+Enter an authorized path, or use Browse to explicitly enumerate its immediate directories. Choose the profile and optional features, then Scan. Quick is the lightest mode. Inactivity enables timestamp review and distributions. Detailed collects distributions. Lifecycle includes inactivity and distributions. Inventory and exports have separate, explicit controls. Options can request extra per-object I/O or OS/directory lookups. Review the source, capability checks and destinations before starting. Browse does not keep a persistent recent-directory list. Open this guide with the **Help** button, **Help → User guide**, or **F1**. You can select and copy text in the resizable offline window while the main window remains usable. **Help → About Diranalyser** shows the application version, license and runtime details.
 
 A single click selects a row or bar. Double-click or Enter opens a directory. Backspace or **Parent** moves up. Alt+Left and Alt+Right follow navigation history. Quick and Detailed reuse cached immediate child rows. If a deeper directory lacks those rows, confirm the prompt to scan only that branch. **Cancel** keeps the previous view. Storage shows the selected observation interval and coverage. The root and previous analyses stay available. The bounded navigation cache may evict older branches, and very wide directories may still show **Other directories** after a focused scan. Use the table context menu for a focused investigation. F5 refreshes the displayed scope. Open **Files in current directory** to inspect immediate regular files. When metadata was not retained, confirm a separate non-recursive inspection. Table sorting, filtering, units, scale and chart metric change the current view without a new scan. The filter applies only to retained detail. Pause and cancellation are requests. A blocked operating-system call can delay completion. Closing an active window requests cancellation and waits asynchronously.
 
@@ -122,4 +122,4 @@ For upgrades, extract into a clean directory and verify the published checksum a
 
 ## Platform testing
 
-The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.0 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and browser interaction with offline HTML still need practical testing. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.
+The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.1 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.

@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.9.1 — beta presentation corrections
+
+- Align measurements and numeric column headings in PDF and HTML reports, including missing measurements.
+- Refresh the synthetic examples with native high-DPI PNG captures and fit Help images to the available width.
+- Add the Help menu and About Diranalyser. Keep the application version in About, the CLI, report metadata and package filenames.
+
 ## 0.9.0 — first beta candidate
 
 - Preserve Unix execution permissions and LF line endings for the portable launcher.

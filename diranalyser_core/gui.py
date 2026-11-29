@@ -4,28 +4,33 @@ import html
 import json
 import math
 import os
+import platform
 import re
 import threading
 import time
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from queue import Empty, SimpleQueue
 
-from . import __version__
+from . import __release_status__, __version__
 from .cli import APP_DIR, qt_binding
 
 if qt_binding() == "PySide6":
     from PySide6 import QtCore as C
     from PySide6 import QtGui as G
     from PySide6 import QtWidgets as W
+    from PySide6 import __version__ as BINDING_VERSION
 
     Signal, Shortcut = C.Signal, G.QShortcut
+    BINDING = "PySide6"
 else:
     from PyQt5 import QtCore as C
     from PyQt5 import QtGui as G
     from PyQt5 import QtWidgets as W
 
     Signal, Shortcut = C.pyqtSignal, W.QShortcut
+    BINDING, BINDING_VERSION = "PyQt5", C.PYQT_VERSION_STR
 
 from .output import filename, friendly_error, output_directory, publication_risk, validate_directory
 from .report_renderer import local_time, lookup_description
@@ -474,6 +479,11 @@ class GuideBrowser(W.QTextBrowser):
     def __init__(self, docs):
         super().__init__()
         self.docs = docs
+        self.images = {}
+        self.image_layout = None
+        self.fit_timer = C.QTimer(self)
+        self.fit_timer.setSingleShot(True)
+        self.fit_timer.timeout.connect(self.fit_images)
         self.setOpenLinks(False)
 
     def local_path(self, url):
@@ -490,16 +500,61 @@ class GuideBrowser(W.QTextBrowser):
         return None
 
     def loadResource(self, kind, url):
-        path = self.local_path(url)
-        if kind == G.QTextDocument.ResourceType.ImageResource and path and path.is_file():
-            return G.QImage(str(path))
+        if kind == G.QTextDocument.ResourceType.ImageResource:
+            path = self.local_path(url)
+            if path and path.is_file():
+                return G.QImage(str(path))
         return C.QByteArray()
+
+    def load_images(self):
+        self.images.clear()
+        self.image_layout = None
+        block = self.document().begin()
+        while block.isValid():
+            fragments = block.begin()
+            while not fragments.atEnd():
+                fmt = fragments.fragment().charFormat()
+                if fmt.isImageFormat():
+                    url = C.QUrl(fmt.toImageFormat().name())
+                    if url not in self.images:
+                        image = self.loadResource(G.QTextDocument.ResourceType.ImageResource, url)
+                        if isinstance(image, G.QImage) and not image.isNull():
+                            self.images[url] = image
+                fragments += 1
+            block = block.next()
+        self.fit_images()
+
+    def fit_images(self):
+        if not self.images:
+            return
+        doc = self.document()
+        ratio = self.devicePixelRatioF()
+        width = max(1, math.floor((self.viewport().width() - 2 * doc.documentMargin()) * ratio))
+        if self.image_layout == (width, ratio):
+            return
+        self.image_layout = width, ratio
+        for url, original in self.images.items():
+            # Resize from the captured pixels once, at the display's pixel density.
+            image = (
+                original.scaledToWidth(width, Qt.TransformationMode.SmoothTransformation)
+                if width < original.width()
+                else G.QImage(original)
+            )
+            image.setDevicePixelRatio(ratio)
+            doc.addResource(
+                G.QTextDocument.ResourceType.ImageResource, doc.baseUrl().resolved(url), image
+            )
+        doc.markContentsDirty(0, doc.characterCount())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_timer.start(0)
 
 
 class GuideDialog(W.QDialog):
     def __init__(self, parent, docs):
         super().__init__(parent)
-        self.setWindowTitle(f"Diranalyser {__version__} Help")
+        self.setWindowTitle("Diranalyser Help")
         self.resize(800, 660)
         layout = W.QVBoxLayout(self)
         self.back = button("Operating guide", lambda: self.show_document(docs / "guide.md"))
@@ -512,6 +567,19 @@ class GuideDialog(W.QDialog):
         layout.addWidget(self.note)
         self.show_document(docs / "guide.md")
 
+    def event(self, event):
+        if event.type() == getattr(C.QEvent.Type, "DevicePixelRatioChange", None) and hasattr(
+            self, "browser"
+        ):
+            self.browser.fit_timer.start(0)
+        return super().event(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.windowHandle().property("guideScreenConnected"):
+            self.windowHandle().screenChanged.connect(lambda *_: self.browser.fit_timer.start(0))
+            self.windowHandle().setProperty("guideScreenConnected", True)
+
     def show_document(self, path):
         self.note.hide()
         self.browser.document().setBaseUrl(C.QUrl.fromLocalFile(str(path)))
@@ -523,6 +591,7 @@ class GuideDialog(W.QDialog):
                 self.browser.setPlainText(contents)
         except OSError, UnicodeError:
             self.browser.setPlainText(f"Could not open the bundled help document: {path.name}")
+        self.browser.load_images()
         self.browser.moveCursor(G.QTextCursor.MoveOperation.Start)
         self.back.setVisible(path.name != "guide.md")
 
@@ -555,6 +624,52 @@ class GuideDialog(W.QDialog):
                     self.browser.ensureCursorVisible()
                     return
             block = block.next()
+
+
+class AboutDialog(W.QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("About Diranalyser")
+        layout = W.QVBoxLayout(self)
+        layout.addWidget(label("Diranalyser", "title"))
+        layout.addWidget(label(f"Version {__version__} · {__release_status__}"))
+        layout.addWidget(label("Read-only storage analysis and cleanup decision support."))
+        try:
+            license_lines = (APP_DIR / "LICENSE").read_text(encoding="utf-8").splitlines()
+        except OSError, UnicodeError:
+            license_lines = []
+        layout.addWidget(
+            label(
+                next(
+                    (line for line in license_lines if line.startswith("Copyright (c) ")),
+                    "Copyright information unavailable.",
+                )
+            )
+        )
+        layout.addWidget(label("MIT License · See LICENSE in the distribution."))
+
+        try:
+            with (APP_DIR / "pyproject.toml").open("rb") as stream:
+                urls = tomllib.load(stream)["project"].get("urls", {})
+            repository = C.QUrl(urls.get("Repository", ""))
+        except OSError, KeyError, ValueError, TypeError:
+            repository = C.QUrl()
+        if repository.scheme() == "https" and repository.host() == "github.com":
+            link = W.QLabel(
+                f'<a href="{html.escape(repository.toString(), quote=True)}">GitHub repository</a>'
+            )
+            link.setOpenExternalLinks(True)
+            layout.addWidget(link)
+
+        runtime = W.QFormLayout()
+        runtime.addRow("Python", label(platform.python_version()))
+        runtime.addRow("Qt binding", label(f"{BINDING} {BINDING_VERSION} (Qt {C.qVersion()})"))
+        runtime.addRow("Operating system", label(C.QSysInfo.prettyProductName()))
+        runtime.addRow("Architecture", label(platform.machine() or C.QSysInfo.currentCpuArchitecture()))
+        layout.addLayout(runtime)
+        close = W.QDialogButtonBox(W.QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(self.close)
+        layout.addWidget(close)
 
 
 STYLE = """
@@ -918,8 +1033,8 @@ class Window(W.QMainWindow):
         self.history, self.forward = [], []
         self.pending_navigation = None
         self.navigation_cancelled = False
-        self.help_dialog = None
-        self.setWindowTitle(f"Diranalyser {__version__}")
+        self.help_dialog = self.about_dialog = None
+        self.setWindowTitle("Diranalyser")
         self.resize(1130, 740)
         container = W.QWidget()
         self.setCentralWidget(container)
@@ -1385,9 +1500,13 @@ class Window(W.QMainWindow):
             menu.addAction(text, func)
         menu.addSeparator()
         menu.addAction("Apply stricter policy…", self.choose_policy)
+        help_menu = self.menuBar().addMenu("Help")
+        guide_action = help_menu.addAction("User guide", self.show_help)
+        guide_action.setShortcut(G.QKeySequence("F1"))
+        help_menu.addSeparator()
+        help_menu.addAction("About Diranalyser", self.show_about)
         self.shortcuts = []
         for key, fn in (
-            ("F1", self.show_help),
             ("F5", self.refresh),
             ("Esc", self.cancel_job),
             ("Alt+Left", self.back),
@@ -1499,6 +1618,13 @@ class Window(W.QMainWindow):
         self.help_dialog.show()
         self.help_dialog.raise_()
         self.help_dialog.activateWindow()
+
+    def show_about(self):
+        if self.about_dialog is None:
+            self.about_dialog = AboutDialog(self)
+        self.about_dialog.show()
+        self.about_dialog.raise_()
+        self.about_dialog.activateWindow()
 
     def toggle_analysis_details(self, expanded):
         self.analysis_details_toggle.setArrowType(

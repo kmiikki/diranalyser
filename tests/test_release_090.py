@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from diranalyser_core import __version__
+from diranalyser_core import __release_status__, __version__
 from diranalyser_core.engine import scan
 from diranalyser_core.model import ScanRequest, source_path
 from diranalyser_core.policy import Policy
@@ -247,6 +248,30 @@ class BetaPresentation(unittest.TestCase):
             self.app.processEvents()
             self.assertIs(win.help_dialog, help_window)
             self.assertTrue(help_window.isVisible())
+            self.assertEqual(win.windowTitle(), "Diranalyser")
+            self.assertEqual(help_window.windowTitle(), "Diranalyser Help")
+            help_window.close()
+            menus = win.menuBar().actions()
+            self.assertEqual([menu.text() for menu in menus], ["Settings", "Help"])
+            guide_action, separator, about_action = menus[-1].menu().actions()
+            self.assertEqual(guide_action.text(), "User guide")
+            self.assertTrue(separator.isSeparator())
+            guide_action.trigger()
+            self.assertIs(win.help_dialog, help_window)
+            self.assertTrue(help_window.isVisible())
+            help_window.close()
+            about_action.trigger()
+            self.assertTrue(win.about_dialog.isVisible())
+            self.assertEqual(win.about_dialog.windowTitle(), "About Diranalyser")
+            labels = [widget.text() for widget in win.about_dialog.findChildren(gui.W.QLabel)]
+            self.assertIn(f"Version {__version__} · {__release_status__}", labels)
+            self.assertIn(platform.python_version(), labels)
+            self.assertIn(f"{gui.BINDING} {gui.BINDING_VERSION} (Qt {gui.C.qVersion()})", labels)
+            self.assertIn(gui.C.QSysInfo.prettyProductName(), labels)
+            self.assertIn(platform.machine() or gui.C.QSysInfo.currentCpuArchitecture(), labels)
+            self.assertIn("MIT License · See LICENSE in the distribution.", labels)
+            self.assertTrue(any(line.startswith("Copyright (c) 2026 ") for line in labels))
+            win.about_dialog.close()
             self.assertEqual(self.settings.values, {**prior[2], "rate_limit": 10})
             help_window.close()
             win.cancel_job()
@@ -256,3 +281,30 @@ class BetaPresentation(unittest.TestCase):
     def test_missing_bundled_guide_is_reported_in_dialog(self):
         dialog = self.gui.GuideDialog(self.window(), self.base)
         self.assertIn("Could not open the bundled help document: guide.md", dialog.browser.toPlainText())
+
+    def test_help_images_fit_the_viewport_at_device_resolution(self):
+        gui = self.gui
+        dialog = gui.GuideDialog(self.window(), gui.APP_DIR / "docs")
+        self.addCleanup(dialog.close)
+        dialog.show()
+        browser = dialog.browser
+        doc = browser.document()
+        url = gui.C.QUrl("examples/storage.png")
+        original = browser.images[url]
+        self.assertEqual(original.width(), 2660)
+
+        for window_width in (800, 540, 800):
+            dialog.resize(window_width, 660)
+            self.app.processEvents()
+            self.app.processEvents()
+            rendered = doc.resource(gui.G.QTextDocument.ResourceType.ImageResource, url)
+            self.assertEqual(rendered.devicePixelRatio(), browser.devicePixelRatioF())
+            self.assertLessEqual(rendered.width(), original.width())
+            width = min(
+                browser.viewport().width() - 2 * doc.documentMargin(),
+                original.width() / rendered.devicePixelRatio(),
+            )
+            self.assertAlmostEqual(rendered.width() / rendered.devicePixelRatio(), width, delta=1)
+            self.assertAlmostEqual(
+                rendered.width() / rendered.height(), original.width() / original.height(), delta=0.01
+            )

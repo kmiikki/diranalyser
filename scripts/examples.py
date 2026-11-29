@@ -94,6 +94,9 @@ def generate(dest):
     from diranalyser_core import gui
     from diranalyser_core.findings import group_filter
 
+    # Capture the widgets at native high-DPI resolution. Qt rasterizes the text
+    # and controls directly at this density before saving the lossless PNGs.
+    os.environ.setdefault("QT_SCALE_FACTOR", "2")
     app = gui.W.QApplication.instance() or gui.W.QApplication([])
     app.setStyle("Fusion")
     app.setStyleSheet(gui.STYLE)
@@ -182,7 +185,8 @@ def generate(dest):
 
         def grab(widget, name):
             app.processEvents()
-            assert widget.grab().save(str(dest / (name + ".png")))
+            screenshot = widget.grab()
+            assert screenshot.save(str(dest / (name + ".png")), "PNG")
 
         def modal(action, name):
             def capture():

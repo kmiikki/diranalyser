@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import replace
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from diranalyser_core.engine import scan
@@ -211,6 +212,65 @@ class ReportContracts(unittest.TestCase):
         self.assertIn("Collection-87", "\n".join(pages))
         self.assertTrue(any("Directory summary" in text for text in pages))
         self.assertGreaterEqual(sum("Logical size" in p for p in pages), 3)
+
+    def test_pdf_and_html_use_measurement_semantics_for_alignment(self):
+        from pypdf import PdfReader
+        from reportlab.lib.enums import TA_LEFT, TA_RIGHT
+        from reportlab.platypus import LongTable
+        from diranalyser_core.report_renderer import html_file, pdf_file
+
+        for profile in ("executive", "standard", "technical", "performance"):
+            with self.subTest(profile=profile):
+                view = report_view(self.result, policy=PERSONAL, profile=profile, identified=True)
+                if profile == "performance":
+                    view.update(
+                        elapsed_seconds_per_object=0.000012,
+                        scanner_peak_bytes=1 << 25,
+                        average_regular_file_bytes=None,
+                    )
+                else:
+                    view["branches"][0]["label"] = "123"
+                    view["branches"][0]["newest_mtime_ns"] = None
+                pdf = self.work / f"align-{profile}.pdf"
+                with patch("reportlab.platypus.LongTable", wraps=LongTable) as tables:
+                    pdf_file(view, pdf)
+                generator = f"Diranalyser {view['application_version']}"
+                self.assertEqual(PdfReader(pdf).metadata.creator, generator)
+                paragraphs = [call.args[0] for call in tables.call_args_list]
+                if profile == "performance":
+                    measurement = paragraphs[0]
+                    for row in measurement:
+                        self.assertEqual([cell.style.alignment for cell in row], [TA_LEFT, TA_RIGHT] * 2)
+                    self.assertIn(
+                        "12.00 µs", [cell.getPlainText() for row in measurement for cell in row]
+                    )
+                    self.assertEqual(measurement[-1][-1].getPlainText(), "Unavailable")
+                else:
+                    table = next(t for t in paragraphs if t[1][0].getPlainText() == "123")
+                    for row in table:
+                        self.assertEqual(
+                            [cell.style.alignment for cell in row[:4]],
+                            [TA_LEFT, TA_RIGHT, TA_RIGHT, TA_RIGHT],
+                        )
+                    if profile != "executive":
+                        self.assertEqual(table[1][4].getPlainText(), "Unavailable")
+                        self.assertEqual(table[1][4].style.alignment, TA_LEFT)
+                destination = self.work / f"align-{profile}.html"
+                html_file(view, destination, "size")
+                page = destination.read_text(encoding="utf-8")
+                self.assertIn(f'<meta name="generator" content="{generator}">', page)
+                self.assertIn("th.numeric,td.numeric{text-align:right}", page)
+                if profile == "performance":
+                    self.assertIn('<td class="numeric">12.00 µs</td>', page)
+                    self.assertIn('<td class="numeric">32.00 MiB</td>', page)
+                    self.assertIn(
+                        '<td>Average regular-file size</td><td class="numeric">Unavailable</td>', page
+                    )
+                else:
+                    self.assertIn('<th>Relative path</th><th class="numeric">Size</th>', page)
+                    self.assertIn('<td>123</td><td class="numeric">', page)
+                    self.assertIn("<th>Latest modification (local)</th>", page)
+                self.assertIn("<td>Application version</td><td>", page)
 
     def test_html_json_and_performance_exclude_hidden_names(self):
         html = self.export("html").read_text()

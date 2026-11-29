@@ -1,6 +1,13 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.0 is the first beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.1 is the current beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.1 beta candidate
+
+- Linux automated verification covered numeric and text alignment in all four PDF and HTML report profiles, unit-bearing values, unavailable measurements and values that look numeric in text columns. All four synthetic PDFs were rasterized for visual inspection. Chromium opened the corresponding HTML profiles offline and reversed the chart order twice to confirm that it returned to the original ordering.
+- The Help button, Help menu and F1 open the same guide. About displays the current version, beta status, copyright, MIT license and runtime details. The GitHub link is shown when the project's `Repository` URL is configured in `pyproject.toml`.
+- Qt captured all synthetic example screenshots directly at 2× scale. The shared Storage PNG is 2,660 × 1,700 pixels. Help was checked at 1×, 1.25× and 2× with PySide6 and PyQt5. The same PNG was visually checked in a local Chromium preview of the GitHub-flavored Markdown guide.
+- Maintainer acceptance, live GitHub rendering, and the remaining platform gates are open.
 
 ## 0.9.0 beta candidate
 
@@ -156,7 +163,7 @@ For manual acceptance, check local date/offset and directory names on the target
 | AGE / P0 | Fixed calendar cutoffs, file/combined predicate, departure waiting period, maximal non-overlapping branches, distributions | Generated 10,000 old siblings versus qualifying parent, equality, future and missing evidence |
 | PRIV / P0 | Frozen policy, transient default, explicit output guards, policy-filtered renderers, bytecode suppression, no mutation path for source data | Invalid required policy, restrictive categories, source-inside-program, redacted exports, cancellation and isolated cache tests |
 | RUN / P0 | Spawn, coalesced progress, pause, cancellation, kill/reap and failure states | Blocked and killed synthetic workers, native delayed Qt scan, heartbeat and cancel UI measurements |
-| REP / P0 | Executive, Standard, Technical and aggregate Performance views, evidence bundle, headless charts and HTML/PDF/CSV/XLSX/JSON | See reports.md for actual renderer evidence and schema boundary |
+| REP / P0 | Executive, Standard, Technical and aggregate Performance views, evidence bundle, headless charts and HTML/PDF/CSV/XLSX/JSON | 0.9.1 verified semantic numeric alignment and offline Chromium interaction. See reports.md for the schema boundary |
 | CFG / P0 | Validated portable JSON, allowlisted preference serialization, alternate target, create-only first exit and checked overwrites | Settings race/conflict and shell shutdown tests |
 | DIST / P0 | Source-only allowlisted ZIP, checksum, executable Linux launcher, offline guide, cross-CWD Unicode extraction and startup | Linux portable check exercised both launcher forms and Help after extraction. Windows/RPi native package gates open |
 | PATH / P1 | Versioned Windows/POSIX/optical and custom simulations, bounded sibling collisions, capacity and feature-loss warnings | Rule and Unicode boundary tests; no transfer or physical mastering verification |
@@ -231,7 +238,7 @@ RSS for a short-lived spawned process is sampled and may miss the true peak. The
 
 The tested runtime included Python 3.14.10, PySide6 6.12.0, PyQt5 5.15.11 (Qt 5.15.15), Matplotlib 3.11.2, Plotly 7.2.0, ReportLab 5.1.2, pypdf 7.2.0, Jinja2 3.1.6, Pillow 13.0.0 and openpyxl 3.1.5. Primary desktop interaction tests used PySide6. A separate PyQt5 process scanned a synthetic directory and rendered the selected chart.
 
-Actual offline browser interaction is **NOT TESTED**. HTML parser tests verified embedded Plotly and zero external script/image references. Chromium startup was blocked by the sandbox, and the installed QtWebEngine QA backend could not load a compatible QtPositioning symbol. For the outstanding check, open a synthetic HTML report in an approved offline browser, inspect the bars and tooltips, click Reverse chart order twice and verify that the original values and order return. Neither acceptance tool is needed at application runtime.
+The baseline run did not test offline browser interaction. HTML parser tests verified embedded Plotly and zero external script/image references. Chromium startup was blocked by the sandbox, and the installed QtWebEngine QA backend could not load a compatible QtPositioning symbol. See the 0.9.1 entry for the later offline Chromium check. Neither acceptance tool is needed at application runtime.
 
 ## Platform acceptance
 
@@ -239,7 +246,7 @@ Actual offline browser interaction is **NOT TESTED**. HTML parser tests verified
 |---|---|---|---|---|
 | Startup, CLI, synthetic scans and portable source | PASS locally | NOT TESTED | NOT TESTED | NOT TESTED |
 | GUI navigation and responsiveness | PASS offscreen | NOT TESTED | NOT TESTED | NOT TESTED |
-| Headless reports and synthetic decision evidence | PASS PDF/HTML generation; browser interaction NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED |
+| Headless reports and synthetic decision evidence | PASS PDF/HTML generation and offline Chromium chart interaction | NOT TESTED | NOT TESTED | NOT TESTED |
 | Network, share ACL and authentication | NOT TESTED on network | NOT TESTED | NOT TESTED | NOT TESTED |
 | Alternate authentication / direct SMB | NOT SUPPORTED | NOT SUPPORTED | NOT SUPPORTED | NOT SUPPORTED |
 | Active Directory against a real directory | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED |
