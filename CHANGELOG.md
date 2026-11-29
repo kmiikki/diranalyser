@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.9.5 — Exact Compact chart bounds
+
+- End the Compact X-axis at the largest positive value in Top N on both Linear and Log10 scales.
+- Keep regular ticks and gridlines within that range, including a partial final log decade. Show the maximum above its full-width bar.
+
 ## 0.9.4 — Compact chart labels
 
 - Reserve space for directory names and values above Compact bars at ordinary window sizes.

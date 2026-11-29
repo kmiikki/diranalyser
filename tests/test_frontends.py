@@ -389,20 +389,30 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(window.orient.currentText(), "Horizontal")
             child_rows = {row["label"] for row in chart.rows}
 
-            texts = []
+            texts, bars = [], []
 
             class RecordingPainter(gui.G.QPainter):
                 def drawText(self, *args):
                     texts.append(args)
                     return super().drawText(*args)
 
+                def fillRect(self, rect, color):
+                    if isinstance(rect, gui.C.QRectF) and color.name() == "#24776c":
+                        bars.append(rect)
+                    return super().fillRect(rect, color)
+
             def paint_page():
                 texts.clear()
+                bars.clear()
                 with (
                     patch.object(gui.G, "QPainter", RecordingPainter),
                     patch.object(chart, "draw_bars", wraps=chart.draw_bars) as drawn,
                 ):
                     chart.grab()
+                _, plot, _, _, divisor, axis, _, _, _ = drawn.call_args.args
+                largest = max(chart.amount(row) or 0 for row in chart.rows)
+                if largest and divisor:
+                    self.assertEqual(axis.end, largest / divisor)
                 names_and_values = {}
                 for i, (_, row) in enumerate(chart.hit):
                     name, value = texts[2 * i : 2 * i + 2]
@@ -413,10 +423,13 @@ class GuiTests(unittest.TestCase):
                     self.assertLess(name_box.right(), value_box.left())
                     self.assertTrue(name_flags & gui.Qt.AlignmentFlag.AlignLeft)
                     self.assertTrue(value_flags & gui.Qt.AlignmentFlag.AlignRight)
+                    amount = chart.amount(row)
+                    exact = bool(largest and amount == largest)
                     self.assertEqual(
-                        value_text,
-                        chart.value_text(chart.amount(row), chart.chart_total(chart.measured_rows())),
+                        value_text, chart.value_text(amount, chart.chart_total(chart.rows), exact=exact)
                     )
+                    if exact and divisor:
+                        self.assertAlmostEqual(bars[i].right(), plot.right())
                     names_and_values[name_text] = value_text
                 return names_and_values, drawn.call_args.args[5:8]
 

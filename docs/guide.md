@@ -1,6 +1,6 @@
 # Operating guide
 
-Diranalyser 0.9.4 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
+Diranalyser 0.9.5 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Desktop](#desktop)
@@ -38,6 +38,8 @@ The Findings tab gives the selected observation's criteria, feature status, boun
 Both **Horizontal** layouts place the numeric axis along the bottom. **Compact layout** starts enabled and shows a directory name on the left and its value on the right above each bar, including zero and N/A values. Scroll the Compact rows when they exceed the available height. The X-axis stays visible at the bottom and uses the same scale across all rows in the selected Top N. Clear **Compact layout** to put the names on the Y-axis and values on the right. The choice is available in Horizontal and survives orientation changes, navigation and scans. **Save Settings** keeps it for later launches. **Vertical** places the numeric axis on the left and the directory labels along the bottom. Logical size uses one unit per axis. With **SI** or **IEC**, the largest bar in the chart determines the unit. You can also select a fixed unit. Counts use whole-number ticks on a linear axis, and proportions use percent. Proportions can exceed 100% when logical size exceeds the selected capacity, used-space or quota reference.
 
 The **Linear** scale starts at zero. **Log** uses base 10. Its major gridlines mark every power of ten, even when labels are spaced farther apart. Minor gridlines mark 2–9 within each decade when space permits. Smaller plots may show only 2 and 5 or only the decade lines. Zero values have no bar and are shown at the baseline. An unavailable measurement has no bar and is shown as **N/A** where labels fit. Hover over a row or bar for the exact observed bytes or count. Percentage tooltips show the numerator and denominator. **Show grid** starts enabled. Clear it to hide the major and minor gridlines while keeping both axes. The choice applies across Storage navigation and scans. Use **Save Settings** to keep it for future launches. Reports use their own presentation.
+
+In Compact, the largest positive value in the selected Top N sets the right edge on both scales. For example, an axis can end at 303 while the last labelled tick is 300. On the Log scale the upper decade may be partial, with decade intervals still evenly spaced. The largest bars show their values above the bars. For logical size these labels show the exact byte counts. All-zero and unavailable measurements use a reference scale and have no bar. The side-label Horizontal layout and Vertical use rounded bounds.
 
 ![Storage table and chart from a synthetic demonstration](examples/storage.png)
 
@@ -126,4 +128,4 @@ For upgrades, extract into a clean directory and verify the published checksum a
 
 ## Platform testing
 
-The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.4 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.
+The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.5 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.

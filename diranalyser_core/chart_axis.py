@@ -46,18 +46,21 @@ class NumericAxis:
     def minor_grid(self, pixels):
         if not self.log:
             return ()
-        per_decade = pixels / (len(self.major_grid) - 1)
+        per_decade = pixels / (math.log10(self.end) - math.log10(self.start))
         if per_decade * math.log10(10 / 9) >= 5:
             multipliers = range(2, 10)
         elif per_decade * math.log10(2) >= 5:
             multipliers = (2, 5)
         else:
             return ()
-        return tuple(decade * k for decade in self.major_grid[:-1] for k in multipliers)
+        minor = (decade * k for decade in self.major_grid for k in multipliers)
+        return tuple(
+            min(t, self.end) for t in minor if t <= self.end or math.isclose(t, self.end, rel_tol=1e-12)
+        )
 
 
-def linear_axis(peak, intervals, *, integer=False):
-    """Round the upper bound outwards and include zero and the last tick."""
+def linear_axis(peak, intervals, *, integer=False, exact_end=False):
+    """Choose regular ticks on a zero-based axis."""
     raw = (peak or 1) / max(1, intervals)
     decade = 10.0 ** math.floor(math.log10(raw))
     choices = (1, 2, 5, 10) if integer else (1, 2, 2.5, 5, 10)
@@ -66,18 +69,22 @@ def linear_axis(peak, intervals, *, integer=False):
         step = max(1, step)
     count = max(1, math.ceil(peak / step))
     ticks = tuple(i * step for i in range(count + 1))
+    if exact_end and peak > 0:
+        ticks = tuple(min(t, peak) for t in ticks if t <= peak or math.isclose(t, peak, rel_tol=1e-12))
+        return NumericAxis(0, peak, ticks, ticks)
     return NumericAxis(0, count * step, ticks, ticks)
 
 
-def logarithmic_axis(smallest, peak, pixels, tick_spacing):
+def logarithmic_axis(smallest, peak, pixels, tick_spacing, *, exact_end=False):
     """Use actual log10 coordinates, adding room below the smallest positive bar."""
     low = math.floor(math.log10(smallest)) - 1 if smallest else 0
     high = max(low + 1, math.ceil(math.log10(peak)) if peak else 1)
-    stride = max(1, math.ceil((high - low) * tick_spacing / max(1, pixels)))
-    powers = tuple(range(low, high + 1, stride))
-    if powers[-1] != high and (high - powers[-1]) * pixels >= tick_spacing * (high - low):
-        powers += (high,)
-    major_grid = tuple(10.0**n for n in range(low, high + 1))
-    return NumericAxis(
-        major_grid[0], major_grid[-1], tuple(10.0**n for n in powers), major_grid, log=True
-    )
+    end = peak if exact_end and peak > 0 else 10.0**high
+    span = math.log10(end) - low
+    stride = max(1, math.ceil(span * tick_spacing / max(1, pixels)))
+    powers = tuple(n for n in range(low, high + 1) if 10.0**n <= end)
+    labelled = powers[::stride]
+    if (powers[-1] - labelled[-1]) * pixels >= tick_spacing * span:
+        labelled += (powers[-1],)
+    major_grid = tuple(10.0**n for n in powers)
+    return NumericAxis(major_grid[0], end, tuple(10.0**n for n in labelled), major_grid, log=True)

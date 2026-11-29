@@ -27,6 +27,16 @@ class NumericScales(unittest.TestCase):
             ["0", "0.002", "0.004", "0.006", "0.008"],
         )
 
+    def test_exact_linear_end_keeps_regular_ticks(self):
+        axis = linear_axis(303, 5, integer=True, exact_end=True)
+        self.assertEqual(axis.end, 303)
+        self.assertEqual(axis.ticks, (0, 100, 200, 300))
+        self.assertEqual(axis.major_grid, axis.ticks)
+        self.assertEqual(axis.fraction(303), 1)
+        self.assertAlmostEqual(axis.fraction(300), 300 / 303)
+        self.assertEqual(linear_axis(303, 5, integer=True).end, 400)
+        self.assertEqual(linear_axis(0, 5, integer=True, exact_end=True).fraction(0), 0)
+
     def test_log_decades_use_the_same_transform_as_values(self):
         axis = logarithmic_axis(1, 150, 460, 25)
         self.assertEqual(axis.ticks, (0.1, 1, 10, 100, 1000))
@@ -54,3 +64,21 @@ class NumericScales(unittest.TestCase):
         self.assertLess(same.start, 1.0000001)
         self.assertGreater(same.fraction(1.0000001), 0.4)
         self.assertEqual(logarithmic_axis(0, 0, 150, 25).fraction(0), 0)
+
+    def test_exact_log_end_keeps_partial_decade_and_logarithmic_spacing(self):
+        axis = logarithmic_axis(1, 303, 650, 60, exact_end=True)
+        self.assertEqual((axis.start, axis.end), (0.1, 303))
+        self.assertEqual(axis.major_grid, (0.1, 1, 10, 100))
+        self.assertEqual(axis.fraction(303), 1)
+        self.assertEqual(axis.fraction(0), 0)
+        self.assertAlmostEqual(
+            axis.fraction(10) - axis.fraction(1), axis.fraction(100) - axis.fraction(10)
+        )
+        self.assertAlmostEqual(axis.fraction(300) - axis.fraction(100), math.log10(3) / math.log10(3030))
+        self.assertEqual([n for n in axis.minor_grid(650) if n > 100], [200, 300])
+        self.assertTrue(all(axis.start <= n <= axis.end for n in (*axis.ticks, *axis.minor_grid(650))))
+        same = logarithmic_axis(303, 303, 300, 60, exact_end=True)
+        self.assertLess(same.start, 303)
+        self.assertEqual(same.fraction(303), 1)
+        self.assertEqual(logarithmic_axis(0, 0, 300, 60, exact_end=True).fraction(0), 0)
+        self.assertEqual(logarithmic_axis(1, 303, 650, 60).end, 1000)

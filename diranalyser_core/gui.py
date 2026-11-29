@@ -308,18 +308,20 @@ class DirectoryChart(W.QWidget):
             p.end()
             return
 
-        peak = max(measured, default=0)
+        largest = max(measured, default=0)
         divisor, title = 1, self.chart_metric
         if total is not None:
             divisor = total / 100 if total else None
             title = title.removesuffix(" %") + " (%)"
         elif self.chart_metric == "Logical size":
-            unit, divisor = size_axis(peak, self.system)
+            unit, divisor = size_axis(largest, self.system)
             title += f" ({unit})"
         log = self.scale == "Log"
         if log:
             title += " · Log10"
-        peak = max(100 if total is not None else 0, peak / divisor if divisor else 0)
+        peak = largest / divisor if divisor else 0
+        if total is not None and (not compact or not peak):
+            peak = max(100, peak)
         font = p.fontMetrics()
         line = font.height() + 3
         width = self.width()
@@ -327,19 +329,25 @@ class DirectoryChart(W.QWidget):
             ranked, width = self.compact_page(ranked, line)
         else:
             self.compact_scroll.hide()
-        labels = [self.value_text(self.amount(row), total, exact=self.vertical) for row in ranked]
+        labels = [
+            self.value_text(
+                amount, total, exact=self.vertical or (compact and largest > 0 and amount == largest)
+            )
+            for amount in map(self.amount, ranked)
+        ]
         numeric_length = (
             self.height() - 3 * line if self.vertical else width - 48 if compact else self.width() * 0.55
         )
         tick_spacing = line + 4 if self.vertical else 70
         if log:
             smallest = min((n / divisor for n in measured if n > 0 and divisor), default=0)
-            axis = logarithmic_axis(smallest, peak, numeric_length, tick_spacing)
+            axis = logarithmic_axis(smallest, peak, numeric_length, tick_spacing, exact_end=compact)
         else:
             axis = linear_axis(
                 peak,
                 max(1, min(7, int(numeric_length / tick_spacing))),
                 integer=self.chart_metric in {"Files", "Directories"} or divisor == 1 and total is None,
+                exact_end=compact,
             )
         tick_labels = [tick_text(tick) for tick in axis.ticks]
         tick_width = max(map(font.horizontalAdvance, tick_labels))
@@ -502,7 +510,7 @@ class DirectoryChart(W.QWidget):
         if vertical or not self.compact_layout:
             p.drawLine(plot.bottomLeft(), plot.topLeft())
         # Thin tick labels when adjacent text would collide in a narrow pane.
-        previous_right = -1
+        previous_right = -math.inf if self.compact_layout and not vertical else -1
         for tick, label_text in zip(axis.ticks, tick_labels):
             at = point(tick)
             if vertical:
