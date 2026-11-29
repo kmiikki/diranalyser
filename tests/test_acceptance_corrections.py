@@ -160,10 +160,11 @@ class OperatorTests(unittest.TestCase):
         denied = run("--list-all-files")
         self.assertEqual(denied.returncode, 2)
         self.assertFalse(list(self.folder.glob("*.csv")))
-        allowed = run("--list-all-files", "--approve-publication-risk")
+        delimiter = ";"
+        allowed = run("--list-all-files", "--approve-publication-risk", "--delimiter", delimiter)
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
         with next(self.folder.glob("*.csv")).open(newline="") as stream:
-            (row,) = csv.DictReader(stream, delimiter=";")
+            (row,) = csv.DictReader(stream, delimiter=delimiter)
         self.assertEqual(row, {"File": str(self.root / "Documentation" / "sample.txt"), "Size": "5"})
         generated = run("--format", "json", "--report", "performance")
         self.assertEqual(generated.returncode, 0, generated.stderr)
