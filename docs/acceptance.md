@@ -1,6 +1,12 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.5 is the first public release and has passed maintainer acceptance testing on Linux. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.6 is the current candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.6 candidate
+
+- The GitHub-hosted compatibility test run recorded 130 passes and 2 skips on Ubuntu, and 120 passes and 12 skips on Windows. The Windows extended Unicode path and native DACL fixture passed. The Windows package smoke test separately exposed a checkout line-ending conversion in the example evidence. Git now preserves the bytes of the example JSON files. See [the compatibility CI run](https://github.com/kmiikki/diranalyser/actions/runs/46269035952) and [subsequent CI runs](https://github.com/kmiikki/diranalyser/actions/workflows/verify.yml?query=branch%3Amain).
+- Regression coverage checks Windows directory identity, stale preference protection, in-tree stage exclusion, reuse of a completed inventory, CSV path separators and UTF-8 report reads.
+- Manual acceptance of 0.9.6 and native device and institutional validation remain open. The maintainer acceptance recorded below applies to 0.9.5.
 
 ## 0.9.5 release
 

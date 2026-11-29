@@ -1,1 +1,4 @@
 /diranalyser.py text eol=lf
+
+# Preserve the exact bytes of the example evidence and its detached manifest.
+/docs/examples/*.json -text

@@ -4,7 +4,7 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **v0.9.5 is the first public release and has passed maintainer acceptance testing on Linux.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.6 is the current candidate. v0.9.5 is the latest public release.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -71,10 +71,10 @@ The source-only ZIP relies on the Python runtime and libraries in your environme
 
 ## Platform support and testing status
 
-| Platform or environment | v0.9.5 status |
+| Platform or environment | Testing status |
 | --- | --- |
-| Linux x86-64 | Maintainer acceptance includes the Compact Linear and Log10 charts. The local automated suite recorded 131 passes and one skipped native Windows test. |
-| Windows and NTFS | The code includes a Windows provider and simulated checks. Native desktop, NTFS ACL and UNC acceptance are open. |
+| Linux x86-64 | Maintainer acceptance of v0.9.5 includes the Compact Linear and Log10 charts. The test suite also runs on GitHub-hosted Ubuntu. |
+| Windows and NTFS | GitHub-hosted automated tests cover synthetic scans, report output and native long paths and DACLs. Manual desktop, NTFS ACL and UNC acceptance remain open. |
 | Raspberry Pi OS (ARM64) | The portable architecture supports a compatible Python environment. Physical Raspberry Pi validation is open. |
 | Institutional storage | Native SMB shares, real AD/LDAP environments and enforced server quotas require separate validation. |
 
@@ -111,9 +111,9 @@ Verify the archive before extracting it. On Linux, run `sha256sum -c diranalyser
 
 ## How to cite
 
-Kim Miikki. *Diranalyser*, version 0.9.5 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
+Kim Miikki. *Diranalyser*, version 0.9.6 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
-The [CITATION.cff](CITATION.cff) file contains the machine-readable citation.
+See the [candidate citation](CITATION.cff) or the [citation for the public v0.9.5 release](https://github.com/kmiikki/diranalyser/blob/v0.9.5/CITATION.cff).
 
 ## License
 
