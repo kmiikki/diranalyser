@@ -36,6 +36,7 @@ from .output import filename, friendly_error, output_directory, publication_risk
 from .report_renderer import local_time, lookup_description
 from . import permission_display as pd
 from .permission_selection import ACCOUNT_STATES, LIMITS, MODES, SCOPES, SELECTORS, selection_lines
+from .chart_axis import linear_axis, logarithmic_axis, size_axis, tick_text
 from .cli import UNITS, size
 from .model import ScanRequest, source_path
 from .policy import literal, load_policy
@@ -248,107 +249,234 @@ class DirectoryChart(W.QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Interactive directory bar chart")
         self.setMinimumSize(280, 190)
-        self.vertical = False
+        self.vertical = self.preserve_order = False
+        self.show_grid = True
 
     def amount(self, row):
         if self.chart_metric in {"Files", "Directories"}:
             return row[self.chart_metric.lower()]
         return row["bytes"]
 
+    def measured_rows(self):
+        return [row for row in self.rows if not row.get("mount_boundary")]
+
+    def chart_total(self, rows):
+        if self.denominator is not None:
+            return self.denominator
+        return sum(self.amount(row) or 0 for row in rows)
+
+    def value_text(self, amount, total, *, exact=False):
+        if amount is None:
+            return "N/A"
+        if self.chart_metric.endswith("%"):
+            return f"{100 * amount / total:.9g}%" if exact else f"{amount / total:.1%}"
+        if self.chart_metric == "Logical size":
+            return f"{amount:,} B" if exact else size(amount, self.system)
+        return f"{amount:,}"
+
     def paintEvent(self, _):
         p = G.QPainter(self)
-        p.setRenderHint(G.QPainter.RenderHint.Antialiasing)
         self.hit = []
         p.fillRect(self.rect(), G.QColor("#fbfcfa"))
-        measured = [row for row in self.rows if not row.get("mount_boundary")]
+        rows = self.measured_rows()
         ranked = (
-            measured
-            if getattr(self, "preserve_order", False)
-            else sorted(measured, key=self.amount, reverse=True)[: self.limit]
+            rows
+            if self.preserve_order
+            else sorted(rows, key=lambda row: (self.amount(row) is None, -(self.amount(row) or 0)))[
+                : self.limit
+            ]
         )
-        if not ranked:
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No directory bars")
-            p.end()
-            return
-        total = (
-            self.denominator if self.denominator is not None else sum(self.amount(r) for r in measured)
-        )
-        pct = self.chart_metric.endswith("%")
-        if pct and not total:
-            p.drawText(
-                self.rect(),
-                Qt.AlignmentFlag.AlignCenter,
-                "Percentage unavailable · denominator unknown or zero",
+        measured = [self.amount(row) for row in ranked if self.amount(row) is not None]
+        total = self.chart_total(rows) if self.chart_metric.endswith("%") else None
+        if not measured or total == 0:
+            message = (
+                "No directory bars"
+                if not ranked
+                else "Percentage unavailable · denominator unknown or zero"
+                if total == 0
+                else "No measured values"
             )
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, message)
             p.end()
             return
-        maximum = max(1, max(self.amount(r) for r in ranked), (total or 0) if pct else 0)
-        h = min(54, max(1, (self.height() - 16) // len(ranked)))
+
+        peak = max(measured)
+        divisor, title = 1, self.chart_metric
+        if total is not None:
+            divisor = total / 100
+            title = title.removesuffix(" %") + " (%)"
+        elif self.chart_metric == "Logical size":
+            unit, divisor = size_axis(peak, self.system)
+            title += f" ({unit})"
+        log = self.scale == "Log"
+        if log:
+            title += " · Log10"
+        peak = max(100 if total is not None else 0, peak / divisor)
+        font = p.fontMetrics()
+        line = font.height() + 3
+        labels = [self.value_text(self.amount(row), total, exact=self.vertical) for row in ranked]
+        numeric_length = self.height() - 3 * line if self.vertical else self.width() * 0.55
+        tick_spacing = line + 4 if self.vertical else 70
+        if log:
+            smallest = min((n / divisor for n in measured if n > 0), default=0)
+            axis = logarithmic_axis(smallest, peak, numeric_length, tick_spacing)
+        else:
+            axis = linear_axis(
+                peak,
+                max(1, min(7, int(numeric_length / tick_spacing))),
+                integer=self.chart_metric in {"Files", "Directories"} or divisor == 1 and total is None,
+            )
+        tick_labels = [tick_text(tick) for tick in axis.ticks]
+        tick_width = max(map(font.horizontalAdvance, tick_labels))
+        bounds = self.rect()
         if self.vertical:
-            bar_width = max(1, (self.width() - 12) // len(ranked))
-            baseline = self.height() - 30
-            for i, row in enumerate(ranked):
-                amount = self.amount(row)
-                ratio = (
-                    math.log1p(amount) / math.log1p(maximum) if self.scale == "Log" else amount / maximum
-                )
-                left = 6 + i * bar_width
-                rect = C.QRect(left, 8, bar_width, baseline + 16)
-                if row["key"] and row["key"] == self.key:
-                    p.fillRect(rect, G.QColor("#d9eee8"))
-                height = int(max(1, baseline - 24) * ratio)
-                p.fillRect(
-                    left + 3,
-                    baseline - height,
-                    max(1, bar_width - 6),
-                    height,
-                    G.QColor("#24776c" if row["key"] else "#899994"),
-                )
-                p.drawText(
-                    C.QRect(left, baseline + 2, bar_width, 24),
-                    Qt.AlignmentFlag.AlignCenter,
-                    p.fontMetrics().elidedText(row["label"], Qt.TextElideMode.ElideRight, bar_width),
-                )
-                self.hit.append((rect, row))
-            p.end()
-            return
-        for i, row in enumerate(ranked):
-            y = 8 + i * h
-            rect = C.QRect(4, y, self.width() - 8, h)
-            val = self.amount(row)
-            fraction = math.log1p(val) / math.log1p(maximum) if self.scale == "Log" else val / maximum
-            if row["key"] and row["key"] == self.key:
-                p.fillRect(rect, G.QColor("#d9eee8"))
-            p.setPen(G.QColor("#213a36"))
-            suffix = (
-                (f"{val / total:.1%}" if total else "N/A")
-                if pct
-                else (size(val, self.system) if self.chart_metric == "Logical size" else f"{val:,}")
+            # The category labels may use the full slot width below the baseline.
+            left = line + tick_width + 13
+            plot = C.QRectF(
+                left, line, max(1, bounds.width() - left - 8), max(1, bounds.height() - 2 * line - 8)
             )
-            if h >= 19:
-                labelbox = C.QRect(12, y, max(1, self.width() - 115), min(h, 22))
-                p.drawText(
-                    labelbox,
-                    Qt.AlignmentFlag.AlignVCenter,
-                    p.fontMetrics().elidedText(
-                        row["label"], Qt.TextElideMode.ElideRight, labelbox.width()
-                    ),
-                )
-                p.drawText(
-                    C.QRect(self.width() - 102, y, 90, min(h, 22)),
-                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                    suffix,
-                )
-            bar_y = y + min(23, h // 2)
-            p.fillRect(
-                12,
-                bar_y,
-                int((self.width() - 24) * fraction),
-                max(1, min(10, h // 3)),
-                G.QColor("#24776c" if row["key"] else "#899994"),
+            if font.horizontalAdvance(title) > plot.height():
+                title = title.replace("Size / ", "").replace("Logical size", "Size")
+        else:
+            left = min(max(70, int(bounds.width() * 0.24)), 170)
+            right = min(
+                max(tick_width // 2 + 5, max(map(font.horizontalAdvance, labels)) + 13),
+                int(bounds.width() * 0.33),
             )
-            self.hit.append((rect, row))
+            plot = C.QRectF(
+                left,
+                line / 2,
+                max(1, bounds.width() - left - right),
+                min(bounds.height() - 3 * line, len(ranked) * 46),
+            )
+        self.draw_bars(p, plot, ranked, labels, divisor, axis, tick_labels, title, line)
         p.end()
+
+    def draw_bars(self, p, plot, rows, labels, divisor, axis, tick_labels, title, line):
+        vertical = self.vertical
+        step = (plot.width() if vertical else plot.height()) / len(rows)
+        for i, row in enumerate(rows):
+            slot = (
+                C.QRectF(plot.left() + i * step, plot.top(), step, plot.height() + line)
+                if vertical
+                else C.QRectF(3, plot.top() + i * step, self.width() - 6, step)
+            )
+            self.hit.append((slot.toRect(), row))
+            if row["key"] and row["key"] == self.key:
+                p.fillRect(slot, G.QColor("#d9eee8"))
+
+        def point(value):
+            return (
+                plot.bottom() - plot.height() * axis.fraction(value)
+                if vertical
+                else (plot.left() + plot.width() * axis.fraction(value))
+            )
+
+        if self.show_grid:
+            for ticks, color in ((axis.minor, "#edf2ef"), (axis.ticks, "#dbe5df")):
+                p.setPen(G.QColor(color))
+                for tick in ticks:
+                    at = point(tick)
+                    endpoints = (
+                        (plot.left(), at, plot.right(), at)
+                        if vertical
+                        else (at, plot.top(), at, plot.bottom())
+                    )
+                    p.drawLine(C.QLineF(*endpoints))
+
+        font = p.fontMetrics()
+        every = max(1, math.ceil((54 if vertical else line) / step))
+        for i, (row, value) in enumerate(zip(rows, labels)):
+            amount = self.amount(row)
+            ratio = min(1, max(0, axis.fraction(amount / divisor))) if amount is not None else 0
+            color = G.QColor("#24776c" if row["key"] else "#899994")
+            at = plot.left() + i * step if vertical else plot.top() + i * step
+            center = at + step / 2
+            p.setPen(G.QColor("#213a36"))
+            if vertical:
+                height = plot.height() * ratio
+                span = step * 0.68
+                p.fillRect(C.QRectF(center - span / 2, plot.bottom() - height, span, height), color)
+                if font.horizontalAdvance(value) + 4 <= step:
+                    p.drawText(
+                        C.QRectF(at, plot.bottom() - height - line, step, line),
+                        Qt.AlignmentFlag.AlignCenter,
+                        value,
+                    )
+                if i % every == 0:
+                    available = step * min(every, 2 * i + 1, 2 * (len(rows) - i) - 1) - 2
+                    category = font.elidedText(
+                        row["label"], Qt.TextElideMode.ElideRight, max(0, int(available))
+                    )
+                    p.drawText(
+                        C.QRectF(center - available / 2, plot.bottom() + 5, available, line),
+                        Qt.AlignmentFlag.AlignCenter,
+                        category,
+                    )
+                    p.setPen(G.QColor("#61746e"))
+                    p.drawLine(C.QLineF(center, plot.bottom(), center, plot.bottom() + 3))
+            else:
+                thickness = min(12, step * 0.62)
+                p.fillRect(
+                    C.QRectF(plot.left(), center - thickness / 2, plot.width() * ratio, thickness), color
+                )
+                if i % every == 0:
+                    category = font.elidedText(
+                        row["label"], Qt.TextElideMode.ElideRight, int(plot.left() - 13)
+                    )
+                    p.drawText(
+                        C.QRectF(4, center - line / 2, plot.left() - 12, line),
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                        category,
+                    )
+                    p.drawText(
+                        C.QRectF(
+                            plot.right() + 6, center - line / 2, self.width() - plot.right() - 10, line
+                        ),
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                        value,
+                    )
+                    p.setPen(G.QColor("#61746e"))
+                    p.drawLine(C.QLineF(plot.left() - 3, center, plot.left(), center))
+
+        p.setPen(G.QColor("#61746e"))
+        p.drawLine(plot.bottomLeft(), plot.bottomRight())
+        p.drawLine(plot.bottomLeft(), plot.topLeft())
+        # Thin tick labels when adjacent text would collide in a narrow pane.
+        previous_right = -1
+        for tick, label_text in zip(axis.ticks, tick_labels):
+            at = point(tick)
+            if vertical:
+                p.drawLine(C.QLineF(plot.left() - 4, at, plot.left(), at))
+                p.drawText(
+                    C.QRectF(line + 2, at - line / 2, plot.left() - line - 9, line),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    label_text,
+                )
+            else:
+                p.drawLine(C.QLineF(at, plot.bottom(), at, plot.bottom() + 4))
+                width = font.horizontalAdvance(label_text) + 2
+                if at - width / 2 > previous_right + 5:
+                    p.drawText(
+                        C.QRectF(at - width / 2, plot.bottom() + 5, width, line),
+                        Qt.AlignmentFlag.AlignCenter,
+                        label_text,
+                    )
+                    previous_right = at + width / 2
+
+        p.setPen(G.QColor("#213a36"))
+        if vertical:
+            p.save()
+            p.translate(0, plot.bottom())
+            p.rotate(-90)
+            p.drawText(C.QRectF(0, 2, plot.height(), line), Qt.AlignmentFlag.AlignCenter, title)
+            p.restore()
+        else:
+            p.drawText(
+                C.QRectF(4, plot.bottom() + line + 5, self.width() - 8, line),
+                Qt.AlignmentFlag.AlignCenter,
+                title,
+            )
 
     def row_at(self, event):
         return next(
@@ -375,13 +503,17 @@ class DirectoryChart(W.QWidget):
     def mouseMoveEvent(self, event):
         row = self.row_at(event)
         if row:
-            total = sum(self.amount(r) for r in self.rows if not r.get("mount_boundary"))
             amount = self.amount(row)
-            share = f"{amount / total:.2%}" if total else "N/A"
-            unit = (
-                self.chart_metric.lower() if self.chart_metric in ("Files", "Directories") else "bytes"
-            )
-            text = f"{row['label']}\n{amount:,} {unit} · {share} of view · {row['coverage']}"
+            if self.chart_metric.endswith("%"):
+                total = self.chart_total(self.measured_rows())
+                value = (
+                    f"{self.value_text(amount, total, exact=True)} ({amount:,} / {total:,} B)"
+                    if amount is not None and total
+                    else "N/A"
+                )
+            else:
+                value = self.value_text(amount, None, exact=True)
+            text = f"{row['label']}\n{value} · {row['coverage']}"
             W.QToolTip.showText(
                 (
                     event.globalPosition().toPoint()
@@ -1151,7 +1283,7 @@ class Window(W.QMainWindow):
         pane = W.QWidget()
         chartbox = W.QVBoxLayout(pane)
         chartbox.setContentsMargins(6, 0, 2, 0)
-        chartopts = W.QHBoxLayout()
+        chartopts = W.QGridLayout()
         self.chart_metric = combo(
             [
                 "Logical size",
@@ -1169,11 +1301,17 @@ class Window(W.QMainWindow):
         self.topn.setValue(10)
         self.topn.setPrefix("Top ")
         self.orient = combo(["Horizontal", "Vertical"])
+        self.show_grid = W.QCheckBox("Show grid")
+        self.show_grid.setChecked(settings.values["show_grid"])
         self.orient.currentTextChanged.connect(self.chart_options)
-        for w in (self.chart_metric, self.scale, self.orient, self.topn):
-            chartopts.addWidget(w)
+        for column, widget in enumerate((self.chart_metric, self.scale, self.orient)):
+            chartopts.addWidget(widget, 0, column)
+        chartopts.addWidget(self.show_grid, 1, 0, Qt.AlignmentFlag.AlignLeft)
+        chartopts.addWidget(self.topn, 1, 1, 1, 2, Qt.AlignmentFlag.AlignRight)
+        chartopts.setColumnStretch(0, 1)
         chartbox.addLayout(chartopts)
         self.chart = DirectoryChart()
+        self.chart.show_grid = self.show_grid.isChecked()
         chartbox.addWidget(self.chart)
         split.addWidget(pane)
         split.setSizes([600, 450])
@@ -1184,6 +1322,7 @@ class Window(W.QMainWindow):
         self.chart_metric.currentTextChanged.connect(self.chart_options)
         self.scale.currentTextChanged.connect(self.chart_options)
         self.topn.valueChanged.connect(self.chart_options)
+        self.show_grid.toggled.connect(self.chart_options)
         self.details = W.QPlainTextEdit()
         self.details.setReadOnly(True)
         findings = W.QWidget()
@@ -3573,6 +3712,7 @@ class Window(W.QMainWindow):
             self.unit.currentText(),
         )
         self.chart.vertical = self.orient.currentText() == "Vertical"
+        self.chart.show_grid = self.show_grid.isChecked()
         self.chart.limit = self.topn.value()
         observation, node, _ = self.session.view(self.current) if self.session else (None, None, [])
         capacity = (observation or self.last or {}).get("capacity") or {}
@@ -3722,6 +3862,7 @@ class Window(W.QMainWindow):
         self.acl_scope.setCurrentText(self.settings.values["permission_scope"])
         self.timestamps.setChecked(self.settings.values["extended_listing"])
         values = self.settings.values
+        self.show_grid.setChecked(values["show_grid"])
         self.exp_profile.setCurrentIndex(self.exp_profile.findData(values["report_profile"]))
         self.fmt.setCurrentText(values["output_format"])
         self.pseudonym.setEnabled(self.policy.identifiers)
@@ -4131,6 +4272,7 @@ class Window(W.QMainWindow):
             self.close()
 
     def persist_display(self):
+        self.settings.values["show_grid"] = self.show_grid.isChecked()
         self.settings.values["permission_scope"] = self.acl_scope.currentText()
         if self.policy.acl and self.policy.identity:
             self.settings.values["resolve_os_names"] = self.os_identity.isChecked()

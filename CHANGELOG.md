@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.9.2 — Storage chart axes
+
+- Add numeric axes, consistent scale units and a persistent Show grid option to both desktop chart orientations.
+- Use a zero-based linear axis or a base-10 logarithmic axis, and retain exact values in bar tooltips.
+
 ## 0.9.1 — beta presentation corrections
 
 - Align measurements and numeric column headings in PDF and HTML reports, including missing measurements.

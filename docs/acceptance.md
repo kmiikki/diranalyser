@@ -1,6 +1,12 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.1 is the current beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.2 is the current beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.2 beta candidate
+
+- Synthetic Qt tests exercised all seven Storage chart metrics in both orientations with Linear and Log10 scales and SI/IEC size units. Tests covered zero, unavailable and empty data, readable scale density, exact hover values and table selection.
+- Grid toggling retained the axis coordinates and the active observation. A saved OFF preference survived a restart. Navigation, a new scan and the existing chart activation tests covered the normal GUI entry points.
+- New PDF and HTML reports were checked with synthetic counts, sizes and quotas. The report PDF bars retained the expected 2:1 lengths and value labels. Offline Chromium verified linear axes, labels and values for size, file count and quota plots. Reports retain their existing rendering and ignore the Storage grid preference.
 
 ## 0.9.1 beta candidate
 
@@ -159,7 +165,7 @@ For manual acceptance, check local date/offset and directory names on the target
 | ID / priority | Delivered behavior | Evidence / open gate |
 |---|---|---|
 | STO / P0 | Recursive and direct totals, allocation where reported, bounded top files, capacity, first-level rows and synthetic buckets | Native Linux and generated totals, budgets, deep/wide cases; no exact deduplicated physical size |
-| NAV / P0 | Retained directory views, branch investigation, stale/mixed observation handling, synchronized clickable chart and table | Session and offscreen Qt navigation tests. Desktop assistive technology and physical displays await checks |
+| NAV / P0 | Retained directory views, branch investigation, stale/mixed observation handling, synchronized clickable chart and table | Session and offscreen Qt navigation tests. The 0.9.2 tests cover both chart axes and persisted grid visibility. Desktop assistive technology and physical displays await checks |
 | AGE / P0 | Fixed calendar cutoffs, file/combined predicate, departure waiting period, maximal non-overlapping branches, distributions | Generated 10,000 old siblings versus qualifying parent, equality, future and missing evidence |
 | PRIV / P0 | Frozen policy, transient default, explicit output guards, policy-filtered renderers, bytecode suppression, no mutation path for source data | Invalid required policy, restrictive categories, source-inside-program, redacted exports, cancellation and isolated cache tests |
 | RUN / P0 | Spawn, coalesced progress, pause, cancellation, kill/reap and failure states | Blocked and killed synthetic workers, native delayed Qt scan, heartbeat and cancel UI measurements |

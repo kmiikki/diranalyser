@@ -224,6 +224,114 @@ class GuiTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("GUI operation timed out")
 
+    def test_storage_axes_units_grid_and_saved_preferences(self):
+        from PySide6 import QtCore, QtTest
+        from diranalyser_core import gui
+        from diranalyser_core.policy import Policy
+        from diranalyser_core.settings import Settings
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td, "Synthetic source")
+            child = root / "Fieldwork"
+            branch = child / "branch"
+            branch.mkdir(parents=True)
+            for path, length in ((branch / "large", 2_001_234), (child / "sample", 1234)):
+                with path.open("wb") as sample:
+                    sample.truncate(length)
+            (root / "Empty").mkdir()
+            policy = Policy.administration()
+            cfg = Settings(td)
+            cfg.values["manual_quota"] = 1_000_000
+            window = gui.Window(policy, cfg, str(root))
+            window.show()
+            window.start.click()
+            self.pump(lambda: window.job is None)
+            chart = window.chart
+            self.assertTrue(window.show_grid.isChecked())
+            baseline = window.last["result_id"]
+            with patch.object(window, "run", side_effect=AssertionError("unexpected collection")):
+                for orientation in ("Horizontal", "Vertical"):
+                    window.orient.setCurrentText(orientation)
+                    for scale in ("Linear", "Log"):
+                        window.scale.setCurrentText(scale)
+                        for system, unit in (("SI", "MB"), ("IEC", "MiB")):
+                            window.unit.setCurrentText(system)
+                            for index in range(window.chart_metric.count()):
+                                window.chart_metric.setCurrentIndex(index)
+                                with patch.object(chart, "draw_bars", wraps=chart.draw_bars) as drawn:
+                                    on = chart.grab().toImage()
+                                    _, plot, rows, labels, _, axis, ticks, title, _ = (
+                                        drawn.call_args.args
+                                    )
+                                metric = window.chart_metric.currentText()
+                                self.assertEqual(chart.vertical, orientation == "Vertical")
+                                self.assertEqual(axis.log, scale == "Log")
+                                self.assertEqual("Log10" in title, axis.log)
+                                self.assertTrue(ticks)
+                                self.assertTrue(
+                                    all(
+                                        plot.contains(rect.center()) or chart.vertical
+                                        for rect, _ in chart.hit
+                                    )
+                                )
+                                if metric == "Logical size":
+                                    self.assertIn(f"({unit})", title)
+                                    if chart.vertical:
+                                        self.assertIn("2,002,468 B", labels)
+                                if metric == "Size / Quota %":
+                                    self.assertGreater(axis.end, 100)
+                                if "%" in metric:
+                                    self.assertIn("(%)", title)
+                                self.assertIn("Empty", [row["key"] for row in rows])
+                                window.show_grid.click()
+                                with patch.object(chart, "draw_bars", wraps=chart.draw_bars) as drawn:
+                                    off = chart.grab().toImage()
+                                    self.assertEqual(drawn.call_args.args[5:8], (axis, ticks, title))
+                                self.assertFalse(chart.show_grid)
+                                if len(ticks) > 2 or metric == "Logical size":
+                                    self.assertNotEqual(on, off)
+                                window.show_grid.click()
+                window.chart_metric.setCurrentText("Logical size")
+                chart.grab()
+                target = next(rect for rect, row in chart.hit if row["key"] == "Fieldwork")
+                with patch.object(gui.W.QToolTip, "showText") as tooltip:
+                    QtTest.QTest.mouseMove(chart, target.center())
+                    self.assertIn("2,002,468 B", tooltip.call_args.args[1])
+                QtTest.QTest.mouseClick(chart, QtCore.Qt.MouseButton.LeftButton, pos=target.center())
+                self.assertEqual(window.table.currentIndex().data(gui.ROLE), "Fieldwork")
+                window.show_grid.click()
+                self.assertTrue(window.settings_action("save"))
+            self.assertEqual(window.last["result_id"], baseline)
+            self.assertFalse(Settings(td).values["show_grid"])
+            window.navigate("Fieldwork")
+            self.pump(lambda: window.job is None)
+            window.go_up()
+            self.assertEqual(window.current, ".")
+            window.start.click()
+            self.pump(lambda: window.job is None)
+            self.assertFalse(chart.show_grid)
+            window.close()
+            restarted = gui.Window(policy, Settings(td))
+            self.assertFalse(restarted.show_grid.isChecked())
+            self.assertFalse(restarted.chart.show_grid)
+            restarted.close()
+
+        chart = gui.DirectoryChart()
+        chart.rows = [
+            dict(key="zero", label="Zero", bytes=0, coverage="complete"),
+            dict(key="unknown", label="Unknown", bytes=None, coverage="partial"),
+        ]
+        chart.scale = "Log"
+        with patch.object(chart, "draw_bars", wraps=chart.draw_bars) as drawn:
+            chart.grab()
+            self.assertEqual(drawn.call_args.args[3], ["0 B", "N/A"])
+        chart.rows.pop(0)
+        chart.grab()
+        self.assertFalse(chart.hit)
+        chart.rows.clear()
+        chart.grab()
+        self.assertFalse(chart.hit)
+
     def test_navigation_chart_focus_and_screenshot(self):
         from PySide6 import QtCore, QtTest
 

@@ -1,6 +1,6 @@
 # Operating guide
 
-Diranalyser 0.9.1 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
+Diranalyser 0.9.2 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Desktop](#desktop)
@@ -34,6 +34,10 @@ Mounted directories in Storage show **Mount boundary – not scanned** and **N/A
 **Use current directory** copies the displayed directory's absolute path into the source field for the next scan. The field is independent of browsing, Parent, Refresh, tab changes and the selected profile. Edit it, use Browse, or press **Use current directory** again to change it. Select a profile and press **Scan** when ready to start a new session.
 
 The Findings tab gives the selected observation's criteria, feature status, bounded findings and omissions. The Reports tab takes a sealed observation and an explicit local output. Refresh a branch if it has no sealed observation of its own. The Settings menu displays the active settings target. Apply stricter policy stops active work before dropping old session views. Existing authorized outputs remain the operator's responsibility.
+
+The **Horizontal** chart places the numeric axis along the bottom and the directory labels on the left. **Vertical** places the numeric axis on the left and the directory labels along the bottom. Logical size uses one unit per axis. With **SI** or **IEC**, the largest displayed bar determines the unit. You can also select a fixed unit. Counts use whole-number ticks on a linear axis, and proportions use percent. Proportions can exceed 100% when logical size exceeds the selected capacity, used-space or quota reference.
+
+The **Linear** scale starts at zero. **Log** uses base 10 with ticks at powers of ten. Zero values have no bar and are shown at the baseline. An unavailable measurement has no bar and is shown as **N/A** where labels fit. Hover over a row or bar for the exact observed bytes or count. Percentage tooltips show the numerator and denominator. **Show grid** starts enabled. Clear it to hide the gridlines while keeping both axes. The choice applies across Storage navigation and scans. Use **Save Settings** to keep it for future launches. Reports use their own presentation.
 
 ![Storage table and chart from a synthetic demonstration](examples/storage.png)
 
@@ -122,4 +126,4 @@ For upgrades, extract into a clean directory and verify the published checksum a
 
 ## Platform testing
 
-The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.1 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.
+The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.2 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.

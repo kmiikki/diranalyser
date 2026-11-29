@@ -30,6 +30,7 @@ MODULES = (
     "__init__",
     "cli",
     "bundle",
+    "chart_axis",
     "fileview",
     "compatibility",
     "engine",

@@ -21,6 +21,7 @@ DEFAULTS = dict(
     aggregation_depth=2,
     size_unit="auto",
     size_system="SI",
+    show_grid=True,
     largest_files=0,
     delimiter=",",
     extended_listing=False,

@@ -22,7 +22,7 @@ In the desktop window, select **List all files (CSV)** beside **Scan** for a str
 
 Select **Permissions and identity** and press **Analyse** to inspect ownership. **Resolve OS names** starts enabled for this analysis. OS lookups may contact network directory services. Clear the checkbox for numeric IDs or SIDs, then use **Save Settings** to keep that choice. Ordinary Quick Scan performs no identity lookups. Directory-service enrichment and nested group resolution start disabled. Mandatory policy controls both lookup and export. See the [permission workflow](docs/guide.md#ownership-and-native-permissions).
 
-For complete interactive timestamps, select **Include modification times in CSV** before scanning. Choose ordinary statistics in Findings, inspect the combined selection in Reports, and verify the generated manifest. The [synthetic examples](docs/examples) include native-resolution screenshots from 0.9.1 and all four PDF report profiles with detached integrity evidence.
+For complete interactive timestamps, select **Include modification times in CSV** before scanning. Choose ordinary statistics in Findings, inspect the combined selection in Reports, and verify the generated manifest. The [synthetic examples](docs/examples) include the current Storage chart, native-resolution desktop screenshots and earlier examples of all four PDF report profiles with detached integrity evidence.
 
 ## Acceptance and development
 
@@ -38,7 +38,7 @@ python -B scripts/package.py --verify-only
 
 The package command verifies the allowlist, builds the versioned ZIP and detached SHA-256 file under `dist/`, extracts to a temporary Unicode path and runs the application from another working directory. In an extracted distribution run `python -B scripts/smoke.py`. See [architecture and decisions](docs/architecture.md) and [requirements and platform acceptance](docs/acceptance.md) for the implementation boundary, synthetic evidence, open gates and handover procedure.
 
-Version 0.9.1 is the current beta candidate. See the [acceptance record](docs/acceptance.md) for the current verification status. The application supports human decisions. Retention authority, execution, verification and the deletion record belong to an external process.
+Version 0.9.2 is the current beta candidate. See the [acceptance record](docs/acceptance.md) for the current verification status. The application supports human decisions. Retention authority, execution, verification and the deletion record belong to an external process.
 
 ## License
 
