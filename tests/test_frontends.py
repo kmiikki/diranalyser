@@ -346,6 +346,115 @@ class GuiTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("GUI operation timed out")
 
+    def test_compact_chart_paints_each_name_and_value_with_a_scrollable_row_budget(self):
+        from diranalyser_core import gui
+        from diranalyser_core.policy import Policy
+        from diranalyser_core.settings import Settings
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td, "Synthetic source")
+            for i in range(20):
+                branch = root / f"Branch {i:02d}" / "Samples"
+                branch.mkdir(parents=True)
+                with (branch / "entry").open("wb") as stream:
+                    stream.truncate(2_000_000 - i)
+            for name in ("Tiny folder", "Empty folder"):
+                (root / name).mkdir()
+            (root / "Tiny folder" / "entry").write_bytes(b"x")
+
+            config = Settings(td)
+            config.values["manual_quota"] = 20_000_000
+            window = gui.Window(Policy.administration(), config, str(root))
+            self.addCleanup(window.close)
+            window.resize(1130, 740)
+            window.topn.setValue(30)
+            window.showNormal()
+            window.start.click()
+            self.pump(lambda: window.job is None)
+            window.last["capacity"].update(total=100_000_000, used=60_000_000)
+            chart = window.chart
+            chart.rows = [
+                *chart.rows,
+                dict(
+                    key="unavailable",
+                    label="Unavailable folder",
+                    bytes=None,
+                    files=None,
+                    directories=None,
+                    coverage="partial",
+                ),
+            ]
+            self.assertFalse(window.isMaximized())
+            self.assertTrue(window.compact_layout.isChecked())
+            self.assertEqual(window.orient.currentText(), "Horizontal")
+            child_rows = {row["label"] for row in chart.rows}
+
+            texts = []
+
+            class RecordingPainter(gui.G.QPainter):
+                def drawText(self, *args):
+                    texts.append(args)
+                    return super().drawText(*args)
+
+            def paint_page():
+                texts.clear()
+                with (
+                    patch.object(gui.G, "QPainter", RecordingPainter),
+                    patch.object(chart, "draw_bars", wraps=chart.draw_bars) as drawn,
+                ):
+                    chart.grab()
+                names_and_values = {}
+                for i, (_, row) in enumerate(chart.hit):
+                    name, value = texts[2 * i : 2 * i + 2]
+                    name_box, name_flags, name_text = name
+                    value_box, value_flags, value_text = value
+                    self.assertEqual(name_text, row["label"])
+                    self.assertEqual(name_box.top(), value_box.top())
+                    self.assertLess(name_box.right(), value_box.left())
+                    self.assertTrue(name_flags & gui.Qt.AlignmentFlag.AlignLeft)
+                    self.assertTrue(value_flags & gui.Qt.AlignmentFlag.AlignRight)
+                    self.assertEqual(
+                        value_text,
+                        chart.value_text(chart.amount(row), chart.chart_total(chart.measured_rows())),
+                    )
+                    names_and_values[name_text] = value_text
+                return names_and_values, drawn.call_args.args[5:8]
+
+            with patch.object(window, "run", side_effect=AssertionError("unexpected scan")):
+                for scale in ("Linear", "Log"):
+                    window.scale.setCurrentText(scale)
+                    for index in range(window.chart_metric.count()):
+                        window.chart_metric.setCurrentIndex(index)
+                        chart.compact_scroll.setValue(0)
+                        values, axis = paint_page()
+                        self.assertTrue(chart.compact_scroll.isVisible())
+                        self.assertTrue(values)
+                        offset = chart.compact_scroll.pageStep()
+                        while chart.compact_scroll.value() < chart.compact_scroll.maximum():
+                            chart.compact_scroll.setValue(chart.compact_scroll.value() + offset)
+                            next_values, next_axis = paint_page()
+                            values.update(next_values)
+                            self.assertEqual(next_axis, axis)
+                        self.assertEqual(values.keys(), child_rows)
+                        self.assertEqual(values["Unavailable folder"], "N/A")
+                        if chart.chart_metric == "Logical size":
+                            self.assertEqual(values["Tiny folder"], "1 B")
+                            self.assertEqual(values["Empty folder"], "0 B")
+                            self.assertIn("MB", axis[2])
+                        elif chart.chart_metric.endswith("%"):
+                            self.assertEqual(values["Empty folder"], "0.0%")
+
+                config.values["manual_quota"] = 0
+                window.chart_options()
+                unavailable, _ = paint_page()
+                self.assertEqual(set(unavailable.values()), {"N/A"})
+                window.chart_metric.setCurrentText("Logical size")
+                chart.compact_scroll.setValue(0)
+                window.select_key("Tiny folder")
+                visible, _ = paint_page()
+                self.assertIn("Tiny folder", visible)
+            window.close()
+
     def test_storage_axes_units_grid_and_saved_preferences(self):
         from PySide6 import QtCore, QtTest
         from diranalyser_core import gui

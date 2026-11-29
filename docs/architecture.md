@@ -1,6 +1,6 @@
 # Implemented architecture and decisions
 
-Version 0.9.3 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
+Version 0.9.4 runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
 
 | Boundary | Implementation and ownership |
 |---|---|

@@ -252,6 +252,11 @@ class DirectoryChart(W.QWidget):
         self.vertical = self.preserve_order = False
         self.show_grid = True
         self.compact_layout = False
+        self.compact_scroll = W.QScrollBar(Qt.Orientation.Vertical, self)
+        self.compact_scroll.setAccessibleName("Scroll Compact chart rows")
+        self.compact_scroll.valueChanged.connect(self.update)
+        self.compact_scroll.hide()
+        self.compact_selection = None
 
     def amount(self, row):
         if self.chart_metric in {"Files", "Directories"}:
@@ -267,7 +272,7 @@ class DirectoryChart(W.QWidget):
         return sum(self.amount(row) or 0 for row in rows)
 
     def value_text(self, amount, total, *, exact=False):
-        if amount is None:
+        if amount is None or (self.chart_metric.endswith("%") and not total):
             return "N/A"
         if self.chart_metric.endswith("%"):
             return f"{100 * amount / total:.9g}%" if exact else f"{amount / total:.1%}"
@@ -289,7 +294,9 @@ class DirectoryChart(W.QWidget):
         )
         measured = [self.amount(row) for row in ranked if self.amount(row) is not None]
         total = self.chart_total(rows) if self.chart_metric.endswith("%") else None
-        if not measured or total == 0:
+        compact = self.compact_layout and not self.vertical
+        if not ranked or (not compact and (not measured or total == 0)):
+            self.compact_scroll.hide()
             message = (
                 "No directory bars"
                 if not ranked
@@ -301,10 +308,10 @@ class DirectoryChart(W.QWidget):
             p.end()
             return
 
-        peak = max(measured)
+        peak = max(measured, default=0)
         divisor, title = 1, self.chart_metric
         if total is not None:
-            divisor = total / 100
+            divisor = total / 100 if total else None
             title = title.removesuffix(" %") + " (%)"
         elif self.chart_metric == "Logical size":
             unit, divisor = size_axis(peak, self.system)
@@ -312,20 +319,21 @@ class DirectoryChart(W.QWidget):
         log = self.scale == "Log"
         if log:
             title += " · Log10"
-        peak = max(100 if total is not None else 0, peak / divisor)
+        peak = max(100 if total is not None else 0, peak / divisor if divisor else 0)
         font = p.fontMetrics()
         line = font.height() + 3
+        width = self.width()
+        if compact:
+            ranked, width = self.compact_page(ranked, line)
+        else:
+            self.compact_scroll.hide()
         labels = [self.value_text(self.amount(row), total, exact=self.vertical) for row in ranked]
         numeric_length = (
-            self.height() - 3 * line
-            if self.vertical
-            else self.width() - 48
-            if self.compact_layout
-            else self.width() * 0.55
+            self.height() - 3 * line if self.vertical else width - 48 if compact else self.width() * 0.55
         )
         tick_spacing = line + 4 if self.vertical else 70
         if log:
-            smallest = min((n / divisor for n in measured if n > 0), default=0)
+            smallest = min((n / divisor for n in measured if n > 0 and divisor), default=0)
             axis = logarithmic_axis(smallest, peak, numeric_length, tick_spacing)
         else:
             axis = linear_axis(
@@ -344,12 +352,12 @@ class DirectoryChart(W.QWidget):
             )
             if font.horizontalAdvance(title) > plot.height():
                 title = title.replace("Size / ", "").replace("Logical size", "Size")
-        elif self.compact_layout:
+        elif compact:
             margin = max(12, math.ceil(tick_width / 2) + 3)
             plot = C.QRectF(
                 margin,
                 line / 2,
-                max(1, bounds.width() - 2 * margin),
+                max(1, width - 2 * margin),
                 min(bounds.height() - 3 * line, len(ranked) * 46),
             )
         else:
@@ -366,6 +374,28 @@ class DirectoryChart(W.QWidget):
             )
         self.draw_bars(p, plot, ranked, labels, divisor, axis, tick_labels, title, line)
         p.end()
+
+    def compact_page(self, rows, line):
+        height = self.height() - 3 * line
+        page_size = max(1, int(height // (line + 10)))
+        scroll = self.compact_scroll
+        scroll.setPageStep(page_size)
+        scroll.setRange(0, max(0, len(rows) - page_size))
+        width = self.width()
+        if scroll.maximum():
+            scroll_width = scroll.sizeHint().width()
+            width -= scroll_width
+            scroll.setGeometry(width, line // 2, scroll_width, height)
+            scroll.show()
+        else:
+            scroll.hide()
+        if self.key != self.compact_selection:
+            self.compact_selection = self.key
+            if self.key is not None:
+                index = next((i for i, row in enumerate(rows) if row["key"] == self.key), None)
+                if index is not None:
+                    scroll.setValue(min(index, max(scroll.value(), index - page_size + 1)))
+        return rows[scroll.value() : scroll.value() + page_size], width
 
     def draw_bars(self, p, plot, rows, labels, divisor, axis, tick_labels, title, line):
         vertical = self.vertical
@@ -412,7 +442,9 @@ class DirectoryChart(W.QWidget):
         every = max(1, math.ceil((54 if vertical else line) / step))
         for i, (row, value) in enumerate(zip(rows, labels)):
             amount = self.amount(row)
-            ratio = min(1, max(0, axis.fraction(amount / divisor))) if amount is not None else 0
+            ratio = (
+                min(1, max(0, axis.fraction(amount / divisor))) if amount is not None and divisor else 0
+            )
             color = G.QColor("#24776c" if row["key"] else "#899994")
             at = plot.left() + i * step if vertical else plot.top() + i * step
             center = at + step / 2
@@ -507,26 +539,21 @@ class DirectoryChart(W.QWidget):
 
     @staticmethod
     def draw_compact_bar(p, plot, top, step, line, ratio, color, name, value):
-        thickness = min(10, step / 3)
-        gap = min(5, step / 7)
-        p.fillRect(
-            C.QRectF(plot.left(), top + step - gap - thickness, plot.width() * ratio, thickness),
-            color,
+        font = p.fontMetrics()
+        value_width = font.horizontalAdvance(value) + 2
+        name_width = max(1, plot.width() - value_width - 8)
+        p.drawText(
+            C.QRectF(plot.left(), top, name_width, line),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            font.elidedText(name, Qt.TextElideMode.ElideRight, int(name_width)),
         )
-        if step >= line + thickness + gap:
-            font = p.fontMetrics()
-            value_width = font.horizontalAdvance(value) + 2
-            name_width = max(1, plot.width() - value_width - 8)
-            p.drawText(
-                C.QRectF(plot.left(), top, name_width, line),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                font.elidedText(name, Qt.TextElideMode.ElideRight, int(name_width)),
-            )
-            p.drawText(
-                C.QRectF(plot.right() - value_width, top, value_width, line),
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                value,
-            )
+        p.drawText(
+            C.QRectF(plot.right() - value_width, top, value_width, line),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            value,
+        )
+        thickness = min(10, max(1, step - line - 2))
+        p.fillRect(C.QRectF(plot.left(), top + line, plot.width() * ratio, thickness), color)
 
     def row_at(self, event):
         return next(
@@ -573,6 +600,15 @@ class DirectoryChart(W.QWidget):
                 "<p>" + html.escape(text).replace("\n", "<br>") + "</p>",
                 self,
             )
+
+    def wheelEvent(self, event):
+        scroll = self.compact_scroll
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        if scroll.isVisible() and delta:
+            scroll.setValue(scroll.value() - (1 if delta > 0 else -1))
+            event.accept()
+        else:
+            super().wheelEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Backspace:

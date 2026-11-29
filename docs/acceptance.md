@@ -1,6 +1,11 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.3 is the current beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.4 is the current beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.4 beta candidate
+
+- The extracted 0.9.3 build reproduced missing Compact names and values with 22 synthetic rows in a non-maximized Linux window. The row-height condition skipped every label.
+- The 0.9.4 Qt regression checks actual draw calls for all seven metrics in Linear and Log10, including short bars, zero and unavailable values. A visual check in a non-maximized window confirmed both label positions and access to the remaining rows. Scrolling retains the axis scale and grid.
 
 ## 0.9.3 beta candidate
 

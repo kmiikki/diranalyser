@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.9.4 — Compact chart labels
+
+- Reserve space for directory names and values above Compact bars at ordinary window sizes.
+- Scroll through dense Compact results with the numeric axis and grid fixed. Keep the labels for tiny, zero and unavailable values visible.
+
 ## 0.9.3 — Compact Storage charts and first-close feedback
 
 - Restore full-width horizontal Storage bars with labels above each bar as the default Compact layout. Keep the side-label layout available.
