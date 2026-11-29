@@ -112,7 +112,7 @@ class ReleaseAcceptance(unittest.TestCase):
             self.bundle(policy=replace(self.policy, in_scope_output=False))
         cfg = {**self.cfg, "bundle_source": False, "bundle_subfolder": False}
         flat = self.bundle(preferences=cfg, identified=False)
-        self.assertEqual(flat.parent, self.root)
+        self.assertEqual(flat.parent, self.root.resolve())
         self.assertTrue(verify_evidence(flat))
 
     def test_manifest_rejects_inconsistent_ids_missing_or_rehashed_pdf(self):
