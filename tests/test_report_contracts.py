@@ -273,7 +273,7 @@ class ReportContracts(unittest.TestCase):
                 self.assertIn("<td>Application version</td><td>", page)
 
     def test_html_json_and_performance_exclude_hidden_names(self):
-        html = self.export("html").read_text()
+        html = self.export("html").read_text(encoding="utf-8")
         self.assertNotIn(CANARY, html)
         parser = HTMLSources()
         parser.feed(html)
@@ -283,7 +283,7 @@ class ReportContracts(unittest.TestCase):
         summary = load_view(self.export("json"), PERSONAL)
         self.assertEqual(summary["totals"]["files"], 88)
         for fmt in ("html", "json"):
-            raw = self.export(fmt, profile="performance").read_text()
+            raw = self.export(fmt, profile="performance").read_text(encoding="utf-8")
             self.assertNotIn(CANARY, raw)
             self.assertIn("metadata", raw)
         original = self.result["elapsed_seconds"]
@@ -349,7 +349,7 @@ class ReportContracts(unittest.TestCase):
                 self.assertNotIn(example, cells)
             else:
                 parser = HTMLSources()
-                html = path.read_text()
+                html = path.read_text(encoding="utf-8")
                 parser.feed(html)
                 self.assertEqual(parser.external, [])
                 self.assertNotIn(example, html)

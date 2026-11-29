@@ -455,6 +455,8 @@ class NativeFS:
             or changed
         ):
             raise OSError(getattr(errno, "ESTALE", errno.EIO), "Directory changed")
+        if actual.st_ino:
+            frame.object_key = (actual.st_dev, actual.st_ino)
         return os.scandir(absolute)
 
     def close(self, frame):
@@ -497,7 +499,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
     last_second = local_month = None
     output_ids = set(map(tuple, (request.sink or {}).get("_stage_ids", {}).values()))
     output_names = {
-        os.path.normcase(os.path.abspath(request.sink[k]))
+        os.path.normcase(os.path.basename(request.sink[k]))
         for k in (request.sink or {}).get("_stage_ids", {})
     }
     dir_ages = [0] * len(age)
@@ -647,17 +649,20 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                 try:
                     item = fs.metadata(entry)
                     counters["metadata_calls"] += 1
+                    # Windows enumeration can omit the file index. Only stat candidates
+                    # with a staged basename so aliases of the scan root need no special casing.
+                    if (
+                        output_ids
+                        and not item.st_ino
+                        and os.path.normcase(entry.name) in output_names
+                    ):
+                        item = os.lstat(os.path.join(request.root, rel.replace("/", os.sep)))
+                        counters["metadata_calls"] += 1
                 except OSError as exc:
                     reasons[reason(exc)] += 1
                     f.complete = f.direct_complete = False
                     continue
-                if output_ids and (
-                    (item.st_ino and (item.st_dev, item.st_ino) in output_ids)
-                    or (
-                        not item.st_ino
-                        and os.path.normcase(os.path.join(request.root, rel)) in output_names
-                    )
-                ):
+                if output_ids and item.st_ino and (item.st_dev, item.st_ino) in output_ids:
                     exclusions["CURRENT_OUTPUT"] += 1
                     continue
                 attr = getattr(item, "st_file_attributes", 0)

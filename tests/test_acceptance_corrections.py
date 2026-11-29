@@ -111,7 +111,7 @@ class OperatorTests(unittest.TestCase):
             validate_directory(approved, [self.root], policy)
             with self.assertRaises(PermissionError):
                 validate_directory(self.folder, [self.root], policy)
-            self.assertEqual(validate_directory(self.root, [self.root], self.policy), self.root)
+            self.assertEqual(validate_directory(self.root, [self.root], self.policy), self.root.resolve())
             with self.assertRaises(ValueError):
                 validate_directory(self.root, [self.root], Policy())
             cfg = Settings(self.folder, policy=policy)

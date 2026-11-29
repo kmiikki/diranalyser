@@ -636,7 +636,7 @@ def list_observation(result, destination, policy, options):
             listing = Listing(stack, staged["listing"], staged["_format"], staged)
             for row in result["largest_files"]:
                 listing.write(
-                    os.path.join(result["root"], row["path"]),
+                    os.path.join(result["root"], row["path"].replace("/", os.sep)),
                     row["logical_bytes"],
                     row.get("mtime_ns"),
                     None,

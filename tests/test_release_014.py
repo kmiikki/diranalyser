@@ -351,7 +351,7 @@ class IdentityAcceptance(unittest.TestCase):
         with patch("diranalyser_core.permissions.resolve_identifier", side_effect=AssertionError):
             artifact = self.base / "test.html"
             html_file(views["technical"], artifact, "size")
-            content = artifact.read_text()
+            content = artifact.read_text(encoding="utf-8")
             self.assertIn("Ordered DACL entries", content)
             self.assertIn(r"EXAMPLE\reviewer", content)
             self.assertIn("0x40000001", content)

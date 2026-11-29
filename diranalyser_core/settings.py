@@ -197,7 +197,10 @@ class Settings:
                 lock = target.with_name("." + target.name + ".save-lock")
                 guard = lock.open("xb")
                 try:
-                    if target == self.target and self.digest is not None:
+                    if (
+                        self.digest is not None
+                        and target == self.target.parent.resolve() / self.target.name
+                    ):
                         with target.open("rb") as stream:
                             current = stream.read(65537)
                         if sha256(current).hexdigest() != self.digest:

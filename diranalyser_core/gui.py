@@ -2328,7 +2328,7 @@ class Window(W.QMainWindow):
             if sink:
                 self.policy.authorize_sink(sink)
             self.scan_outputs = {
-                k: Path(sink[k]).absolute() for k in ("listing", "inventory") if k in sink
+                k: Path(sink[k]).resolve() for k in ("listing", "inventory") if k in sink
             }
             self.roots.add(req.root)
             self.pending_session = Session(req)
