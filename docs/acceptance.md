@@ -1,12 +1,16 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.6 is the current candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.6 is the current public release. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
-## 0.9.6 candidate
+## 0.9.6 release
 
-- The GitHub-hosted compatibility test run recorded 130 passes and 2 skips on Ubuntu, and 120 passes and 12 skips on Windows. The Windows extended Unicode path and native DACL fixture passed. The Windows package smoke test separately exposed a checkout line-ending conversion in the example evidence. Git now preserves the bytes of the example JSON files. See [the compatibility CI run](https://github.com/kmiikki/diranalyser/actions/runs/46269035952) and [subsequent CI runs](https://github.com/kmiikki/diranalyser/actions/workflows/verify.yml?query=branch%3Amain).
+- **Ubuntu CI:** 130 PASS, 2 SKIPPED. ZIP build and verification both passed.
+- **Windows CI:** 120 PASS, 12 SKIPPED. ZIP build and verification both passed. The native extended Unicode path and NTFS DACL test passed.
+- **Linux portable ZIP smoke test:** startup, Quick Scan of a synthetic tree, bundled Help and About all passed. CLI output, About, packaged source and citation metadata agree on version 0.9.6.
 - Regression coverage checks Windows directory identity, stale preference protection, in-tree stage exclusion, reuse of a completed inventory, CSV path separators and UTF-8 report reads.
-- Manual acceptance of 0.9.6 and native device and institutional validation remain open. The maintainer acceptance recorded below applies to 0.9.5.
+- Practical Windows user acceptance remains open, including desktop use and manual NTFS ACL checks. Native UNC/SMB, real AD/LDAP, physical Raspberry Pi, enforced server quotas and broader offline HTML browser acceptance also remain open. The broader Linux maintainer acceptance recorded below applies to 0.9.5.
+
+See the [verified 0.9.6 CI run](https://github.com/kmiikki/diranalyser/actions/runs/46269611470), the [main workflow runs](https://github.com/kmiikki/diranalyser/actions/workflows/verify.yml?query=branch%3Amain) and the [v0.9.6 release](https://github.com/kmiikki/diranalyser/releases/tag/v0.9.6).
 
 ## 0.9.5 release
 

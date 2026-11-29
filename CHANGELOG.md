@@ -1,10 +1,11 @@
 # Release notes
 
-## 0.9.6 — Windows compatibility and portable CI
+## 0.9.6 — Windows compatibility and portable CI — 2026-11-29
 
 - Use native directory identity when Windows enumeration omits it. Preserve stale ancestor counts when a branch cannot be verified.
 - Recognize staged and completed output files across Windows short and long path names. Preserve the settings conflict check and write native separators in retained CSV listings.
 - Install the required Qt runtime on Ubuntu CI. Use explicit CSV delimiters and report encodings in tests, and preserve the bundled evidence bytes during checkout so manifest verification works on Windows.
+- Verify the portable ZIP on Ubuntu and Windows CI and smoke-test the extracted Linux desktop build. See the [acceptance record](docs/acceptance.md#096-release) for results and open platform tests.
 
 ## 0.9.5 — Exact Compact chart bounds
 

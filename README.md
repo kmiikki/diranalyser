@@ -2,9 +2,11 @@
 
 **Directory analysis, storage management and evidence-based decision support**
 
+[![Portable source validation on main](https://github.com/kmiikki/diranalyser/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/kmiikki/diranalyser/actions/workflows/verify.yml?query=branch%3Amain)
+
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.6 is the current candidate. v0.9.5 is the latest public release.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **v0.9.6 is the latest public release.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -73,8 +75,8 @@ The source-only ZIP relies on the Python runtime and libraries in your environme
 
 | Platform or environment | Testing status |
 | --- | --- |
-| Linux x86-64 | Maintainer acceptance of v0.9.5 includes the Compact Linear and Log10 charts. The test suite also runs on GitHub-hosted Ubuntu. |
-| Windows and NTFS | GitHub-hosted automated tests cover synthetic scans, report output and native long paths and DACLs. Manual desktop, NTFS ACL and UNC acceptance remain open. |
+| Linux x86-64 | Ubuntu CI recorded **130 PASS, 2 SKIPPED**. ZIP build and verification passed. The extracted v0.9.6 ZIP passed the Linux desktop smoke test for startup, Quick Scan, Help and About. |
+| Windows and NTFS | Windows CI recorded **120 PASS, 12 SKIPPED**. ZIP build and verification passed, as did the native long-path and NTFS DACL test. Practical Windows user acceptance, including manual NTFS ACL and UNC validation, remains open. |
 | Raspberry Pi OS (ARM64) | The portable architecture supports a compatible Python environment. Physical Raspberry Pi validation is open. |
 | Institutional storage | Native SMB shares, real AD/LDAP environments and enforced server quotas require separate validation. |
 
@@ -102,18 +104,18 @@ See [security notes](SECURITY.md) and [optional capabilities](docs/optional-capa
 
 ## Downloads
 
-Use the two files listed under **Assets** for [v0.9.5](https://github.com/kmiikki/diranalyser/releases/tag/v0.9.5).
+Download both files from the [v0.9.6 release](https://github.com/kmiikki/diranalyser/releases/tag/v0.9.6).
 
-- `diranalyser-0.9.5.zip`
-- `diranalyser-0.9.5.zip.sha256`
+- [Portable ZIP](https://github.com/kmiikki/diranalyser/releases/download/v0.9.6/diranalyser-0.9.6.zip)
+- [SHA-256 checksum](https://github.com/kmiikki/diranalyser/releases/download/v0.9.6/diranalyser-0.9.6.zip.sha256)
 
-Verify the archive before extracting it. On Linux, run `sha256sum -c diranalyser-0.9.5.zip.sha256` from the download directory. On Windows, compare the output of `Get-FileHash .\diranalyser-0.9.5.zip -Algorithm SHA256` with the checksum file.
+Verify the archive before extracting it. On Linux, run `sha256sum -c diranalyser-0.9.6.zip.sha256` from the download directory. On Windows, compare the output of `Get-FileHash .\diranalyser-0.9.6.zip -Algorithm SHA256` with the checksum file.
 
 ## How to cite
 
 Kim Miikki. *Diranalyser*, version 0.9.6 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
-See the [candidate citation](CITATION.cff) or the [citation for the public v0.9.5 release](https://github.com/kmiikki/diranalyser/blob/v0.9.5/CITATION.cff).
+See the [machine-readable citation](CITATION.cff). For earlier releases, use the citation bundled with the version you used.
 
 ## License
 
