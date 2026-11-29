@@ -1,8 +1,14 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.6 is the current public release. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.7 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
-## 0.9.6 release
+## 0.9.7 Findings consistency
+
+- The permission table combines both retained object types after an all-object collection. Regression coverage uses a synthetic tree with six descendant directories and 23 regular files. It checks projection, exact-byte ordering, paging, separate root inspection, retained record limits, partial evidence and policy restrictions.
+- Switching the permission display, combined or type-specific path rankings and compatibility views reuses sealed data. File listings distinguish available detail from a separate authorized collection request. Principal summaries and the intentionally file- or directory-specific views retain their scope.
+- The public repository serves source from main. The first planned GitHub release follows practical platform acceptance. Development ZIPs and checksums can be built and verified locally.
+
+## 0.9.6 Windows compatibility validation
 
 - **Ubuntu CI:** 130 PASS, 2 SKIPPED. ZIP build and verification both passed.
 - **Windows CI:** 120 PASS, 12 SKIPPED. ZIP build and verification both passed. The native extended Unicode path and NTFS DACL test passed.
@@ -10,9 +16,9 @@ Diranalyser 0.9.6 is the current public release. The reviewed architecture-and-r
 - Regression coverage checks Windows directory identity, stale preference protection, in-tree stage exclusion, reuse of a completed inventory, CSV path separators and UTF-8 report reads.
 - Practical Windows user acceptance remains open, including desktop use and manual NTFS ACL checks. Native UNC/SMB, real AD/LDAP, physical Raspberry Pi, enforced server quotas and broader offline HTML browser acceptance also remain open. The broader Linux maintainer acceptance recorded below applies to 0.9.5.
 
-See the [verified 0.9.6 CI run](https://github.com/kmiikki/diranalyser/actions/runs/46269611470), the [main workflow runs](https://github.com/kmiikki/diranalyser/actions/workflows/verify.yml?query=branch%3Amain) and the [v0.9.6 release](https://github.com/kmiikki/diranalyser/releases/tag/v0.9.6).
+See the [verified 0.9.6 CI run](https://github.com/kmiikki/diranalyser/actions/runs/46269611470) and the [main workflow runs](https://github.com/kmiikki/diranalyser/actions/workflows/verify.yml?query=branch%3Amain).
 
-## 0.9.5 release
+## 0.9.5 Linux acceptance
 
 ### Maintainer acceptance on Linux
 

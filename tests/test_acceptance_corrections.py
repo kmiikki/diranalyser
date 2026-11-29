@@ -439,7 +439,31 @@ class DesktopWorkflow(unittest.TestCase):
         self.wait()
         kinds = {w.find_table.item(i, 1).text() for i in range(w.find_table.rowCount())}
         self.assertEqual(kinds, {"file", "component", "directory"})
-        w.find_view.setCurrentText("Compatibility")
+        observation = w.last
+        with patch.object(w, "run", side_effect=AssertionError("Unexpected scan")):
+            for view, kind in (
+                ("Longest file paths", "file"),
+                ("Longest directory paths", "directory"),
+                ("Longest components", "component"),
+            ):
+                w.find_view.setCurrentText(view)
+                self.assertEqual(
+                    {w.find_table.item(i, 1).text() for i in range(w.find_table.rowCount())},
+                    {kind},
+                )
+            w.path_basis.setCurrentText("Absolute")
+            self.assertIn("Select Analyse to collect the requested path unit or basis", w.find_note.text())
+            w.path_basis.setCurrentText("Relative")
+            w.find_view.setCurrentText("Compatibility")
+            retained = w.find_table.rowCount()
+            for view, kind in (("Directory compatibility", "directory"), ("File compatibility", "file")):
+                w.find_view.setCurrentText(view)
+                shown = w.find_table.rowCount()
+                self.assertGreater(shown, 0)
+                self.assertIn(f"{shown} of {retained} retained rule findings shown", w.find_note.text())
+                self.assertEqual({w.find_table.item(i, 1).text() for i in range(shown)}, {kind})
+            w.find_view.setCurrentText("Compatibility")
+            self.assertIs(w.last, observation)
         self.assertTrue(w.find_table.isSortingEnabled())
         self.assertGreater(w.find_table.rowCount(), 1)
         self.picture("findings")
@@ -464,6 +488,9 @@ class DesktopWorkflow(unittest.TestCase):
         w.start.click()
         self.wait()
         with patch.object(w, "run", side_effect=AssertionError("Unexpected scan")):
+            w.find_view.setCurrentText("File listing")
+            self.assertIn("File detail not retained", w.find_note.text())
+            w.find_view.setCurrentText("Observation")
             w.list_files.setChecked(True)
             self.assertIn("not retained", w.state_text.text())
             w.list_files.setChecked(False)
@@ -473,6 +500,8 @@ class DesktopWorkflow(unittest.TestCase):
         w.start.click()
         self.wait()
         with patch.object(w, "run", side_effect=AssertionError("Unexpected scan")):
+            w.find_view.setCurrentText("File listing")
+            self.assertIn("File metadata available", w.find_note.text())
             w.deferred_listing()
             self.wait()
             (listing,) = self.folder.glob("*.csv")

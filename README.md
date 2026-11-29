@@ -6,7 +6,7 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **v0.9.6 is the latest public release.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.7 is a development build. The first GitHub release is planned after practical platform acceptance.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -40,7 +40,7 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 
 ## Getting started
 
-1. Extract the [portable ZIP](#downloads) into a writable directory. On Linux, use an extractor such as `unzip` to preserve the launcher’s executable bit.
+1. Clone the repository or extract the [source ZIP](#downloads) into a writable directory.
 2. Activate an existing Python 3.14 or later environment. Run `python diranalyser.py doctor` to check installed capabilities.
 3. Open the desktop with `python diranalyser.py`, or use the interactive or batch CLI below. Start with a small directory you are authorized to inspect.
 
@@ -50,7 +50,7 @@ Choose a directory and select **Scan**. Use **Storage** for branch sizes, capaci
 
 ## Command-line interface
 
-From the extracted directory, use `cli` for the interactive shell or `scan` for batch processing. These examples assume a fixture named `Synthetic tree`.
+From the directory containing `diranalyser.py`, use `cli` for the interactive shell or `scan` for batch processing. These examples assume a fixture named `Synthetic tree`.
 
 ```sh
 python diranalyser.py cli
@@ -75,8 +75,8 @@ The source-only ZIP relies on the Python runtime and libraries in your environme
 
 | Platform or environment | Testing status |
 | --- | --- |
-| Linux x86-64 | Ubuntu CI recorded **130 PASS, 2 SKIPPED**. ZIP build and verification passed. The extracted v0.9.6 ZIP passed the Linux desktop smoke test for startup, Quick Scan, Help and About. |
-| Windows and NTFS | Windows CI recorded **120 PASS, 12 SKIPPED**. ZIP build and verification passed, as did the native long-path and NTFS DACL test. Practical Windows user acceptance, including manual NTFS ACL and UNC validation, remains open. |
+| Linux x86-64 | The v0.9.6 Ubuntu CI run recorded **130 PASS, 2 SKIPPED**. ZIP build and verification passed. The extracted v0.9.6 ZIP passed the Linux desktop smoke test for startup, Quick Scan, Help and About. |
+| Windows and NTFS | The v0.9.6 Windows CI run recorded **120 PASS, 12 SKIPPED**. ZIP build and verification passed, as did the native long-path and NTFS DACL test. Practical Windows user acceptance, including manual NTFS ACL and UNC validation, remains open. |
 | Raspberry Pi OS (ARM64) | The portable architecture supports a compatible Python environment. Physical Raspberry Pi validation is open. |
 | Institutional storage | Native SMB shares, real AD/LDAP environments and enforced server quotas require separate validation. |
 
@@ -104,18 +104,13 @@ See [security notes](SECURITY.md) and [optional capabilities](docs/optional-capa
 
 ## Downloads
 
-Download both files from the [v0.9.6 release](https://github.com/kmiikki/diranalyser/releases/tag/v0.9.6).
-
-- [Portable ZIP](https://github.com/kmiikki/diranalyser/releases/download/v0.9.6/diranalyser-0.9.6.zip)
-- [SHA-256 checksum](https://github.com/kmiikki/diranalyser/releases/download/v0.9.6/diranalyser-0.9.6.zip.sha256)
-
-Verify the archive before extracting it. On Linux, run `sha256sum -c diranalyser-0.9.6.zip.sha256` from the download directory. On Windows, compare the output of `Get-FileHash .\diranalyser-0.9.6.zip -Algorithm SHA256` with the checksum file.
+Get the current source from [main](https://github.com/kmiikki/diranalyser/tree/main) or [download the main source ZIP](https://github.com/kmiikki/diranalyser/archive/refs/heads/main.zip). To build the portable package and its SHA-256 file from source, run `python -B scripts/package.py`. Both files are written to `dist/`.
 
 ## How to cite
 
-Kim Miikki. *Diranalyser*, version 0.9.6 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
+Kim Miikki. *Diranalyser*, development version 0.9.7 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
-See the [machine-readable citation](CITATION.cff). For earlier releases, use the citation bundled with the version you used.
+See the [machine-readable citation](CITATION.cff). Include the Git commit when citing a development build.
 
 ## License
 

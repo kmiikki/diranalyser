@@ -1,6 +1,6 @@
 # Diranalyser v0.9.5
 
-Diranalyser’s first public release is a portable toolkit for directory analysis, storage management and evidence-based decision support. The maintainer accepted v0.9.5 on Linux.
+This development record describes the v0.9.5 portable toolkit for directory analysis, storage management and evidence-based decision support. The maintainer accepted v0.9.5 on Linux.
 
 ## Highlights
 
@@ -12,9 +12,9 @@ Diranalyser’s first public release is a portable toolkit for directory analysi
 
 The Compact chart’s upper bound is the largest displayed value on both Linear and Log10 scales. The maintainer accepted both modes on Linux.
 
-## Download and verify
+## Verify the archived portable build
 
-Download `diranalyser-0.9.5.zip` and `diranalyser-0.9.5.zip.sha256` from the release assets. On Linux, run:
+Use the locally preserved `diranalyser-0.9.5.zip` and `diranalyser-0.9.5.zip.sha256`. On Linux, run:
 
 ```sh
 sha256sum -c diranalyser-0.9.5.zip.sha256

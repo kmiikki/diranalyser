@@ -1,5 +1,6 @@
 """Permission ranking, collection scope, policy and portable presentation regressions."""
 
+import importlib.util
 import json
 import os
 import stat
@@ -327,3 +328,177 @@ class PermissionRelease(unittest.TestCase):
         request = start.call_args.args[0]
         self.assertEqual(request.options["permission_filters"]["owner"], "UID 20299")
         self.assertNotIn("permission_page_size", request.options)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("PySide6") or importlib.util.find_spec("PyQt5"), "Qt is required"
+    )
+    def test_combined_qt_permissions_scope_sort_pages_and_details(self):
+        from diranalyser_core import gui
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = gui.W.QApplication.instance() or gui.W.QApplication([])
+        sizes = {}
+        for i in range(6):
+            branch = self.root / f"branch-{i}"
+            branch.mkdir()
+            sizes[branch.name] = 0
+        for i, amount in enumerate([1_000_001, 1_000_002, *range(1, 22)]):
+            branch = f"branch-{i % 6}"
+            path = f"{branch}/file-{i:02d}"
+            with (self.root / path).open("wb") as stream:
+                stream.truncate(amount)
+            sizes[path] = amount
+            sizes[branch] += amount
+
+        def descriptor(path, _, kind):
+            owner = 123 if kind == "directory" or Path(path).name.endswith("2") else 456
+            return dict(
+                provider="posix", status="AVAILABLE", owner=owner, group=789, mode=0o750
+            )
+
+        cfg = Settings(self.base)
+        cfg.values.update(permission_scope="all", permission_page_size=7)
+        win = gui.Window(self.policy, cfg, str(self.root))
+        self.addCleanup(win.close)
+        win.tabs.setCurrentIndex(1)
+        win.find_view.setCurrentText("Permissions and identity")
+
+        def visible_paths():
+            table = win.find_table
+            return [table.item(i, 0).text() for i in range(table.rowCount())]
+
+        for scope, checked, paths in (
+            ("directories", 7, [path for path in sizes if "/" not in path]),
+            ("files", 23, [path for path in sizes if "/" in path]),
+            ("all", 30, list(sizes)),
+        ):
+            with self.subTest(scope=scope):
+                request = ScanRequest(
+                    str(self.root), policy=self.policy, acl=True, identity=False,
+                    options={"acl_scope": scope},
+                )
+                with patch("diranalyser_core.permissions.native_descriptor", side_effect=descriptor):
+                    result = scan(request)
+                win.session = Session(request)
+                self.assertTrue(win.session.integrate(result))
+                win.last = result
+                win.acl_scope.setCurrentText(scope)
+                with (
+                    patch.object(win, "run", side_effect=AssertionError("Unexpected scan")),
+                    patch("diranalyser_core.permissions.native_descriptor", side_effect=AssertionError),
+                    patch("diranalyser_core.permissions.resolve_identifier", side_effect=AssertionError),
+                    patch("diranalyser_core.identity.ActiveDirectory", side_effect=AssertionError),
+                ):
+                    win.show_findings()
+                    app.processEvents()
+                    self.assertIn(
+                        f"{checked} checked · {checked} confirmed matches · {checked} retained",
+                        win.find_note.text(),
+                    )
+                    self.assertEqual(win.permission_kind.isHidden(), scope != "all")
+                    self.assertEqual(win.permission_root.isHidden(), scope == "files")
+                    self.assertEqual(win.permission_kind.currentText(), "All")
+                    descending = sorted(paths, key=lambda path: (-sizes[path], path))
+                    self.assertEqual(visible_paths(), descending[:7])
+                    if scope != "all":
+                        continue
+                    displayed = visible_paths()
+                    while win.permission_next.isEnabled():
+                        win.permission_next.click()
+                        displayed.extend(visible_paths())
+                    self.assertEqual(displayed, descending)
+                    self.assertEqual(win.permission_page_label.text(), "Showing 29–29 of 29 eligible rows")
+                    headers = [
+                        win.find_table.horizontalHeaderItem(i).text()
+                        for i in range(win.find_table.columnCount())
+                    ]
+                    win.sort_permission_page(headers.index("Logical size"))
+                    self.assertEqual(visible_paths(), sorted(paths, key=lambda p: (sizes[p], p))[:7])
+                    win.acl_scope.setCurrentText("directories")
+                    self.assertIn("Selection changed", win.find_note.text())
+                    self.assertEqual(win.permission_kind.currentText(), "All")
+                    self.assertEqual(win.session.report_result(".")["result_id"], result["result_id"])
+                    chosen = []
+
+                    def detail(dialog):
+                        self.assertEqual(dialog.windowTitle(), "Observed native permission detail")
+                        location = dialog.findChild(gui.W.QListWidget).item(0).text()
+                        chosen.append(Path(location).relative_to(self.root).as_posix())
+                        return 0
+
+                    with patch.object(gui.W.QDialog, "exec", detail):
+                        for display, pool in (
+                            ("Directories", [p for p in paths if "/" not in p]),
+                            ("Files", [p for p in paths if "/" in p]),
+                        ):
+                            win.permission_kind.setCurrentText(display)
+                            first_page = sorted(pool, key=lambda p: (sizes[p], p))[:7]
+                            self.assertEqual(visible_paths(), first_page)
+                            self.assertTrue(win.permission_page_label.text().endswith(f"of {len(pool)} eligible rows"))
+                            win.find_table.setCurrentCell(0, 0)
+                            win.find_table.itemActivated.emit(win.find_table.item(0, 0))
+                            self.assertEqual(chosen[-1], first_page[0])
+                        win.permission_root.click()
+                        self.assertEqual(chosen[-1], ".")
+                    win.permission_kind.setCurrentText("All")
+                    self.assertEqual(visible_paths(), sorted(paths, key=lambda p: (sizes[p], p))[:7])
+                    for summary in ("Owners", "Groups", "Account status", "Unresolved identities"):
+                        win.permission_view.setCurrentText(summary)
+                        self.assertTrue(win.permission_kind.isHidden())
+                        self.assertIn("30 checked", win.find_note.text())
+                    win.permission_view.setCurrentText("Groups")
+                    self.assertEqual((win.find_table.item(0, 1).text(), win.find_table.item(0, 2).text()), ("7", "23"))
+                    self.assertEqual(len(chosen), 3)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("PySide6") or importlib.util.find_spec("PyQt5"), "Qt is required"
+    )
+    def test_combined_qt_permissions_limits_empty_and_partial_evidence(self):
+        from diranalyser_core import gui
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = gui.W.QApplication.instance() or gui.W.QApplication([])
+        win = gui.Window(self.policy, Settings(self.base), str(self.root))
+        self.addCleanup(win.close)
+        win.tabs.setCurrentIndex(1)
+        win.find_view.setCurrentText("Permissions and identity")
+        request, result, _ = self.collect("all")
+        win.session = Session(request)
+        self.assertTrue(win.session.integrate(result))
+        win.last = result
+        win.show_findings()
+        self.assertEqual(win.find_table.rowCount(), 4)
+        self.assertIn("603 checked · 603 confirmed matches · 5 retained", win.find_note.text())
+        self.assertIn("598 confirmed matches omitted", win.find_note.text())
+        self.assertIn("Subtree sizes overlap", win.analysis_details.toPlainText())
+        self.assertIn("Each type has its own collection limit", win.analysis_details.toPlainText())
+        kinds = [win.find_table.item(i, 1).text() for i in range(win.find_table.rowCount())]
+        self.assertEqual((kinds.count("File"), kinds.count("Directory")), (2, 2))
+
+        branch = self.root / "descendant"
+        branch.mkdir()
+        (self.root / "fixture").write_bytes(b"x")
+        policy = replace(self.policy, file_findings=False)
+        for filters, retained in (({}, 1), ({"minimum_bytes": 9}, 0)):
+            request = ScanRequest(
+                str(self.root), policy=policy, acl=True, identity=False, traversal_depth=1,
+                options={"acl_scope": "all", "permission_filters": filters},
+            )
+            with patch("diranalyser_core.permissions.native_descriptor", side_effect=PermissionError):
+                result = scan(request)
+            win.policy = policy
+            win.session = Session(request)
+            self.assertTrue(win.session.integrate(result))
+            win.last = result
+            win.show_findings()
+            app.processEvents()
+            self.assertEqual(win.permission_kind.currentText(), "All")
+            self.assertEqual(win.find_table.rowCount(), retained)
+            self.assertIn("ACLs unavailable", win.find_note.text())
+            self.assertIn("Traversal did not cover the entire scope", win.find_note.text())
+            if not filters:
+                self.assertIn("1 confirmed matches omitted", win.find_note.text())
+                win.permission_kind.setCurrentText("Files")
+            self.assertEqual(win.find_table.rowCount(), 0)
+            self.assertEqual(win.permission_page_label.text(), "0 eligible rows shown")
+            self.assertFalse(win.permission_next.isEnabled() or win.permission_prev.isEnabled())

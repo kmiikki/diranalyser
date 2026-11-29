@@ -1,6 +1,6 @@
 # Operating guide
 
-Diranalyser 0.9.6 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
+Diranalyser 0.9.7 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Desktop](#desktop)
@@ -89,6 +89,8 @@ Select an analysis in **Findings** to inspect the current sealed scope. **Select
 ### Ownership and native permissions
 
 Under **Permissions and identity**, choose directories (the default), files, or both, then select **Analyse**. Use Owners or Groups for object counts and logical sizes, Permissions for native ACLs, and Account status or Unresolved identities for lookup results. Double-click to inspect associated records. **Include permissions in combined scans** controls subsequent collection. Explicit ownership or ACL collection defaults to **Resolve OS names** when policy permits. The operating system may contact network directory services. Clear the box to use native identifiers. **Save Settings** retains your choice in `resolve_os_names`. A plain Quick Scan performs no identity lookups. Additional AD/LDAP account-state and nested group queries default off. Use **Provider settings…** for the session LDAPS host, base and optional nested group budget. The lookup control explains missing dependencies or policy restrictions.
+
+After a collection with scope **all**, the Permissions table starts at **All**. It combines retained descendant directories and regular files, with shared sorting and paging. **Directories** and **Files** filter the same observation without collecting metadata or resolving identities again. The logical size column sorts by exact bytes. Use **Inspect scan root** for the separate root record. The checked, confirmed and retained counts describe the collection. The page counter describes the selected display. Directory and file detail have separate retention budgets, and recursive directory sizes can overlap. Owners, Groups and account views summarise the collected scope.
 
 Before **Analyse**, open **Permission filters and limits…**. Enter exact owner or group names, numerical IDs or typed identifiers such as `UID 1005`, `GID 1005` or a full SID. The native-ID field searches ownership and ACL references, while the ACL principal field searches explicit native references. Account states apply to observed owning and referenced principals. Disabled and expired require confirmation from the configured directory provider. Enter an exact POSIX octal mode or select an applicable ACL criterion. Select a minimum logical size in bytes or SI/IEC units. Active filters are combined and applied to the entire observed scope. **All objects** clears the filters in the dialog. Principal selectors stay in the session.
 

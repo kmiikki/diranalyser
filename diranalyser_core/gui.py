@@ -1502,7 +1502,9 @@ class Window(W.QMainWindow):
         self.quota_apply = button("Apply quota", self.apply_quota)
         self.acl_scope = combo(list(SCOPES))
         self.acl_scope.currentTextChanged.connect(self.show_findings)
-        self.acl_scope.setToolTip("Both splits the row and byte limits between directories and files.")
+        self.acl_scope.setToolTip(
+            "Collection scope for the next analysis. All splits the row and byte limits between directories and files."
+        )
         self.permission_filters = {}
         self.permission_page = 0
         self.permission_order = ("Logical size", True)
@@ -1510,7 +1512,9 @@ class Window(W.QMainWindow):
         self.permission_options_button = button(
             "Permission filters and limits…", self.configure_permissions
         )
-        self.permission_kind = combo(["Directories", "Files"])
+        self.permission_kind = combo(["All", "Directories", "Files"])
+        self.permission_kind.setAccessibleName("Displayed permission object types")
+        self.permission_kind.setToolTip("Filter retained permission rows without collecting new data.")
         self.permission_kind.currentTextChanged.connect(lambda: self.change_permission_page(reset=True))
         self.permission_prev = button("Previous page", lambda: self.change_permission_page(-1))
         self.permission_next = button("Next page", lambda: self.change_permission_page(1))
@@ -1533,6 +1537,8 @@ class Window(W.QMainWindow):
         self.path_unit.setToolTip(
             "Count Unicode code points, UTF-8 encoded bytes, UTF-16 code units, or bytes in the native filesystem encoding."
         )
+        self.path_unit.currentTextChanged.connect(self.show_findings)
+        self.path_basis.currentTextChanged.connect(self.show_findings)
         self.min_length.setToolTip("Zero includes all measured lengths.")
         self.custom_edit = button("Edit custom rules…", self.edit_custom)
         self.compat_profile.currentTextChanged.connect(self.show_findings)
@@ -3389,14 +3395,18 @@ class Window(W.QMainWindow):
                         local_time,
                     )
                 )
-                if view == "Permissions" and perm.get("selection"):
+                if view == "Permissions":
                     scope = perm["scope"]
                     dataset = result["result_id"]
                     if self.permission_dataset != dataset:
                         self.permission_dataset, self.permission_page = dataset, 0
                         self.permission_order = ("Logical size", True)
+                        with C.QSignalBlocker(self.permission_kind):
+                            self.permission_kind.setCurrentText("All")
                     kind = (
-                        ("directory" if self.permission_kind.currentIndex() == 0 else "file")
+                        {"Directories": "directory", "Files": "file"}.get(
+                            self.permission_kind.currentText()
+                        )
                         if scope == "all"
                         else ("directory" if scope == "directories" else "file")
                     )
@@ -3404,26 +3414,29 @@ class Window(W.QMainWindow):
                     self.permission_root.setVisible(any(path == "." for path, _, _ in displayed))
                     title, desc = self.permission_order
                     j = headings.index(title) if title in headings else headings.index("Logical size")
-                    displayed = [r for r in displayed if r[0] != "." and r[1][1].lower() == kind]
-
-                    def key(row):
-                        value = row[1][j]
-                        return (
-                            row[2]
-                            if headings[j] == "Logical size"
-                            else ((value is not None, str(value).casefold()))
+                    displayed = [
+                        row for row in displayed
+                        if row[0] != "." and (kind is None or row[1][1].lower() == kind)
+                    ]
+                    if headings[j] == "Logical size":
+                        direction = -1 if desc else 1
+                        displayed.sort(
+                            key=lambda row: (row[2] is None, direction * (row[2] or 0), row[0])
                         )
-
-                    displayed.sort(key=key, reverse=desc)
+                    else:
+                        displayed.sort(
+                            key=lambda row: (row[1][j] is not None, str(row[1][j]).casefold()),
+                            reverse=desc,
+                        )
                     total = len(displayed)
                     count = self.settings.values["permission_page_size"]
                     self.permission_page = min(self.permission_page, max(0, (total - 1) // count))
                     offset = self.permission_page * count
                     displayed = displayed[offset : offset + count]
                     self.permission_page_label.setText(
-                        f"Displayed: {offset + 1}–{offset + len(displayed)} / {total}"
+                        f"Showing {offset + 1:,}–{offset + len(displayed):,} of {total:,} eligible rows"
                         if displayed
-                        else "0 displayed"
+                        else "0 eligible rows shown"
                     )
                     self.permission_prev.setEnabled(offset > 0)
                     self.permission_next.setEnabled(offset + count < total)
@@ -3455,8 +3468,8 @@ class Window(W.QMainWindow):
                     )
                 }
                 summary = [
-                    f"{totals['checked']:,} checked · {totals['matching']:,} confirmed matches · "
-                    f"{totals['retained']:,} retained",
+                    f"Collected scope: {perm['scope'].title()} · {totals['checked']:,} checked · "
+                    f"{totals['matching']:,} confirmed matches · {totals['retained']:,} retained",
                     notes[0] + " · " + notes[1],
                 ]
                 if view == "Permissions" and named:
@@ -3488,6 +3501,13 @@ class Window(W.QMainWindow):
                     summary.append(f"{result['errors']:,} filesystem errors recorded.")
                 notes.append("Subtree sizes overlap. Do not sum ancestor and descendant sizes.")
                 if view == "Permissions":
+                    if perm["scope"] == "all":
+                        notes.append(
+                            "All shows the retained directory and file rows together. "
+                            "Each type has its own collection limit and byte budget."
+                        )
+                    if selection["objects"].get("root", {}).get("retained"):
+                        notes.append("The retained scan root contributes to the totals and is inspected separately.")
                     notes.append("Double-click a row to inspect retained permission details.")
                 if view in ("Owners", "Groups", "Account status", "Unresolved identities"):
                     notes.append(
@@ -3556,9 +3576,24 @@ class Window(W.QMainWindow):
                     f"Scope: {perm['scope']} · {perm['objects_checked']} checked · {len(perm['details'])} native rows retained"
                 )
         elif mode == "File listing":
+            from .inventory import complete_file_rows
+
             receipt = result.get("listing_receipt")
-            self.find_note.setText("Select Analyse to inspect or explicitly collect the file listing.")
-            rows = [("Listing rows", receipt["rows"] if receipt else "Not collected")]
+            if not named or not self.policy.file_findings:
+                self.find_note.setText("Identified file inspection disabled by policy or pseudonymisation.")
+            elif (
+                complete_file_rows(result)
+                or (receipt and self.policy.file_listing)
+                or (result.get("inventory_receipt") and self.policy.inventory)
+            ):
+                self.find_note.setText("File metadata available. Select Analyse to open the file listing.")
+                rows = (
+                    [("Listing rows", receipt["rows"])]
+                    if receipt and self.policy.file_listing
+                    else [("Observed regular files", result["summary"]["files"])]
+                )
+            else:
+                self.find_note.setText("File detail not retained. Select Analyse to request a separate collection.")
         elif mode.startswith("Longest"):
             stats = ext.get("path_statistics")
             if not stats:
@@ -3595,14 +3630,19 @@ class Window(W.QMainWindow):
                                 stats["unit"],
                             )
                         )
+                requested_ranking = self.collection_options(mode)["options"]["path_statistics"]
+                changed_measurement = any(
+                    requested_ranking[key] != stats[key] for key in ("unit", "basis")
+                )
+                next_step = ""
+                if changed_measurement:
+                    next_step = " · Select Analyse to collect the requested path unit or basis"
+                elif requested_ranking["limit"] > stats["limit"]:
+                    next_step = " · Select Analyse to collect a larger ranking"
                 self.find_note.setText(
                     f"Top {self.rank_limit.value()} requested · {len(rows)} shown · collected Top {stats['limit']} per kind · {stats['basis']} · {stats['unit']}"
                     + (" · Byte budget reached" if any(stats["byte_capped"].values()) else "")
-                    + (
-                        " · Select Analyse to collect a larger ranking"
-                        if self.rank_limit.value() > stats["limit"]
-                        else ""
-                    )
+                    + next_step
                 )
         elif mode in PATH_MODES:
             if comp is None:
@@ -3612,11 +3652,12 @@ class Window(W.QMainWindow):
             elif "compatibility" in mode.lower():
                 headings = COMPAT_HEADINGS
                 rows = list(compatibility_rows(comp, named and self.policy.file_findings))
+                retained = len(rows)
                 if mode != "Compatibility":
                     rows = [r for r in rows if r[1] == mode.split()[0].lower()]
                 self.find_note.setText(
-                    f"{comp['objects_checked']:,} checked · {comp['affected_objects']:,} affected · "
-                    f"{len(rows)} retained rule findings · {comp['profile']} · "
+                    f"Collected scope: {comp['objects_checked']:,} checked · {comp['affected_objects']:,} affected · "
+                    f"{len(rows):,} of {retained:,} retained rule findings shown · {comp['profile']} · "
                     + f"next target {self.compat_profile.currentText()} · "
                     + " ".join(comp["notes"])
                 )

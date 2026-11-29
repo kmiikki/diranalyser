@@ -6,6 +6,8 @@ Preserve read-only traversal, session-only defaults, bounded state, policy check
 
 Keep UTC evidence separate from system-local human presentation. Verify bundles and preserve the selected observation on export failures. Keep one version in diranalyser_core/__init__.py. Update the requirement matrix and evidence when changing behavior. Only ship allowlisted portable files. Release and licensing decisions belong to the maintainer.
 
+Creating a Git tag or a GitHub release, pre-release or draft requires separate, explicit maintainer authorization. Development commits, pushes to main, CI and local portable builds follow the assigned scope. The first planned GitHub release follows practical platform acceptance.
+
 Keep bulk file and permission inspection independently authorized. Preserve a usable selected observation across worker or provider failures. Check combined collection, scope identity, bounded drill-down, raw/native permission semantics and privacy on saved-evidence reload when changing these workflows. Generate public demonstrations only from synthetic fixtures.
 
 Keep OS name resolution conditional on explicitly selected ownership or ACL analysis, the saved preference and effective policy. Use observed native keys for drill-down and grouping. Rendering, filtering and exporting must never call identity providers. Keep AD/LDAP and nested group queries independently disabled by default.
