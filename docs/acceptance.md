@@ -1,6 +1,6 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.5 is the current Linux-tested release candidate. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.5 is the Linux-tested candidate for the first public beta. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
 ## 0.9.5 release candidate
 
@@ -15,8 +15,14 @@ The maintainer accepted the 0.9.5 build from commit `ff2ad46` on Linux.
 
 ### Automated verification
 
+- The full Linux suite recorded **131 passes and one skipped test**. The skip is the native Windows extended-path and DACL fixture.
 - Linear and log tests use a maximum of 303. They check in-range ticks and gridlines, an unchanged decade ratio on Log10 and a bar reaching the right edge. Tests cover zero and equal values.
 - The Qt regression checks full-width maxima and a stable axis across Compact scroll pages for all seven metrics. The side-label Horizontal and Vertical retain their rounded bounds.
+
+### Open validation and known limits
+
+- Native Windows and NTFS ACLs, SMB/UNC shares, real AD/LDAP, Raspberry Pi OS and enforced server quotas remain open. Offline HTML interaction was checked locally with synthetic reports in Chromium on Linux. See the [platform matrix](#platform-acceptance) for other environments.
+- A wholly unreadable directory may show zero size or counts. Use the coverage and errors to assess those figures. Focused branch and original observations can have different coverage and observation times.
 
 ## 0.9.4 beta candidate
 

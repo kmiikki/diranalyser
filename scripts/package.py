@@ -18,6 +18,7 @@ LAUNCHER = "diranalyser.py"
 TOP = (
     LAUNCHER,
     "LICENSE",
+    "CITATION.cff",
     "README.md",
     "CHANGELOG.md",
     "THIRD_PARTY_NOTICES.md",

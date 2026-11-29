@@ -1,0 +1,10 @@
+cff-version: "1.2.0"
+message: "Please cite this software using the metadata below."
+type: software
+title: "Diranalyser"
+authors:
+  - given-names: "Kim"
+    family-names: "Miikki"
+version: "0.9.5"
+license: "MIT"
+repository-code: "https://github.com/kmiikki/diranalyser"
