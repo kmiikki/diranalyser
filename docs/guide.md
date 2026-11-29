@@ -128,4 +128,4 @@ For upgrades, extract into a clean directory and verify the published checksum a
 
 ## Platform testing
 
-The maintainer accepted 0.9.5 as a Linux-tested beta candidate, including the Compact Linear and Log10 charts. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.
+The maintainer accepted 0.9.5 on Linux, including the Compact Linear and Log10 charts. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and broader browser acceptance remain open. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.

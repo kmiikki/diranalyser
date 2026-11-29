@@ -1,8 +1,8 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.5 is the Linux-tested candidate for the first public beta. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.5 is the first public release and has passed maintainer acceptance testing on Linux. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
-## 0.9.5 release candidate
+## 0.9.5 release
 
 ### Maintainer acceptance on Linux
 
@@ -294,7 +294,7 @@ The baseline run did not test offline browser interaction. HTML parser tests ver
 
 Use a separately authorized native environment for each outstanding gate. Verify the detached ZIP hash; extract to a Unicode path with spaces and run doctor and scripts/smoke.py from a different directory. Open the GUI, test table/bar navigation and cancel a delayed synthetic scan. Generate an evidence bundle outside the fixture; verify it, alter a disposable copy and confirm verification fails. Check restricted file-list rejection. On Windows include long native paths and a specifically authorized UNC scope. On Raspberry Pi record actual lab314 binding, libraries, memory and results. For institutional use establish authorized scope, policy, retention and pre-existing access separately; check native ownership semantics, partial/error reporting and report usefulness with the responsible human reviewer.
 
-CI is prepared for Linux and Windows. Remote CI execution, native device acceptance and publication are pending. No real credential, privileged installation or network-share setup is part of the synthetic procedure.
+The repository workflow runs the automated suite on Linux and Windows. Native device acceptance remains open. No real credential, privileged installation or network-share setup is part of the synthetic procedure.
 
 ## Handover
 

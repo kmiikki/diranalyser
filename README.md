@@ -4,7 +4,7 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **v0.9.5 is a beta release candidate accepted on Linux.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **v0.9.5 is the first public release and has passed maintainer acceptance testing on Linux.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -102,7 +102,7 @@ See [security notes](SECURITY.md) and [optional capabilities](docs/optional-capa
 
 ## Downloads
 
-Use the two files listed under **Assets** for [v0.9.5 beta](https://github.com/kmiikki/diranalyser/releases/tag/v0.9.5).
+Use the two files listed under **Assets** for [v0.9.5](https://github.com/kmiikki/diranalyser/releases/tag/v0.9.5).
 
 - `diranalyser-0.9.5.zip`
 - `diranalyser-0.9.5.zip.sha256`

@@ -1,6 +1,6 @@
-# Diranalyser v0.9.5 beta
+# Diranalyser v0.9.5
 
-Diranalyser’s first public beta is a portable toolkit for directory analysis, storage management and evidence-based decision support. The maintainer accepted v0.9.5 as a Linux-tested release candidate.
+Diranalyser’s first public release is a portable toolkit for directory analysis, storage management and evidence-based decision support. The maintainer accepted v0.9.5 on Linux.
 
 ## Highlights
 
@@ -28,7 +28,7 @@ Use Python 3.14 or later and an installed compatible Qt binding for the GUI. See
 
 ## Verification and known limits
 
-On Linux, 131 automated tests passed and the native Windows test was skipped. Native Windows and NTFS ACLs, Raspberry Pi, SMB/UNC shares, real AD/LDAP services and enforced server quotas still require platform or provider acceptance. Local offline Chromium coverage used synthetic reports.
+On Linux, 131 automated tests passed and the native Windows test was skipped. Native Windows and NTFS ACLs, Raspberry Pi, SMB/UNC shares, real AD/LDAP services and enforced server quotas still require platform or provider acceptance. Local offline Chromium coverage used synthetic reports. Broader offline HTML browser acceptance remains open.
 
 Check coverage and errors before interpreting zero values for wholly unreadable directories. Focused branch observations may have different coverage and times from the original scan. Logical bytes are a storage observation and do not establish physical reclamation.
 
