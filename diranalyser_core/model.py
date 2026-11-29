@@ -13,6 +13,14 @@ from uuid import uuid4
 from .policy import Policy
 
 
+def source_path(value):
+    """Expand the local home directory and make a source absolute without following links."""
+    path = os.fsdecode(value)
+    if path == "~" or path.startswith("~/") or (os.name == "nt" and path.startswith("~\\")):
+        path = os.path.expanduser(path)
+    return os.path.abspath(path)
+
+
 def utc_now():
     return datetime.now(timezone.utc)
 
@@ -81,7 +89,7 @@ class ScanRequest:
     def __post_init__(self):
         if not self.root or self.profile not in ("quick", "inactivity", "detailed", "lifecycle"):
             raise ValueError("Invalid scope or scan profile")
-        object.__setattr__(self, "root", os.path.abspath(os.fspath(self.root)))
+        object.__setattr__(self, "root", source_path(self.root))
         for key, low, high in [
             ("aggregation_depth", 1, 128),
             ("largest_files", 0, 1000),

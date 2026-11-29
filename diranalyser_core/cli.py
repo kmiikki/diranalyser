@@ -314,7 +314,7 @@ def permission_options(args, settings):
 
 
 def make_request(args, policy, settings):
-    from .model import ScanRequest
+    from .model import ScanRequest, source_path
 
     if args.alternate_auth:
         raise ValueError(
@@ -329,11 +329,14 @@ def make_request(args, policy, settings):
         raise ValueError("Select one activity cutoff")
     if args.quota_file and args.quota_bytes:
         raise ValueError("Select one quota source")
+    if not args.path:
+        raise ValueError("Specify a source directory")
+    root = source_path(args.path)
     quota = args.quota_bytes if args.quota_bytes is not None else settings.values["manual_quota"] or None
     if args.quota_file:
         from .features import import_quota
 
-        quota = import_quota(args.quota_file, args.path)
+        quota = import_quota(args.quota_file, root)
     from .output import (
         filename,
         output_directory,
@@ -350,12 +353,10 @@ def make_request(args, policy, settings):
     def automatic(profile, extension, named):
         if not settings.values["automatic_filename"]:
             raise ValueError("Automatic filenames are disabled. Specify --output")
-        directory = validate_directory(
-            output_directory(settings, args.output_directory), [args.path], policy
-        )
+        directory = validate_directory(output_directory(settings, args.output_directory), [root], policy)
         return filename(
             directory,
-            Path(args.path).absolute(),
+            Path(root),
             profile,
             extension,
             settings.values,
@@ -416,7 +417,7 @@ def make_request(args, policy, settings):
     profile = args.profile or settings.values["profile"]
     inactive = args.inactive or args.modified_before
     opts = {
-        "root": args.path,
+        "root": root,
         "policy": policy,
         "profile": profile,
         "inactive": inactive,

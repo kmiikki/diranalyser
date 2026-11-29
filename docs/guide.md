@@ -1,14 +1,31 @@
 # Operating guide
 
-## Ordinary analysis
+Diranalyser 0.9.0 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
 
-Use Python 3.14 in the existing compatible environment. GUI binding precedence is PySide6 then PyQt5. DIRANALYSER_QT can choose an existing binding explicitly. On Windows PowerShell enter `python .\diranalyser.py gui`. On Linux or Raspberry Pi use `python diranalyser.py cli`. An already authorized Windows UNC path or OS-mounted directory can be passed as the source. Linux does not translate a Windows UNC string into an SMB connection. Run `doctor` or `doctor --output-directory PATH` to inspect installed capabilities. The optional directory check tests permissions without creating a file. Physical platform and provider evidence is in acceptance.md.
+- [Getting started](#getting-started)
+- [Desktop](#desktop)
+- [Batch CLI](#batch-cli)
+- [File listing and report export](#file-listing-and-report-export)
+- [Findings and dates](#findings-and-dates)
+- [Ownership and native permissions](#ownership-and-native-permissions)
+- [Interactive shell](#interactive-shell)
+- [Time and coverage](#time-and-coverage)
+- [Preferences, policy and upgrades](#preferences-policy-and-upgrades)
+- [Platform testing](#platform-testing)
+
+## Getting started
+
+Activate the existing Scientific Python Environment or lab314 with Python 3.14. For the desktop, use the installed PySide6 or PyQt5 binding. The CLI works without Qt. `DIRANALYSER_QT` can select an existing binding. Run `python diranalyser.py doctor` to inspect local capabilities. `doctor --output-directory PATH` also checks destination permissions without creating a file.
+
+On Linux, extract the ZIP with a tool that preserves Unix execute permissions, such as `unzip`. Run `./diranalyser.py` from the extracted directory. `python diranalyser.py` is equivalent and works with extractors that strip the executable bit. On Windows PowerShell, run `python .\diranalyser.py`. With no arguments the launcher opens the desktop. Add `cli` for the interactive shell, `scan PATH` for batch mode, or `--help` for commands. From another working directory use the path to the extracted launcher.
+
+The desktop and both CLI modes accept absolute paths, paths relative to the process working directory, and home-relative paths such as `~`, `~/projects` and `~/projects/`. Quote paths containing spaces on the command line. The application uses the operating system's home directory and treats the rest as a literal path. On Windows, pass a drive-qualified path or an already authorized UNC path. On Linux, use the authorized local mount path for a network share. Symbolic links follow the safety rules described under [Time and coverage](#time-and-coverage).
 
 Quick mode counts regular file entries by logical bytes, including direct files in the selected root. Directory counts exclude the selected root. Hard-linked names each contribute their logical size. Capacity is the scope reported by the filesystem. It may describe a share. Allocation and physical reclamation have different meanings. Reported capacity may include data outside the selected tree. Root and first-level summaries survive within the configured limits. A capped or partial scan shows its reasons. Start a targeted scan to collect missing detail.
 
 ## Desktop
 
-Enter an authorized path, or use Browse to explicitly enumerate its immediate directories. Choose the profile and optional features, then Scan. Quick is the lightest mode. Inactivity enables timestamp review and distributions. Detailed collects distributions. Lifecycle includes inactivity and distributions. Inventory and exports have separate, explicit controls. Options can request extra per-object I/O or OS/directory lookups. Review the source, capability checks and destinations before starting. Browse does not keep a persistent recent-directory list.
+Enter an authorized path, or use Browse to explicitly enumerate its immediate directories. Choose the profile and optional features, then Scan. Quick is the lightest mode. Inactivity enables timestamp review and distributions. Detailed collects distributions. Lifecycle includes inactivity and distributions. Inventory and exports have separate, explicit controls. Options can request extra per-object I/O or OS/directory lookups. Review the source, capability checks and destinations before starting. Browse does not keep a persistent recent-directory list. **Help** or **F1** opens this guide in a separate, resizable offline window. You can select and copy text while the main window remains usable.
 
 A single click selects a row or bar. Double-click or Enter opens a directory. Backspace or **Parent** moves up. Alt+Left and Alt+Right follow navigation history. Quick and Detailed reuse cached immediate child rows. If a deeper directory lacks those rows, confirm the prompt to scan only that branch. **Cancel** keeps the previous view. Storage shows the selected observation interval and coverage. The root and previous analyses stay available. The bounded navigation cache may evict older branches, and very wide directories may still show **Other directories** after a focused scan. Use the table context menu for a focused investigation. F5 refreshes the displayed scope. Open **Files in current directory** to inspect immediate regular files. When metadata was not retained, confirm a separate non-recursive inspection. Table sorting, filtering, units, scale and chart metric change the current view without a new scan. The filter applies only to retained detail. Pause and cancellation are requests. A blocked operating-system call can delay completion. Closing an active window requests cancellation and waits asynchronously.
 
@@ -17,6 +34,8 @@ Mounted directories in Storage show **Mount boundary – not scanned** and **N/A
 **Use current directory** copies the displayed directory's absolute path into the source field for the next scan. The field is independent of browsing, Parent, Refresh, tab changes and the selected profile. Edit it, use Browse, or press **Use current directory** again to change it. Select a profile and press **Scan** when ready to start a new session.
 
 The Findings tab gives the selected observation's criteria, feature status, bounded findings and omissions. The Reports tab takes a sealed observation and an explicit local output. Refresh a branch if it has no sealed observation of its own. The Settings menu displays the active settings target. Apply stricter policy stops active work before dropping old session views. Existing authorized outputs remain the operator's responsibility.
+
+![Storage table and chart from a synthetic demonstration](examples/storage.png)
 
 ## Batch CLI
 
@@ -69,7 +88,7 @@ Before **Analyse**, open **Permission filters and limits…**. Enter exact owner
 
 The default retention is 1,000 matching descendants with a 4 MiB detail budget and 100 results per page. Files use their individual logical size. Directory sizes include the observed subtree and can overlap. The matching root is available through **Inspect scan root**, outside the descendant ranking. With both types enabled the limits are split between two rankings, and the **Directories / Files** control switches between them. Page size and sorting operate on the retained results. Recollect explicitly to change the predicate, scope or retention limits. **Save Settings** retains scope, row and byte limits, page size, minimum size and its unit.
 
-The selection summary separates checked, confirmed, retained, omitted and unknown objects. ACL acquisition, identity lookups and storage traversal have separate coverage. Ownership and identity summary views use bounded, scope-wide counters. The result list and authorized report examples show the selected matches.
+The selection summary shows the scope, observation time, coverage, active filters, checked objects, confirmed matches, retained detail and ordering. Important coverage and evidence warnings stay visible. Open **Analysis details** for per-object-type counts, retention budgets and lookup outcomes. It starts collapsed. Reports retain the technical breakdown. ACL acquisition, identity lookups and storage traversal have separate coverage. Ownership and identity summary views use bounded, scope-wide counters. The result list and authorized report examples show the selected matches. See [optional capabilities](optional-capabilities.md) for provider configuration and [report evidence](reports.md) for integrity verification.
 
 The Owner and Group columns show observed names, with `UID 1005`, `GID 1005` or the original complete Windows SID as fallbacks. **Select columns…** reveals native identifiers and octal POSIX mode. Choices apply to the current platform and view. Use **Save Settings** to restore them at the next launch. Owners and Groups accept a name or native ID filter and sort logical sizes by exact bytes. Right-click a cell to copy its value. Totals include the scanned root and attribute each regular file to its observed owner and owning group.
 
@@ -85,6 +104,8 @@ Start with `cli`, then `scan "Synthetic tree"`. Use `ls`, `open 1`, `cd "Branch 
 
 ## Time and coverage
 
+Traversal uses bounded, read-only metadata collection. Directory links and reparse points are subject to the existing no-follow rules. Mount boundaries are shown separately and require an explicit focused scan to cross. A directory whose contents are entirely inaccessible may display zero counts or size. Treat those zeros as unverified and check the coverage and error information before drawing conclusions. Consult the interval and coverage for the displayed scope: the original scan and the active directory can refer to different observations and show different coverage.
+
 An mtime strictly before the fixed cutoff qualifies. Equality counts as recent. Relative years and months follow calendar boundaries with end-of-month clamping. Dates without an offset mean UTC. A departure date supplies the activity cutoff unless overridden. The waiting period determines the earliest review date. Combined mode considers directory and regular-file mtimes. File-only mode is labelled separately. Missing, excluded or future observations can prevent a qualifying whole-branch conclusion. Candidate counts and bytes refer to maximal non-overlapping branches, independently of the displayed row cap. Copying and restoring metadata, filesystem timestamps, cache effects and activity during a scan affect interpretation. No timestamp establishes no reads or a right to delete.
 
 ## Preferences, policy and upgrades
@@ -98,3 +119,7 @@ A managed installation can set `DIRANALYSER_POLICY` to a required JSON file. Wit
 This example permits identified on-screen directory labels and restricts ordinary reports to pseudonyms. Set `mandatory_pseudonymisation` to true to suppress labels even if preferences request them. Set `output_roots` to an array of approved absolute local directories to limit exports. An empty array denies all destinations. Older policies omitting `file_listing` inherit the old `inventory` permission for file lists. Keep the deployment policy and launcher under appropriate OS controls.
 
 For upgrades, extract into a clean directory and verify the published checksum against a trusted reference. Preserve the operator's existing preferences and authorized outputs separately. Test the new copy with doctor and the synthetic smoke check, then explicitly transfer the approved configuration. Never replace or remove user outputs as part of program installation.
+
+## Platform testing
+
+The maintainer accepted 0.1.8 on Linux. Maintainer acceptance of 0.9.0 is pending. Native Windows and NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and browser interaction with offline HTML still need practical testing. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.

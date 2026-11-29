@@ -4,13 +4,15 @@ import html
 import json
 import math
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from queue import Empty, SimpleQueue
 
-from .cli import qt_binding
+from . import __version__
+from .cli import APP_DIR, qt_binding
 
 if qt_binding() == "PySide6":
     from PySide6 import QtCore as C
@@ -30,7 +32,7 @@ from .report_renderer import local_time, lookup_description
 from . import permission_display as pd
 from .permission_selection import ACCOUNT_STATES, LIMITS, MODES, SCOPES, SELECTORS, selection_lines
 from .cli import UNITS, size
-from .model import ScanRequest
+from .model import ScanRequest, source_path
 from .policy import literal, load_policy
 from .presentation import storage_rows
 from .output import report_extension
@@ -435,7 +437,7 @@ class SourcePicker(W.QDialog):
         self.worker.start()
 
     def show_rows(self, result):
-        if os.path.abspath(self.path.text()) != result["root"]:
+        if source_path(self.path.text()) != result["root"]:
             return
         for node in sorted(result["nodes"], key=lambda r: r["path"]):
             if node["path"] != ".":
@@ -464,8 +466,95 @@ class SourcePicker(W.QDialog):
             super().done(code)
 
     def descend(self, item):
-        self.path.setText(str(Path(self.path.text(), item.data(ROLE))))
+        self.path.setText(str(Path(source_path(self.path.text()), item.data(ROLE))))
         self.browse()
+
+
+class GuideBrowser(W.QTextBrowser):
+    def __init__(self, docs):
+        super().__init__()
+        self.docs = docs
+        self.setOpenLinks(False)
+
+    def local_path(self, url):
+        base = self.document().baseUrl()
+        target = base.resolved(url)
+        if not target.isLocalFile() or target.host() != base.host():
+            return None
+        path = Path(os.path.abspath(target.toLocalFile()))
+        policy_example = self.docs.parent / "diranalyser-policy.example.json"
+        if path.is_relative_to(self.docs) or path == policy_example:
+            resolved = path.resolve()
+            if resolved.is_relative_to(self.docs) or resolved == policy_example:
+                return resolved
+        return None
+
+    def loadResource(self, kind, url):
+        path = self.local_path(url)
+        if kind == G.QTextDocument.ResourceType.ImageResource and path and path.is_file():
+            return G.QImage(str(path))
+        return C.QByteArray()
+
+
+class GuideDialog(W.QDialog):
+    def __init__(self, parent, docs):
+        super().__init__(parent)
+        self.setWindowTitle(f"Diranalyser {__version__} Help")
+        self.resize(800, 660)
+        layout = W.QVBoxLayout(self)
+        self.back = button("Operating guide", lambda: self.show_document(docs / "guide.md"))
+        self.note = label()
+        self.note.setWordWrap(True)
+        self.browser = GuideBrowser(docs)
+        self.browser.anchorClicked.connect(self.follow_link)
+        layout.addWidget(self.back)
+        layout.addWidget(self.browser, 1)
+        layout.addWidget(self.note)
+        self.show_document(docs / "guide.md")
+
+    def show_document(self, path):
+        self.note.hide()
+        self.browser.document().setBaseUrl(C.QUrl.fromLocalFile(str(path)))
+        try:
+            contents = path.read_text(encoding="utf-8")
+            if path.suffix == ".md":
+                self.browser.setMarkdown(contents)
+            else:
+                self.browser.setPlainText(contents)
+        except OSError, UnicodeError:
+            self.browser.setPlainText(f"Could not open the bundled help document: {path.name}")
+        self.browser.moveCursor(G.QTextCursor.MoveOperation.Start)
+        self.back.setVisible(path.name != "guide.md")
+
+    def follow_link(self, url):
+        try:
+            path = self.browser.local_path(url)
+            if path is None:
+                self.note.setText("This link is outside the offline guide.")
+                self.note.show()
+                return
+            if path != Path(self.browser.document().baseUrl().toLocalFile()):
+                if path.suffix.lower() in {".md", ".json"}:
+                    self.show_document(path)
+                else:
+                    self.note.setText("Open this bundled artifact separately to view it.")
+                    self.note.show()
+            if url.hasFragment():
+                self.scroll_to_heading(url.fragment())
+        except OSError, RuntimeError, ValueError:
+            self.note.setText("Could not open the bundled help link.")
+            self.note.show()
+
+    def scroll_to_heading(self, fragment):
+        block = self.browser.document().begin()
+        while block.isValid():
+            if block.blockFormat().headingLevel():
+                slug = re.sub(r"[^\w -]", "", block.text().lower()).replace(" ", "-")
+                if slug == fragment:
+                    self.browser.setTextCursor(G.QTextCursor(block))
+                    self.browser.ensureCursorVisible()
+                    return
+            block = block.next()
 
 
 STYLE = """
@@ -829,7 +918,8 @@ class Window(W.QMainWindow):
         self.history, self.forward = [], []
         self.pending_navigation = None
         self.navigation_cancelled = False
-        self.setWindowTitle("Diranalyser")
+        self.help_dialog = None
+        self.setWindowTitle(f"Diranalyser {__version__}")
         self.resize(1130, 740)
         container = W.QWidget()
         self.setCentralWidget(container)
@@ -845,6 +935,9 @@ class Window(W.QMainWindow):
         self.profile.setCurrentText(settings.values["profile"])
         top.addWidget(self.profile)
         top.addWidget(button("Options…", self.configure))
+        self.help_button = button("Help", self.show_help)
+        self.help_button.setToolTip("Open the operating guide (F1).")
+        top.addWidget(self.help_button)
         source = W.QHBoxLayout()
         layout.addLayout(source)
         self.address = W.QLineEdit(path or "")
@@ -1152,6 +1245,19 @@ class Window(W.QMainWindow):
         self.find_note = label()
         self.find_note.setWordWrap(True)
         findbox.addWidget(self.find_note)
+        self.analysis_details_toggle = W.QToolButton()
+        self.analysis_details_toggle.setText("Analysis details")
+        self.analysis_details_toggle.setCheckable(True)
+        self.analysis_details_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.analysis_details_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.analysis_details_toggle.hide()
+        findbox.addWidget(self.analysis_details_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self.analysis_details = W.QPlainTextEdit()
+        self.analysis_details.setReadOnly(True)
+        self.analysis_details.setMaximumHeight(132)
+        self.analysis_details.hide()
+        self.analysis_details_toggle.toggled.connect(self.toggle_analysis_details)
+        findbox.addWidget(self.analysis_details)
         self.find_table = W.QTableWidget()
         self.find_table.horizontalHeader().sectionClicked.connect(self.sort_permission_page)
         self.find_table.setAlternatingRowColors(True)
@@ -1281,6 +1387,7 @@ class Window(W.QMainWindow):
         menu.addAction("Apply stricter policy…", self.choose_policy)
         self.shortcuts = []
         for key, fn in (
+            ("F1", self.show_help),
             ("F5", self.refresh),
             ("Esc", self.cancel_job),
             ("Alt+Left", self.back),
@@ -1385,6 +1492,19 @@ class Window(W.QMainWindow):
         picker = SourcePicker(self.address.text(), self)
         if picker.exec():
             self.address.setText(picker.path.text())
+
+    def show_help(self):
+        if self.help_dialog is None:
+            self.help_dialog = GuideDialog(self, APP_DIR / "docs")
+        self.help_dialog.show()
+        self.help_dialog.raise_()
+        self.help_dialog.activateWindow()
+
+    def toggle_analysis_details(self, expanded):
+        self.analysis_details_toggle.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
+        self.analysis_details.setVisible(expanded and not self.analysis_details_toggle.isHidden())
 
     def controls(self):
         busy = bool(self.job or self.exporter)
@@ -2211,7 +2331,7 @@ class Window(W.QMainWindow):
     def analyse(self):
         if self.job or self.exporter:
             return
-        if not self.session or Path(self.address.text()).absolute() != Path(self.session.base.root):
+        if not self.session or source_path(self.address.text()) != self.session.base.root:
             self.start_root()
             return
         mode = self.find_view.currentText()
@@ -2596,6 +2716,8 @@ class Window(W.QMainWindow):
         from .findings import DISTRIBUTIONS, PATH_MODES, categories, exact_bytes, group_filter
 
         mode = self.find_view.currentText()
+        self.analysis_details_toggle.hide()
+        self.analysis_details.hide()
         permission_mode = mode == "Permissions and identity" and self.named_display() and self.policy.acl
         self.permission_filter.setVisible(
             permission_mode and self.permission_view.currentText() in ("Owners", "Groups")
@@ -2950,6 +3072,52 @@ class Window(W.QMainWindow):
             if perm and "selection" in perm:
                 selection = perm["selection"]
                 notes = selection_lines(selection, named=named)
+                totals = {
+                    key: sum(stats[key] for stats in selection["objects"].values())
+                    for key in (
+                        "checked",
+                        "matching",
+                        "retained",
+                        "omitted_limit",
+                        "omitted_bytes",
+                        "omitted_policy",
+                        "unknown",
+                        "acl_unavailable",
+                        "partial_sizes",
+                    )
+                }
+                summary = [
+                    f"{totals['checked']:,} checked · {totals['matching']:,} confirmed matches · "
+                    f"{totals['retained']:,} retained",
+                    notes[0] + " · " + notes[1],
+                ]
+                if view == "Permissions" and named:
+                    column, descending = self.permission_order
+                    if self.permission_order != ("Logical size", True):
+                        summary[1] += (
+                            f" · Page order: {column} ({'descending' if descending else 'ascending'})"
+                        )
+                omitted = totals["omitted_limit"] + totals["omitted_bytes"] + totals["omitted_policy"]
+                if omitted:
+                    summary.append(f"{omitted:,} confirmed matches omitted from retained detail.")
+                limitations = [
+                    f"{totals[key]:,} {description}"
+                    for key, description in (
+                        ("unknown", "unknown matches"),
+                        ("acl_unavailable", "ACLs unavailable"),
+                        ("partial_sizes", "partial sizes"),
+                    )
+                    if totals[key]
+                ]
+                if limitations:
+                    summary.append("Evidence limits: " + " · ".join(limitations))
+                if any(
+                    totals[key]
+                    for key in ("omitted_bytes", "omitted_policy", "unknown", "partial_sizes")
+                ):
+                    summary.append("Exact Top N for the full scope cannot be established.")
+                if result["errors"]:
+                    summary.append(f"{result['errors']:,} filesystem errors recorded.")
                 notes.append("Subtree sizes overlap. Do not sum ancestor and descendant sizes.")
                 if view == "Permissions":
                     notes.append("Double-click a row to inspect retained permission details.")
@@ -2958,12 +3126,25 @@ class Window(W.QMainWindow):
                         "This view uses bounded identity summaries for the scan scope. Use a pre-scan permission filter for object matching."
                     )
                     unattributed = perm["unattributed_objects"]
+                    if any(unattributed.values()) or perm["principal_details_omitted"]:
+                        summary.append("Identity summaries contain omitted or unknown observations.")
                     notes.append(
                         f"Ownership omitted or unknown: {unattributed.get('owner', 0):,} owner observations, "
                         f"{unattributed.get('group', 0):,} group observations. "
                         f"Principal references outside the summary limit: {perm['principal_details_omitted']:,}."
                     )
                 if any(perm.get("lookup_status_counts", {}).values()):
+                    lookup_limits = sorted(
+                        {
+                            key.lower().replace("_", " ")
+                            for counts in perm["lookup_status_counts"].values()
+                            for key, value in counts.items()
+                            if value
+                            and key in {"BUDGET_LIMIT", "PROVIDER_UNAVAILABLE", "ERROR", "TIMEOUT"}
+                        }
+                    )
+                    if lookup_limits:
+                        summary.append("Identity lookup limits: " + ", ".join(lookup_limits) + ".")
                     notes.append(
                         "Identity observations: "
                         + " · ".join(
@@ -2976,11 +3157,11 @@ class Window(W.QMainWindow):
                         )
                     )
                 if result["coverage"] != "complete":
-                    notes.append(
+                    summary.append(
                         "Traversal did not cover the entire scope. Ranking covers the observed data."
                     )
                 if not named and view != "Summary":
-                    notes.append(
+                    summary.append(
                         "Identifying permission details disabled by policy or pseudonymisation."
                     )
                 if (
@@ -2997,8 +3178,11 @@ class Window(W.QMainWindow):
                         for expected in (pending[key],)
                     )
                 ):
-                    notes.append("Selection changed. Analyse applies the new criteria and limits.")
-                self.find_note.setText("\n".join(notes))
+                    summary.append("Selection changed. Analyse applies the new criteria and limits.")
+                self.find_note.setText("\n".join(summary))
+                self.analysis_details.setPlainText("\n".join(notes))
+                self.analysis_details_toggle.show()
+                self.toggle_analysis_details(self.analysis_details_toggle.isChecked())
             elif perm and named:
                 self.find_note.setText(
                     f"Scope: {perm['scope']} · {perm['objects_checked']} checked · {len(perm['details'])} native rows retained"

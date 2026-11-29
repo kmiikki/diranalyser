@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from diranalyser_core import __version__
 
+LAUNCHER = "diranalyser.py"
 TOP = (
-    "diranalyser.py",
+    LAUNCHER,
+    "LICENSE",
     "README.md",
     "CHANGELOG.md",
     "THIRD_PARTY_NOTICES.md",
@@ -94,7 +96,8 @@ def build(dest):
             if path.is_symlink() or path.resolve() != path or not path.is_file():
                 raise ValueError("Expected a regular source file: " + name)
             info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
-            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            mode = 0o755 if name == LAUNCHER else 0o644
+            info.external_attr = (stat.S_IFREG | mode) << 16
             info.create_system = 3
             z.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
@@ -117,6 +120,15 @@ def verify(archive):
                     raise ValueError("Unsafe ZIP path")
                 if z.read(entry) != (ROOT / entry.filename).read_bytes():
                     raise ValueError("Release source differs from archive")
+            launcher = z.getinfo(LAUNCHER)
+            script = z.read(launcher)
+            if (
+                launcher.create_system != 3
+                or stat.S_IMODE(launcher.external_attr >> 16) != 0o755
+                or not script.startswith(b"#!/usr/bin/env python3\n")
+                or b"\r" in script
+            ):
+                raise ValueError("Unexpected portable launcher format or mode")
             z.extractall(install)
         cwd = scratch / "Other working directory"
         cwd.mkdir()
@@ -130,6 +142,18 @@ def verify(archive):
             XDG_CONFIG_HOME=str(cwd / "cfg"),
             QT_QPA_PLATFORM="offscreen",
         )
+        if os.name == "posix":
+            # zipfile does not restore Unix modes, unlike unzip.
+            executable = install / LAUNCHER
+            executable.chmod(stat.S_IMODE(launcher.external_attr >> 16))
+            subprocess.run(
+                [str(executable), "--help"],
+                cwd=cwd,
+                env=dict(env, PATH=str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")),
+                check=True,
+                stdout=subprocess.DEVNULL,
+                timeout=30,
+            )
         subprocess.run(
             [sys.executable, "-B", str(install / "scripts" / "smoke.py")],
             cwd=cwd,

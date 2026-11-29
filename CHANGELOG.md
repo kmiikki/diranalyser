@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.9.0 — first beta candidate
+
+- Preserve Unix execution permissions and LF line endings for the portable launcher.
+- Expand home-relative source paths consistently in the GUI and CLI.
+- Keep permission findings and material warnings visible while technical analysis details are collapsed.
+- Open the bundled operating guide offline from Help or F1.
+- Distribute Diranalyser under the MIT License and include the notice for fonts embedded in example PDFs.
+
+Versions 0.1.0–0.1.8 were development builds. The 0.9.x line covers beta corrections. The first stable release, 1.0.0, requires separate maintainer acceptance.
+
 ## 0.1.8 — local mount boundary correction
 
 - Show excluded mounted directories in Storage with unavailable sizes and counts. Exclude their contents from the source observation and state the boundary exclusions in reports.
@@ -53,4 +63,4 @@
 
 First portable source build of Diranalyser. The desktop and both CLI modes share read-only, supervised scans. Includes storage and age investigation, bounded navigation, explicit reports and evidence bundles, compatibility simulation, permissions, optional directory enrichment, opt-in file listings and inventory comparisons. The performance profile emits aggregate scan counters.
 
-See docs/acceptance.md for tested configurations, limitations and outstanding native gates. Release date and license await maintainer approval.
+See docs/acceptance.md for tested configurations, limitations and outstanding native gates.

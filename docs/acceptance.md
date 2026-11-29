@@ -1,6 +1,18 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.1.8 is a release candidate accepted by the maintainer after manual Linux testing. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.0 is the first beta candidate. Maintainer acceptance of this version is pending. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.0 beta candidate
+
+- Linux x86-64, Python 3.14 and offscreen PySide6. The full suite passed 120 tests and skipped one native Windows extended-path and DACL test.
+- GUI, interactive CLI and batch tests used a synthetic home to verify `~`, `~/projects`, `~/projects/`, absolute and relative paths. A failed source left the usable observation intact.
+- The desktop regressions covered incomplete permission coverage with Analysis details collapsed, retained-row omissions, the Help button, F1, offline guide navigation and local images, a missing guide, and opening Help during an active scan.
+- The Linux portable check used `unzip` to extract the ZIP to a Unicode path with spaces. Both `./diranalyser.py` and `python diranalyser.py` opened the desktop and responded to `--help`. Tests also opened Help and collected a new observation when launched from another working directory. The ZIP SHA-256 and a newly generated Executive evidence manifest verified successfully.
+- In a same-environment synthetic one-million-record Quick Scan, 0.1.8 took 1.153 s and used 28,936 KiB peak RSS. Version 0.9.0 took 1.151 s and used 29,420 KiB. Both retained one node. Each process reported the same peak RSS at 10,000 and one million records.
+
+Known display limits remain. A directory whose contents are wholly inaccessible may show zero for size or counts. Check its coverage and errors before interpreting these values. The original scan and the active directory can show different coverage when they refer to different observation intervals.
+
+Native Windows, NTFS ACLs, SMB shares, AD/LDAP, Raspberry Pi, enforced server quotas and interaction with offline HTML reports in a browser remain open. Mocked providers and compatibility rule checks establish behavior only for the simulated fixtures.
 
 ## 0.1.8 release candidate
 
@@ -146,7 +158,7 @@ For manual acceptance, check local date/offset and directory names on the target
 | RUN / P0 | Spawn, coalesced progress, pause, cancellation, kill/reap and failure states | Blocked and killed synthetic workers, native delayed Qt scan, heartbeat and cancel UI measurements |
 | REP / P0 | Executive, Standard, Technical and aggregate Performance views, evidence bundle, headless charts and HTML/PDF/CSV/XLSX/JSON | See reports.md for actual renderer evidence and schema boundary |
 | CFG / P0 | Validated portable JSON, allowlisted preference serialization, alternate target, create-only first exit and checked overwrites | Settings race/conflict and shell shutdown tests |
-| DIST / P0 | Source-only allowlisted ZIP, checksum, cross-CWD Unicode extraction and startup | Linux package tool exercises extracted files. Windows/RPi native package gate open |
+| DIST / P0 | Source-only allowlisted ZIP, checksum, executable Linux launcher, offline guide, cross-CWD Unicode extraction and startup | Linux portable check exercised both launcher forms and Help after extraction. Windows/RPi native package gates open |
 | PATH / P1 | Versioned Windows/POSIX/optical and custom simulations, bounded sibling collisions, capacity and feature-loss warnings | Rule and Unicode boundary tests; no transfer or physical mastering verification |
 | ACL / P1 | POSIX modes and ACLs including masks/default ACL, Windows descriptors and ACEs, bounded findings | Linux native plus synthetic. Windows native DACL evaluation and server share ACLs unverified |
 | ID / P1 | Separate numeric identifiers, conditional OS resolution and scoped LDAPS/Kerberos adapter | Synthetic directory states/group cycles; actual AD/LDAP and Windows resolver NOT TESTED |
@@ -235,7 +247,7 @@ Actual offline browser interaction is **NOT TESTED**. HTML parser tests verified
 
 Use a separately authorized native environment for each outstanding gate. Verify the detached ZIP hash; extract to a Unicode path with spaces and run doctor and scripts/smoke.py from a different directory. Open the GUI, test table/bar navigation and cancel a delayed synthetic scan. Generate an evidence bundle outside the fixture; verify it, alter a disposable copy and confirm verification fails. Check restricted file-list rejection. On Windows include long native paths and a specifically authorized UNC scope. On Raspberry Pi record actual lab314 binding, libraries, memory and results. For institutional use establish authorized scope, policy, retention and pre-existing access separately; check native ownership semantics, partial/error reporting and report usefulness with the responsible human reviewer.
 
-CI is prepared for Linux and Windows. Remote CI execution, native device acceptance, source license selection and publication are pending. No real credential, privileged installation or network-share setup is part of the synthetic procedure.
+CI is prepared for Linux and Windows. Remote CI execution, native device acceptance and publication are pending. No real credential, privileged installation or network-share setup is part of the synthetic procedure.
 
 ## Handover
 

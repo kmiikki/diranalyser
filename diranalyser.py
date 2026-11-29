@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Portable Diranalyser entry point; safe to import in spawned workers."""
 
 import os

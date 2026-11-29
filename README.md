@@ -4,7 +4,7 @@ Investigate where a directory tree consumes storage and which branches merit hum
 
 ## Run
 
-Extract the portable ZIP, activate your existing Python 3.14 environment and run the entry script. Use the path to the extracted script when working from another directory. Qt is optional for the CLI. The desktop client selects PySide6 first and can use an existing PyQt5 installation. Run the diagnostic to see local capabilities.
+Extract the portable ZIP, activate your existing Python 3.14 environment and run the entry script. On Linux, an extractor that preserves Unix permissions (such as `unzip`) enables `./diranalyser.py`. On Windows, use `python .\diranalyser.py`. Use the path to the extracted script when working from another directory. Qt is optional for the CLI. The desktop client selects PySide6 first and can use an existing PyQt5 installation. Run the diagnostic to see local capabilities.
 
 ```sh
 python diranalyser.py doctor
@@ -22,7 +22,7 @@ In the desktop window, select **List all files (CSV)** beside **Scan** for a str
 
 Select **Permissions and identity** and press **Analyse** to inspect ownership. **Resolve OS names** starts enabled for this analysis. OS lookups may contact network directory services. Clear the checkbox for numeric IDs or SIDs, then use **Save Settings** to keep that choice. Ordinary Quick Scan performs no identity lookups. Directory-service enrichment and nested group resolution start disabled. Mandatory policy controls both lookup and export. See the [permission workflow](docs/guide.md#ownership-and-native-permissions).
 
-For complete interactive timestamps, select **Include modification times in CSV** before scanning. Choose ordinary statistics in Findings, inspect the combined selection in Reports, and verify the generated manifest. The [synthetic examples](docs/examples) include the Custom editor, file listing, ranked paths, ownership summaries, native ACL details, synthetic account status and four report profiles.
+For complete interactive timestamps, select **Include modification times in CSV** before scanning. Choose ordinary statistics in Findings, inspect the combined selection in Reports, and verify the generated manifest. The [historical synthetic examples](docs/examples) include the Custom editor, file listing, ranked paths, ownership summaries, native ACL details, synthetic account status and four report profiles. Their evidence retains its original application version and hashes.
 
 ## Acceptance and development
 
@@ -38,4 +38,8 @@ python -B scripts/package.py --verify-only
 
 The package command verifies the allowlist, builds the versioned ZIP and detached SHA-256 file under `dist/`, extracts to a temporary Unicode path and runs the application from another working directory. In an extracted distribution run `python -B scripts/smoke.py`. See [architecture and decisions](docs/architecture.md) and [requirements and platform acceptance](docs/acceptance.md) for the implementation boundary, synthetic evidence, open gates and handover procedure.
 
-This is a local acceptance build. Publication and source licensing require maintainer approval. The application supports human decisions. Retention authority, execution, verification and the deletion record belong to an external process.
+Version 0.9.0 is the first beta candidate. See the [acceptance record](docs/acceptance.md) for the current verification status. The application supports human decisions. Retention authority, execution, verification and the deletion record belong to an external process.
+
+## License
+
+SPDX-License-Identifier: `MIT`. See [LICENSE](LICENSE) and [Third-party notices](THIRD_PARTY_NOTICES.md).
