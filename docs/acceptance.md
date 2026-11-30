@@ -15,7 +15,7 @@ The maintainer's physical v0.9.7 tests on 2026-11-30 established local Windows a
 | P1 reporting | Explicit content modes, review of displayed columns and filters, profile limits, saved evidence, manifest and privacy checks. Directory-only CSV, PDF, JSON and XLSX operate independently of normal report pagination. Tests include 10, 100, 750 and 5,000 immediate branches and a retention limit of five nodes. |
 | P1 portability and P2 charts | The Windows command launcher forwards arguments and status. CI checks the extracted package and Git-style source archive. Human-readable chart endpoints use the selected unit and tooltips expose exact bytes. |
 
-Local Linux validation on Python 3.14.10 ran 166 tests: 164 passed, two Windows-only tests skipped. All six focused desktop tests also passed with PyQt5 offscreen. The complete suite and primary desktop checks used PySide6. Formatting, syntax and static checks passed. A 750-row directory PDF produced 40 numbered A3 pages, with repeated column headers checked in a rendered page.
+Local Linux validation on Python 3.14.10 ran 167 tests. Of these, 165 passed and two Windows-only tests were skipped. All six focused desktop tests also passed with PyQt5 offscreen. The complete suite and primary desktop checks used PySide6. Formatting, syntax and static checks passed. A 750-row directory PDF produced 40 numbered A3 pages, with repeated column headers checked in a rendered page. Report PDFs give the source path the full page width. A synthetic Windows path and a longer wrapped path verify that text extraction preserves the source.
 
 ### Synthetic performance measurements
 

@@ -342,13 +342,15 @@ class DesktopWorkflow(unittest.TestCase):
                 path = bundles[0] / (profile + ".pdf")
                 reader = PdfReader(path)
                 content = "\n".join(p.extract_text() for p in reader.pages)
+                unwrapped = content.replace("\n", "")
                 if profile == "performance":
                     self.assertNotIn(
-                        self.root.name, content + path.name + str(reader.metadata) + str(reader.outline)
+                        self.root.name,
+                        unwrapped + path.name + str(reader.metadata) + str(reader.outline),
                     )
                 else:
                     self.assertIn("Simulation archive", content)
-                    self.assertIn(str(self.root), content)
+                    self.assertIn(str(self.root), unwrapped)
             self.picture("reports")
             self.assertTrue(w.all_reports.isChecked())
             w.all_reports.setChecked(False)

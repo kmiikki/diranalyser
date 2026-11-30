@@ -792,9 +792,9 @@ def pdf_file(v, path):
     if v.get("content_note"):
         story.append(p(v["content_note"]))
     if "content_mode" in v:
-        story.append(
-            table([("Observation context", "Value"), *explicit_context(v)], [width * 0.34, width * 0.66])
-        )
+        story.append(p("Source: " + v["scope"]))
+        context = [row for row in explicit_context(v) if row[0] != "Source"]
+        story.append(table([("Observation context", "Value"), *context], [width * 0.34, width * 0.66]))
         charts = {s["chart"]["title"] + " chart": s["chart"] for s in v["sections"] if s.get("chart")}
         for name, note, columns, rows in explicit_sections(v):
             story.extend([p(name, "h"), p(note)])

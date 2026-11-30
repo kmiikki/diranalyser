@@ -327,6 +327,25 @@ class AnalysisReports(unittest.TestCase):
 
         self.assertIn("Log scale", " ".join(page.extract_text() for page in PdfReader(pdf).pages))
 
+    def test_pdf_source_uses_full_width_and_preserves_long_paths(self):
+        from pypdf import PdfReader
+
+        from diranalyser_core.report_renderer import pdf_file
+
+        view = report_view(
+            self.result, selection=self.selection("overview"), profile="standard", policy=self.policy
+        )
+        root = r"C:\Synthetic Data\Diranalyser-Acceptance\Observation-0123456789\Archive\Projects"
+        for path in (root, root + "\\Subdirectory-0123456789" * 10):
+            with self.subTest(path=path):
+                pdf = self.base / "source.pdf"
+                pdf_file(dict(view, scope=path), pdf)
+                page = PdfReader(pdf).pages[0].extract_text()
+                if path == root:
+                    self.assertIn(path, page)
+                else:
+                    self.assertIn(path, page.replace("\n", ""))
+
     def test_opaque_selection_sinks_and_preservation_of_anonymous_controls(self):
         section = dict(
             self.section,
