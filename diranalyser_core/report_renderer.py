@@ -385,7 +385,17 @@ def explicit_context(view):
     ]
 
 
-def explicit_sections(view):
+def lifecycle_local_time(value):
+    """Treat malformed saved presentation cells as unavailable."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return local_time(value)
+    except ValueError, OverflowError, OSError:
+        return None
+
+
+def explicit_sections(view, *, local_timestamps=False):
     for section in view["sections"]:
         explanation = " ".join(
             filter(
@@ -397,7 +407,26 @@ def explicit_sections(view):
                 ),
             )
         )
-        yield section["name"], explanation, section["columns"], section["rows"]
+        columns, rows = section["columns"], section["rows"]
+        if local_timestamps:
+            timestamps = {
+                i
+                for i, column in enumerate(columns)
+                if column in ("Latest modification in subtree (UTC)", "Latest creation in subtree (UTC)")
+            }
+            if timestamps:
+                columns = [
+                    column.replace("(UTC)", "(local)") if i in timestamps else column
+                    for i, column in enumerate(columns)
+                ]
+                rows = [
+                    [
+                        lifecycle_local_time(value) if i in timestamps else value
+                        for i, value in enumerate(row)
+                    ]
+                    for row in rows
+                ]
+        yield section["name"], explanation, columns, rows
         if chart := section.get("chart"):
             yield (
                 chart["title"] + " chart",
@@ -796,7 +825,7 @@ def pdf_file(v, path):
         context = [row for row in explicit_context(v) if row[0] != "Source"]
         story.append(table([("Observation context", "Value"), *context], [width * 0.34, width * 0.66]))
         charts = {s["chart"]["title"] + " chart": s["chart"] for s in v["sections"] if s.get("chart")}
-        for name, note, columns, rows in explicit_sections(v):
+        for name, note, columns, rows in explicit_sections(v, local_timestamps=True):
             story.extend([p(name, "h"), p(note)])
             if name in charts and rows:
                 unit, points = chart_fractions(charts[name])
@@ -1438,7 +1467,7 @@ def html_file(view, path, kind):
             grid(("Observation context", "Value"), explicit_context(view)),
         ]
         charts = {s["chart"]["title"] + " chart": s["chart"] for s in view["sections"] if s.get("chart")}
-        for name, note, cols, rows in explicit_sections(view):
+        for name, note, cols, rows in explicit_sections(view, local_timestamps=True):
             page.append(
                 '<div class="section"><h2>' + escaped(name) + "</h2><p>" + escaped(note) + "</p>"
             )

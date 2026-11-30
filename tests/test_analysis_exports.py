@@ -327,6 +327,59 @@ class AnalysisReports(unittest.TestCase):
 
         self.assertIn("Log scale", " ".join(page.extract_text() for page in PdfReader(pdf).pages))
 
+    def test_cli_timestamps_are_local_only_in_human_reports(self):
+        import copy
+        from pypdf import PdfReader
+        from openpyxl import load_workbook
+        from diranalyser_core.report_renderer import html_file, local_time, pdf_file, tabular_file
+
+        modified = "2026-07-12T23:59:08.123456789Z"
+        created = "2025-01-03T02:19:45.987654321Z"
+        selection = self.selection("current")
+        selection["sections"][0] = dict(
+            self.section,
+            columns=[
+                "Directory",
+                "Latest modification in subtree (UTC)",
+                "Latest creation in subtree (UTC)",
+            ],
+            rows=[["Synthetic A", modified, created], ["Synthetic B", "invalid saved timestamp", 12]],
+        )
+        view = report_view(self.result, selection=selection, profile="standard", policy=self.policy)
+        original = copy.deepcopy(view)
+        pdf, page, sheet, table = [
+            self.base / ("lifecycle." + suffix) for suffix in ("pdf", "html", "xlsx", "csv")
+        ]
+        pdf_file(view, pdf)
+        html_file(view, page, "size")
+        text = " ".join(" ".join(p.extract_text() for p in PdfReader(pdf).pages).split())
+        for human in (text, page.read_text(encoding="utf-8")):
+            for field in (
+                "Latest modification in subtree (local)",
+                "Latest creation in subtree (local)",
+            ):
+                self.assertIn(field, human)
+            for stamp in (modified, created):
+                self.assertIn(local_time(stamp), human)
+                self.assertNotIn(stamp, human)
+            self.assertNotIn("invalid saved timestamp", human)
+            self.assertIn("N/A", human)
+        for dest, fmt in ((sheet, "xlsx"), (table, "csv")):
+            tabular_file(view, fmt, dest)
+        with table.open(encoding="utf-8", newline="") as stream:
+            cells = list(csv.reader(stream))
+        self.assertIn(["Synthetic A", modified, created], cells)
+        self.assertIn(selection["sections"][0]["columns"], cells)
+        book = load_workbook(sheet, read_only=True)
+        try:
+            self.assertIn(("Synthetic A", modified, created), list(book.active.values))
+        finally:
+            book.close()
+        self.assertEqual(view, original)
+        self.assertEqual(
+            json.loads(json.dumps(view))["sections"][0]["rows"][0], ["Synthetic A", modified, created]
+        )
+
     def test_pdf_source_uses_full_width_and_preserves_long_paths(self):
         from pypdf import PdfReader
 

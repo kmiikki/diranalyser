@@ -255,6 +255,27 @@ class CoreAcceptance(unittest.TestCase):
         self.assertEqual(branch["directory_mtime_ns"], 1)
         self.assertEqual(branch["type_counts"], {".csv": 1})
         self.assertEqual(branch["type_bytes"], {".csv": 7})
+        from diranalyser_core.cli import analysis_selection, directory_analysis
+        from diranalyser_core.findings import timestamp_status
+
+        analysis = directory_analysis(result, "creation", "first-level", True)
+        row = analysis["rows"][0]
+        self.assertEqual(row["latest_creation"], "1970-01-01T00:00:00.000000047Z")
+        self.assertEqual(row["creation_status"], "metadata incomplete")
+        self.assertEqual(row["modification_status"], "complete")
+        section = analysis_selection(analysis, True)["sections"][0]
+        self.assertEqual(
+            section["rows"][0][section["columns"].index("Creation time coverage")],
+            row["creation_status"],
+        )
+        self.assertEqual(
+            timestamp_status(dict(branch, coverage="partial"), "newest_birth_ns"),
+            "metadata incomplete and partial traversal",
+        )
+        self.assertEqual(
+            timestamp_status(dict(branch, coverage="partial"), "newest_mtime_ns"), "partial traversal"
+        )
+        self.assertEqual(timestamp_status(branch, "directory_birth_ns"), "unavailable")
 
     def test_selected_branch_maximum_and_direct_root_file(self):
         with tempfile.TemporaryDirectory(prefix="diranalyser-branch-") as source:

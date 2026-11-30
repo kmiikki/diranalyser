@@ -588,7 +588,7 @@ def summary(result, system="SI"):
 
 def directory_analysis(result, mode, scope, identified):
     from .fileview import stamp
-    from .findings import lifecycle_nodes
+    from .findings import lifecycle_nodes, timestamp_status
 
     title = {
         "size": "Largest directories",
@@ -605,6 +605,8 @@ def directory_analysis(result, mode, scope, identified):
             directory=node["path"] if identified else f"Directory {ordinal}",
             latest_modification=stamp(node.get("newest_mtime_ns")) or None,
             latest_creation=stamp(node.get("newest_birth_ns")) or None,
+            modification_status=timestamp_status(node, "newest_mtime_ns"),
+            creation_status=timestamp_status(node, "newest_birth_ns"),
         )
         rows.append(row)
     return {
@@ -630,6 +632,8 @@ def analysis_selection(analysis, identified):
         "latest_modification",
         "latest_creation",
         "coverage",
+        "modification_status",
+        "creation_status",
     )
     labels = (
         "Directory",
@@ -639,6 +643,8 @@ def analysis_selection(analysis, identified):
         "Latest modification in subtree (UTC)",
         "Latest creation in subtree (UTC)",
         "Coverage",
+        "Modification time coverage",
+        "Creation time coverage",
     )
     return {
         "mode": "current",
@@ -818,11 +824,14 @@ def main(argv=None):
             from .presentation import batch_findings
 
             if analysis is not None:
+                from .report_renderer import local_time
+
                 print(
                     f"{analysis['analysis']} | {analysis['scope']} | {analysis['retained_rows']} retained rows"
                 )
                 print(
-                    "Directory | Logical size | Files | Descendant directories | Latest modification (UTC) | Latest creation (UTC) | Coverage"
+                    "Directory | Logical size | Files | Descendant directories | Latest modification (local) | "
+                    "Latest creation (local) | Coverage | Modification time coverage | Creation time coverage"
                 )
                 for row in analysis["rows"]:
                     print(
@@ -830,9 +839,11 @@ def main(argv=None):
                         size(row["logical_bytes"], args.unit or display_unit(settings)),
                         row["files"] if row["files"] is not None else "N/A",
                         row["directories"] if row["directories"] is not None else "N/A",
-                        row["latest_modification"] or "N/A",
-                        row["latest_creation"] or "N/A",
+                        local_time(row["latest_modification"]) if row["latest_modification"] else "N/A",
+                        local_time(row["latest_creation"]) if row["latest_creation"] else "N/A",
                         row["coverage"],
+                        row["modification_status"],
+                        row["creation_status"],
                         sep=" | ",
                     )
             else:

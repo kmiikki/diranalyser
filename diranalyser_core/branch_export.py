@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .findings import timestamp_status
 from .inventory import safe_csv_path
 from .model import date_value, timestamp_ns
 from .output import publish_file
@@ -98,23 +99,10 @@ def _project(node, number, identified, ownership, columns, sort):
             value = node.get(key) if ownership else None
             row[key] = literal(value) if value is not None else None
     if "timestamp_completeness" in row:
-        traversal = node.get("coverage", "unknown")
-        components = []
-        for label, stamp, missing in (
-            ("modification", "newest_mtime_ns", ("missing_file_mtimes", "missing_directory_mtimes")),
-            ("creation", "newest_birth_ns", ("objects_without_birth_time",)),
-        ):
-            state = (
-                "unavailable"
-                if node.get(stamp) is None
-                else (
-                    "partial"
-                    if traversal != "complete" or any(node.get(k) for k in missing)
-                    else "complete"
-                )
-            )
-            components.append(f"{label} {state}")
-        row["timestamp_completeness"] = ", ".join(components)
+        row["timestamp_completeness"] = (
+            f"modification {timestamp_status(node, 'newest_mtime_ns')}, "
+            f"creation {timestamp_status(node, 'newest_birth_ns')}"
+        )
     return row
 
 

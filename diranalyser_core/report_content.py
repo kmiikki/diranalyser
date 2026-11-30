@@ -385,6 +385,8 @@ def _anonymous_table(section):
             "Modified (local)",
             "Latest modification in subtree (UTC)",
             "Latest creation in subtree (UTC)",
+            "Modification time coverage",
+            "Creation time coverage",
             "Largest observed regular file",
             "Observed file",
             "Path or component",
@@ -423,6 +425,10 @@ def _anonymous_table(section):
         "partial",
         "unknown",
         "Unavailable",
+        "unavailable",
+        "metadata incomplete",
+        "partial traversal",
+        "metadata incomplete and partial traversal",
         "N/A",
         "Logical bytes",
         "Regular files",
@@ -464,6 +470,7 @@ def _anonymous_table(section):
             for suffix in (
                 " (observed; metadata incomplete)",
                 " (observed; partial traversal)",
+                " (observed; metadata incomplete and partial traversal)",
                 " observed",
             )
         )

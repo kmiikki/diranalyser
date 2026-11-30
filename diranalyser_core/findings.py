@@ -282,26 +282,31 @@ def branch_inactivity(row, criteria):
     return "Review candidate" if latest < criteria["cutoff_ns"] else "Modification since cutoff"
 
 
-def timestamp_label(row, field, local_time):
-    value = row.get(field)
-    if value is None:
-        return "N/A"
-    text = local_time(value)
+def timestamp_status(row, field):
+    if row.get(field) is None:
+        return "unavailable"
     if field.startswith("directory_"):
-        return text
+        return "complete"
     missing = (
         row.get("objects_without_birth_time")
         if "birth" in field
         else (row.get("missing_file_mtimes") if "directory" not in field else 0)
         or (row.get("missing_directory_mtimes") if "file" not in field else 0)
     )
-    return text + (
-        " (observed; metadata incomplete)"
-        if missing
-        else " (observed; partial traversal)"
-        if row["coverage"] != "complete"
-        else ""
-    )
+    partial = row.get("coverage") != "complete"
+    if missing and partial:
+        return "metadata incomplete and partial traversal"
+    if missing:
+        return "metadata incomplete"
+    return "partial traversal" if partial else "complete"
+
+
+def timestamp_label(row, field, local_time):
+    status = timestamp_status(row, field)
+    if status == "unavailable":
+        return "N/A"
+    text = local_time(row[field])
+    return text if status == "complete" else f"{text} (observed; {status})"
 
 
 def branch_categories(result, mode, row):
