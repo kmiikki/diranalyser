@@ -62,7 +62,9 @@ def report_extension(fmt, delimiter):
     return ".pdf" if fmt == "chart-pdf" else "." + fmt
 
 
-def filename(directory, root, profile, extension, preferences, identified, moment, reserved=()):
+def filename(
+    directory, root, profile, extension, preferences, identified, moment, reserved=(), *, planned=False
+):
     private = identified and profile != "performance"
     parts = []
     if preferences["include_program"]:
@@ -86,7 +88,7 @@ def filename(directory, root, profile, extension, preferences, identified, momen
     for count in range(1, 100001):
         suffix = "" if count == 1 else "-" + str(count)
         path = Path(directory) / (stem + suffix + extension)
-        if path not in reserved and not os.path.lexists(path):
+        if path not in reserved and (planned or not os.path.lexists(path)):
             return path
     raise FileExistsError
 

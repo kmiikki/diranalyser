@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 from .engine import Bounded, Ranked
 from .permission_selection import COUNTS, LIMITS, acl_evidence, object_matches
+from .windows_security import account_name, smb_server, unix_identity
 
 
 def _posix_acl(path, attribute):
@@ -25,7 +26,7 @@ def _posix_acl(path, attribute):
             return "NO_EXTENDED_ACL", []
         if exc.errno in (errno.ENOTSUP, errno.ENOSYS):
             return "UNSUPPORTED", []
-        return ("ACCESS_DENIED" if exc.errno in (errno.EPERM, errno.EACCES) else "FAILED"), []
+        raise
     if raw[:4] != b"\x02\0\0\0" or len(raw) % 8 != 4:
         return "UNSUPPORTED_ENCODING", []
     entries = []
@@ -48,10 +49,17 @@ def native_descriptor(path, st, kind):
         from .windows_security import security_descriptor
 
         return security_descriptor(path)
-    status, access = _posix_acl(path, "access")
-    default_status, default = (
-        _posix_acl(path, "default") if kind == "directory" else ("NOT_APPLICABLE", [])
-    )
+    failures = []
+
+    def read(attribute):
+        try:
+            return _posix_acl(path, attribute)
+        except OSError as exc:
+            failures.append((attribute, exc))
+            return ("ACCESS_DENIED" if exc.errno in (errno.EPERM, errno.EACCES) else "FAILED"), []
+
+    status, access = read("access")
+    default_status, default = read("default") if kind == "directory" else ("NOT_APPLICABLE", [])
     return {
         "provider": "posix",
         "status": status,
@@ -61,6 +69,7 @@ def native_descriptor(path, st, kind):
         "access_acl": access,
         "default_acl": default,
         "default_status": default_status,
+        **({"_failures": failures} if failures else {}),
     }
 
 
@@ -106,6 +115,8 @@ class PermissionRank(Bounded):
 class Permissions:
     def __init__(self, request, provider=None):
         self.resolve = request.identity
+        self.server = smb_server(request.root) if os.name == "nt" else None
+        self.diagnostic = None
         self.enrich = request.directory_service
         if (self.resolve or self.enrich) and not request.policy.identity:
             raise ValueError("Identity lookup disabled by policy")
@@ -148,9 +159,7 @@ class Permissions:
 
             self.provider = ActiveDirectory(request.options)
         self.query_budget = min(512, max(0, int(request.options.get("identity_budget", 128))))
-        self.current_groups = (
-            set(os.getgroups()) | {os.getegid()} if os.name == "posix" and self.resolve else None
-        )
+        self.current_groups = None
         self.lookups = 0
         self.checked = 0
         self.status = Counter()
@@ -167,32 +176,59 @@ class Permissions:
         self.lookup_states = {"resolution": Counter(), "enrichment": Counter()}
         self.cache_hits = 0
 
-    def principal(self, kind, identifier):
-        key = kind, identifier
+    @staticmethod
+    def cache_key(kind, identifier):
+        # The provider and UNC server are immutable for this observation.
+        return ("sid" if isinstance(identifier, str) else kind, identifier)
+
+    def lookup(self, kind, identifier, rel, object_type):
+        try:
+            return {"name": resolve_identifier(kind, identifier)[:1024], "resolution": "RESOLVED"}
+        except (KeyError, ValueError, OverflowError, OSError, ImportError, RuntimeError) as exc:
+            if self.diagnostic:
+                self.diagnostic(rel, object_type, "OS name resolution", exc)
+            failure = exc
+        if self.server and isinstance(identifier, str):
+            try:
+                name = account_name(identifier, self.server)
+                return {"name": name[:1024], "resolution": "RESOLVED", "name_source": "SMB server"}
+            except (OSError, ValueError, RuntimeError) as exc:
+                if self.diagnostic:
+                    self.diagnostic(rel, object_type, "SMB server SID resolution", exc)
+                failure = exc
+        unavailable = (
+            isinstance(failure, (OSError, ImportError, RuntimeError))
+            and getattr(failure, "winerror", None) != 1332
+        )
+        return {"resolution": "PROVIDER_UNAVAILABLE" if unavailable else "UNRESOLVED"}
+
+    def principal(self, kind, identifier, rel=".", object_type="directory"):
+        key = self.cache_key(kind, identifier)
         if key in self.cache:
             self.cache_hits += 1
             return self.cache[key]
-        item = {"resolution": "NOT_CHECKED", "enrichment": "NOT_CHECKED"}
+        item = {"resolution": "NOT_CHECKED", "enrichment": "NOT_CHECKED", **unix_identity(identifier)}
         if self.resolve or self.enrich:
             if self.lookups >= self.query_budget:
                 return {
+                    **item,
                     "resolution": "BUDGET_LIMIT" if self.resolve else "NOT_CHECKED",
                     "enrichment": "BUDGET_LIMIT" if self.enrich else "NOT_CHECKED",
                 }
             self.lookups += 1
             item["time"] = datetime.now(timezone.utc).isoformat()
-        if kind == "group" and self.current_groups is not None:
-            item["current_process_group_member"] = identifier in self.current_groups
+        if kind == "group" and os.name == "posix" and self.resolve and type(identifier) is int:
+            if self.current_groups is None:
+                try:
+                    self.current_groups = set(os.getgroups()) | {os.getegid()}
+                except OSError as exc:
+                    self.current_groups = False
+                    if self.diagnostic:
+                        self.diagnostic(rel, object_type, "Local group membership", exc)
+            if self.current_groups is not False:
+                item["current_process_group_member"] = identifier in self.current_groups
         if self.resolve:
-            try:
-                item["name"] = resolve_identifier(kind, identifier)[:1024]
-                item["resolution"] = "RESOLVED"
-            except KeyError, ValueError, OverflowError:
-                item["resolution"] = "UNRESOLVED"
-            except (OSError, ImportError) as exc:
-                item["resolution"] = (
-                    "UNRESOLVED" if getattr(exc, "winerror", None) == 1332 else "PROVIDER_UNAVAILABLE"
-                )
+            item.update(self.lookup(kind, identifier, rel, object_type))
         if self.enrich:
             if self.provider is None:
                 item["enrichment"] = "PROVIDER_UNAVAILABLE"
@@ -200,7 +236,9 @@ class Permissions:
                 try:
                     record = self.provider.lookup(kind, identifier)
                     item.update(account=record, enrichment=record["status"])
-                except Exception:
+                except Exception as exc:
+                    if self.diagnostic:
+                        self.diagnostic(rel, object_type, "Directory service lookup", exc)
                     item["enrichment"] = "PROVIDER_UNAVAILABLE"
         if self.resolve or self.enrich:
             self.cache[key] = item
@@ -218,21 +256,29 @@ class Permissions:
         if self.with_acl:
             try:
                 descriptor = native_descriptor(path, st, kind)
-            except PermissionError:
-                descriptor = {"status": "ACCESS_DENIED"}
-            except OSError, ValueError:
-                descriptor = {"status": "FAILED"}
+            except (OSError, ValueError) as exc:
+                descriptor = {
+                    **getattr(exc, "partial_descriptor", {}),
+                    "status": "ACCESS_DENIED" if isinstance(exc, PermissionError) else "FAILED",
+                }
+                if self.diagnostic:
+                    self.diagnostic(rel, kind, "Permission descriptor retrieval", exc)
         elif os.name == "nt" and kind in ("directory", "file"):
             from .windows_security import security_descriptor
 
             try:
                 descriptor = security_descriptor(path, include_dacl=False)
-            except OSError:
+            except (OSError, ValueError) as exc:
                 descriptor = {"status": "FAILED"}
+                if self.diagnostic:
+                    self.diagnostic(rel, kind, "Ownership descriptor retrieval", exc)
         elif os.name == "posix":
             descriptor = {"status": "NOT_REQUESTED", "owner": st.st_uid, "group": st.st_gid}
         else:
             descriptor = {"status": "UNSUPPORTED"}
+        for attribute, exc in descriptor.pop("_failures", ()):
+            if self.diagnostic:
+                self.diagnostic(rel, kind, "Permission descriptor retrieval (" + attribute + ")", exc)
         self.status[descriptor["status"]] += 1
         if descriptor.get("default_status") and kind == "directory":
             self.default_status[descriptor["default_status"]] += 1
@@ -253,7 +299,7 @@ class Permissions:
                 self.owners[principal] += 1
             else:
                 self.owners_capped += 1
-            observation = self.principal(*principal)
+            observation = self.principal(*principal, rel, kind)
             self.states[observation["resolution"]] += 1
             if self.enrich:
                 self.states[observation["enrichment"]] += 1
@@ -271,7 +317,7 @@ class Permissions:
                 totals["directories" if kind == "directory" else "files"] += 1
                 totals["logical_bytes"] += amount
             owner = descriptor.get("owner")
-            info = self.cache.get(("user", owner), {})
+            info = self.cache.get(self.cache_key("user", owner), {})
             account = info.get("account", {})
             for state, applies in (
                 ("disabled", account.get("disabled") is True),
@@ -319,6 +365,10 @@ class Permissions:
             self.pending_bytes += cost
         else:
             self.select(kind, rel, amount, matches, can_retain, row, cost, True)
+        if self.identifiers and kind == "directory":
+            return {
+                key: descriptor[key] for key in ("owner", "group") if descriptor.get(key) is not None
+            }
 
     def leave(self, path, amount, complete):
         pending = self.pending.pop(path, None)
@@ -347,7 +397,7 @@ class Permissions:
         stats["partial_sizes"] += not complete
         if matches is False:
             return
-        if amount < minimum:
+        if minimum and (amount is None or amount < minimum):
             if not complete:
                 stats["unknown"] += 1
             return
@@ -355,12 +405,17 @@ class Permissions:
             stats["unknown"] += 1
             return
         stats["matching"] += 1
-        stats["largest_bytes"] = max(stats["largest_bytes"], amount)
+        if amount is not None:
+            stats["largest_bytes"] = max(stats["largest_bytes"] or 0, amount)
+        elif stats["matching"] == 1:
+            stats["largest_bytes"] = None
         if not can_retain:
             stats["omitted_policy"] += 1
             return
         rank = self.ranks[kind]
-        rank.add(row, amount, cost if row is not None else rank.budget + 1, path)
+        rank.add(
+            row, -1 if amount is None else amount, cost if row is not None else rank.budget + 1, path
+        )
 
     def result(self):
         # A Windows SID can occur both in the owner field and in an ACE.
@@ -408,7 +463,7 @@ class Permissions:
                         id=identifier,
                         **totals,
                         identity=self.cache.get(
-                            ("user" if role == "owner" else "group", identifier), uncached
+                            self.cache_key("user" if role == "owner" else "group", identifier), uncached
                         ),
                     )
                     for identifier, totals in table.items()
@@ -432,8 +487,8 @@ class Permissions:
             "os_resolution_requested": self.resolve,
             "directory_service_requested": self.enrich,
             "accounts": [
-                dict(type=k[0], id=k[1], **self.cache.get(k, uncached))
-                for k in dict.fromkeys((*self.cache, *self.owners))
+                dict(type=k[0], id=k[1], **self.cache.get(self.cache_key(*k), uncached))
+                for k in dict.fromkeys((*self.owners, *self.cache))
             ]
             if self.identifiers
             else [],
@@ -465,5 +520,6 @@ class Permissions:
             "limitations": [
                 "Parent traversal, share ACLs, group membership and token privileges may be unknown.",
                 "The mounted client may expose only a translated permission view.",
+                "A Windows descriptor observed over SMB may represent translated UNIX permissions.",
             ],
         }

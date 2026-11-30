@@ -40,6 +40,7 @@ class IdentityAcceptance(unittest.TestCase):
                 f.truncate(n)
         self.policy = Policy.personal()
         self.cfg = Settings(self.base)
+        self.cfg.values["analysis_scope"] = "normal"
         self.w = self.gui.Window(self.policy, self.cfg, str(self.root))
         self.addCleanup(self.w.close)
 

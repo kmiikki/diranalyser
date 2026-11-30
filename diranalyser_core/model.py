@@ -194,7 +194,7 @@ class ScanRequest:
         # A reference instant affects calendar age semantics only when age data is requested.
         age = self.distribution or self.profile != "quick" or bool(criteria["cutoff"])
         doc = dict(
-            version=2,
+            version=3,
             size="regular logical bytes per path",
             traversal="no-follow/same-filesystem",
             scope=self.root,

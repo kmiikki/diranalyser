@@ -18,6 +18,8 @@ from pathlib import Path
 
 from .output import publish_file as _publish_file
 from .policy import check_output
+from . import report_content
+from .report_content import selection_preview
 
 SCHEMA = "diranalyser.report/1"
 PROFILES = ("executive", "standard", "technical", "performance")
@@ -278,7 +280,9 @@ def _features(result):
 
 
 def _rows(items, limit, identified, prefix):
-    ordered = sorted(items, key=lambda row: -(_number(row.get("logical_bytes")) or 0))
+    ordered = sorted(
+        items, key=lambda row: (row.get("logical_bytes") is None, -(row.get("logical_bytes") or 0))
+    )
     rows = []
     for ix, row in enumerate(ordered[:limit], 1):
         record = {"label": _label(row["path"], ix, identified, prefix)}
@@ -402,7 +406,14 @@ def _permission_selection(selection, *, named, identity, enrichment):
 
 
 def report_view(
-    result, *, policy, profile="executive", identified=None, quota_bytes=None, generated_at=None
+    result,
+    *,
+    policy,
+    profile="executive",
+    identified=None,
+    quota_bytes=None,
+    generated_at=None,
+    selection=None,
 ):
     """Create a bounded report payload from sealed observations without source filesystem calls."""
     if profile not in PROFILES:
@@ -412,8 +423,17 @@ def report_view(
     if generated.tzinfo is None:
         raise ValueError("An export timestamp requires a timezone")
     generated = generated.astimezone(timezone.utc)
+    if selection is not None and profile != "performance":
+        return report_content.explicit_view(
+            result, selection, profile, current, source, identified, generated
+        )
     if profile == "performance":
         return {
+            **(
+                {"content_note": selection_preview(result, selection, profile)}
+                if selection is not None
+                else {}
+            ),
             **_performance(result),
             "generated_at": generated.isoformat(timespec="seconds"),
             "report_id": str(uuid.uuid4()),
@@ -568,7 +588,9 @@ def report_view(
     }
     view["branch_age_bytes"] = []
     if age_counts:
-        for node in sorted(branch_nodes, key=lambda row: -row["logical_bytes"])[:limit]:
+        for node in sorted(
+            branch_nodes, key=lambda row: (row["logical_bytes"] is None, -(row["logical_bytes"] or 0))
+        )[:limit]:
             bins = node.get("age_oldest_first")
             if not bins:
                 break
@@ -976,6 +998,11 @@ def _write_view(
 ):
     if fmt not in FORMATS or chart not in CHARTS:
         raise ValueError("Unknown report format or chart.")
+    if view.get("schema_version") == report_content.SCHEMA and fmt in ("png", "svg", "chart-pdf"):
+        if view["content_mode"] != "overview" or chart not in ("size", "files", "directories", "tree"):
+            raise ValueError(
+                "This standalone chart is unavailable for the selected content. Choose a table report or an overview branch chart."
+            )
     if fmt == "evidence" and view["profile"] != "executive":
         raise ValueError("Decision evidence requires the Executive profile.")
     dest = Path(destination).absolute()
@@ -1043,7 +1070,14 @@ def _write_view(
                 staged = stage / "summary.csv"
                 tabular_file(view, fmt, staged, delimiter, encoding)
             else:
-                staged = _run_renderer(view, fmt, chart, stage, check)
+                render_view = view
+                if fmt in ("png", "svg", "chart-pdf", "html"):
+                    preferences = csv_options or {}
+                    unit = preferences.get("size_unit", "auto")
+                    render_view = dict(
+                        view, chart_unit=preferences.get("size_system", "SI") if unit == "auto" else unit
+                    )
+                staged = _run_renderer(render_view, fmt, chart, stage, check)
             staged.chmod(0o600)
             _cancel(check)
             _publish_file(staged, dest)
@@ -1064,13 +1098,22 @@ def export_report(
     named_bundle=False,
     receipt=False,
     csv_options=None,
+    selection=None,
 ):
     from .policy import from_dict
 
     policy.destination(destination)
     from_dict(result["policy"]).destination(destination)
+    overview_chart = (
+        format in ("png", "svg", "chart-pdf") and selection and selection.get("mode") == "overview"
+    )
     view = report_view(
-        result, policy=policy, profile=profile, identified=identified, quota_bytes=quota_bytes
+        result,
+        policy=policy,
+        profile=profile,
+        identified=identified,
+        quota_bytes=quota_bytes,
+        selection=None if overview_chart else selection,
     )
     path = _write_view(
         view,
@@ -1126,7 +1169,7 @@ def verify_evidence(bundle_or_manifest):
         view = _read_json(path.parent / "summary.json", MAX_SAVED)
         return (
             _identifier(manifest["report_id"]) == view["report_id"]
-            and view["schema_version"] == SCHEMA
+            and view["schema_version"] in (SCHEMA, report_content.SCHEMA)
             and view["profile"] == "executive"
         )
     except OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError:
@@ -1172,6 +1215,8 @@ def load_view(path, policy):
     """Validate bounded versioned summaries before exposing any saved values."""
     current = _safe_policy(policy)
     data = _read_json(Path(path), MAX_SAVED)
+    if isinstance(data, dict) and data.get("schema_version") == report_content.SCHEMA:
+        return report_content.load_explicit(data, current)
     try:
         _require(isinstance(data, dict) and data["schema_version"] == SCHEMA)
         profile = data["profile"]
@@ -1410,7 +1455,12 @@ def load_view(path, policy):
             _require(isinstance(objects, dict) and set(objects) == {"root", "directory", "file"})
             for stats in objects.values():
                 _require(isinstance(stats, dict) and set(stats) == {*COUNTS, "limit", "byte_limit"})
-                _require(all(type(v) is int and 0 <= v < 2**63 for v in stats.values()))
+                _require(
+                    all(
+                        (k == "largest_bytes" and v is None) or type(v) is int and 0 <= v < 2**63
+                        for k, v in stats.items()
+                    )
+                )
                 _require(stats["matching"] + stats["unknown"] <= stats["checked"])
                 _require(
                     stats["matching"]
@@ -1436,7 +1486,15 @@ def load_view(path, policy):
                 isinstance(row, dict) and set(row) == {"label", "kind", "logical_bytes", "size_complete"}
             )
             _require(row["kind"] in ("directory", "file") and type(row["size_complete"]) is bool)
-            _require(type(row["logical_bytes"]) is int and 0 <= row["logical_bytes"] < 2**63)
+            _require(
+                (
+                    row["logical_bytes"] is None
+                    and not row["size_complete"]
+                    and row["kind"] == "directory"
+                )
+                or type(row["logical_bytes"]) is int
+                and 0 <= row["logical_bytes"] < 2**63
+            )
             _require(
                 isinstance(row["label"], str)
                 and len(row["label"]) <= 4096
@@ -1715,7 +1773,10 @@ def export_saved(
         identified = view["identified"]
     if identified and not view["identified"]:
         raise ValueError("Source identifiers were not retained.")
-    if not identified:
+    explicit = view["schema_version"] == report_content.SCHEMA
+    if explicit and not identified:
+        report_content.redact_view(view)
+    elif not identified:
         view.pop("permission_matches", None)
         if "permission_selection" in view:
             view["permission_selection"] = _permission_selection(
@@ -1746,7 +1807,7 @@ def export_saved(
     view["report_id"] = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     view["generated_at"] = now.isoformat(timespec="seconds")
-    if view["ended"]:
+    if view["ended"] and not explicit:
         view["age_seconds_at_export"] = max(
             0, int((now - datetime.fromisoformat(view["ended"])).total_seconds())
         )

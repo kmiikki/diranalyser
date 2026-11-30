@@ -6,7 +6,7 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.7 is a development build. The first GitHub release is planned after practical platform acceptance.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.8 is a development build. The first GitHub release is planned after practical platform acceptance.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -36,17 +36,17 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 | **Technical Report** | Review collection criteria, provenance and detailed evidence within policy limits. |
 | **Performance Summary** | Review aggregate timing and metadata processing without identifying source labels. |
 
-**Export all reports** generates four PDFs, Executive Summary JSON and a detached SHA-256 manifest from one observation. Verify the bundle before sharing it. The evidence describes the observed scope and coverage. Retention, deletion and verification of physical reclamation remain human decisions. [Report guide](docs/reports.md) · [Synthetic Executive Summary](docs/examples/executive.pdf)
+**Export all report profiles** generates four PDFs, Executive Summary JSON and a detached SHA-256 manifest from one observation. Verify the bundle before sharing it. The evidence describes the observed scope and coverage. Retention, deletion and verification of physical reclamation remain human decisions. [Report guide](docs/reports.md) · [Synthetic Executive Summary](docs/examples/executive.pdf)
 
 ## Getting started
 
 1. Clone the repository or extract the [source ZIP](#downloads) into a writable directory.
 2. Activate an existing Python 3.14 or later environment. Run `python diranalyser.py doctor` to check installed capabilities.
-3. Open the desktop with `python diranalyser.py`, or use the interactive or batch CLI below. Start with a small directory you are authorized to inspect.
+3. On Windows run `.\diranalyser.cmd` from PowerShell. On Linux run `./diranalyser.py`. You can also open the desktop with `python diranalyser.py`, or use the interactive or batch CLI below. Start with a small directory you are authorized to inspect.
 
 ## Graphical user interface
 
-Choose a directory and select **Scan**. Use **Storage** for branch sizes, capacity and charts, **Findings** for selected analyses and **Reports** to export the current observation. Double-click a directory row or bar to open it. **Parent** moves up. Use **Help** or **F1** to open the [operating guide](docs/guide.md) offline.
+Choose a directory and select **Scan**. Use **Storage** for branch sizes, capacity and charts, **Findings** for selected analyses and **Reports** to export the current observation. In Findings, **First-level directories** groups recursive statistics by immediate child. **Export current analysis…** uses the displayed analysis. **Export all first-level directories…** creates a directory-only summary. Double-click a directory row or bar to open it. **Parent** moves up. Use **Help** or **F1** to open the [operating guide](docs/guide.md) offline.
 
 ## Command-line interface
 
@@ -76,13 +76,13 @@ The source-only ZIP relies on the Python runtime and libraries in your environme
 | Platform or environment | Testing status |
 | --- | --- |
 | Linux x86-64 | The v0.9.6 Ubuntu CI run recorded **130 PASS, 2 SKIPPED**. ZIP build and verification passed. The extracted v0.9.6 ZIP passed the Linux desktop smoke test for startup, Quick Scan, Help and About. |
-| Windows and NTFS | The v0.9.6 Windows CI run recorded **120 PASS, 12 SKIPPED**. ZIP build and verification passed, as did the native long-path and NTFS DACL test. Practical Windows user acceptance, including manual NTFS ACL and UNC validation, remains open. |
+| Windows and NTFS | Physical v0.9.7 testing established local Windows and UNC scanning, native descriptors and ordinary OS account lookup. The focused v0.9.8 Windows/SMB checklist is in the acceptance record. |
 | Raspberry Pi OS (ARM64) | The portable architecture supports a compatible Python environment. Physical Raspberry Pi validation is open. |
-| Institutional storage | Native SMB shares, real AD/LDAP environments and enforced server quotas require separate validation. |
+| Institutional storage | Server-aware UNIX SID resolution, real LDAP enrichment and enforced quotas require separate site validation. |
 
 Offline HTML reports were exercised locally on Linux in Chromium using synthetic data. The complete platform and provider evidence is in the [acceptance record](docs/acceptance.md#platform-acceptance).
 
-**Known limits.** Partial coverage can leave file counts and sizes incomplete. A wholly unreadable directory may appear as zero. Check the coverage and error indicators before interpreting a zero as an empty directory. The original scan and a focused branch scan can have different observation intervals and coverage. Logical bytes do not establish how much physical space would be reclaimed.
+**Known limits.** Partial coverage can leave file counts and sizes incomplete. A wholly unreadable directory has unavailable content totals. A partially read branch shows its observed subtotal and coverage. Open **Error details** to inspect sampled native failures and retries. The original scan and a focused branch scan can have different observation intervals and coverage. Logical bytes do not establish how much physical space would be reclaimed.
 
 ## Privacy and safety
 
@@ -108,7 +108,7 @@ Get the current source from [main](https://github.com/kmiikki/diranalyser/tree/m
 
 ## How to cite
 
-Kim Miikki. *Diranalyser*, development version 0.9.7 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
+Kim Miikki. *Diranalyser*, development version 0.9.8 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
 See the [machine-readable citation](CITATION.cff). Include the Git commit when citing a development build.
 

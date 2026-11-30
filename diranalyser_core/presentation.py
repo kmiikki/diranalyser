@@ -35,7 +35,17 @@ def storage_rows(node, children):
                 "coverage": child["coverage"],
                 **{
                     key: child.get(key)
-                    for key in ("directory_mtime_ns", "newest_file_mtime_ns", "newest_mtime_ns")
+                    for key in (
+                        "directory_mtime_ns",
+                        "directory_birth_ns",
+                        "newest_file_mtime_ns",
+                        "newest_directory_mtime_ns",
+                        "newest_mtime_ns",
+                        "newest_birth_ns",
+                        "objects_without_birth_time",
+                        "missing_directory_mtimes",
+                        "missing_file_mtimes",
+                    )
                 },
             }
         )
@@ -53,16 +63,26 @@ def storage_rows(node, children):
                 "coverage": node["coverage"],
             }
         )
-    if node["direct_directories"] > len(directories) and not node.get("stale"):
+    if (node["direct_directories"] or 0) > len(directories) and not node.get("stale"):
         omitted = node["direct_directories"] - len(directories)
+
+        # Subtract measured contributions only. The remainder is an observed subtotal.
+        def remainder(field, observed):
+            amount = node[field]
+            return (
+                max(0, amount - sum(v for v in observed if v is not None))
+                if amount is not None
+                else None
+            )
+
         rows.append(
             {
                 "key": None,
                 "label": f"Other directories ({omitted:,})",
-                "bytes": max(0, node["logical_bytes"] - sum(r["bytes"] for r in rows)),
-                "files": max(0, node["files"] - sum(r["files"] for r in rows)),
-                "directories": max(
-                    0, node["directories"] - sum(c["directories"] + 1 for c in directories)
+                "bytes": remainder("logical_bytes", (r["bytes"] for r in rows)),
+                "files": remainder("files", (r["files"] for r in rows)),
+                "directories": remainder(
+                    "directories", (1 + (c["directories"] or 0) for c in directories)
                 ),
                 "coverage": "detail not retained",
             }
@@ -112,7 +132,11 @@ def batch_findings(
     named_files = named and permits("file_findings")
     summary = result["summary"]
     nodes = sorted(
-        (n for n in result["nodes"] if n["path"] != "." and "/" not in n["path"]),
+        (
+            n
+            for n in result["nodes"]
+            if n["path"] != "." and "/" not in n["path"] and n["logical_bytes"] is not None
+        ),
         key=lambda n: -n["logical_bytes"],
     )
     total = summary["logical_bytes"]
@@ -212,7 +236,11 @@ def batch_findings(
     if quota:
         lines.append(
             f"Manual scan-root target: {size(quota['limit_bytes'], system)} · "
-            f"{quota['percent']:.1f}% observed logical size"
+            + (
+                f"{quota['percent']:.1f}% observed logical size"
+                if quota.get("percent") is not None
+                else "N/A"
+            )
         )
     native_quota = ext.get("filesystem_quota")
     if native_quota:
@@ -232,6 +260,8 @@ def batch_findings(
 
 def feature_gaps(result):
     ext = result.get("extensions", {})
+    if ext.get("provider_errors"):
+        return True
     p = ext.get("permissions", {})
     unavailable = {
         "UNSUPPORTED",

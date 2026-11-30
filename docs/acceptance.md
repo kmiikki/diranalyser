@@ -1,6 +1,42 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.7 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.8 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.8 acceptance matrix
+
+The maintainer's physical v0.9.7 tests on 2026-11-30 established local Windows and UNC scanning, partial CLI results on SMB, portable Python execution, native owner/group/DACL acquisition and ordinary AD names through the Windows OS. On the inaccessible multiprotocol directory, native Linux and Windows reported different errors for enumeration. The earlier stale GUI observation had no captured worker trace. Inspection of v0.9.7 established two independent paths: the CLI could print partial totals directly, while the GUI rejected failed/cancelled observations and partial results lacking nonzero object counts; a lost worker could transfer progress without a usable final result. The original GUI failure cannot be attributed conclusively to the known access error.
+
+| Requirement | Automated evidence and boundaries |
+|---|---|
+| P0 traversal and diagnostics | Synthetic single-object failures, mid-iterator failure, successful retries, WinError 59 followed by 5, shared retry budget and cancellation. An unprivileged Linux fixture with mode 01354 exercises real enumeration denial. Original errors and accessible siblings survive. |
+| P0 observation integrity | Supervised worker interruption after a transferred branch, partial selection, cancellation, retained observations after output failure and independent earlier observations. Selection checks policy, generation, scope and observation identity. |
+| P0 unknowns | Unreadable, empty and partly observed directories are distinct. Nullable totals, native Unix permission metadata, recursive timestamp completeness, chart omission and incomplete rankings have regression coverage. |
+| P1 scope and identity | First-level lifecycle and detailed views, repeated sorting and no-rescan display, genuine birth time, native SID fields, exact synthetic UNIX namespace, ordinary lookup and separate positive/negative server-context caches. Live multiprotocol name lookup remains open. |
+| P1 reporting | Explicit content modes, review of displayed columns and filters, profile limits, saved evidence, manifest and privacy checks. Directory-only CSV, PDF, JSON and XLSX operate independently of normal report pagination. Tests include 10, 100, 750 and 5,000 immediate branches and a retention limit of five nodes. |
+| P1 portability and P2 charts | The Windows command launcher forwards arguments and status. CI checks the extracted package and Git-style source archive. Human-readable chart endpoints use the selected unit and tooltips expose exact bytes. |
+
+Local Linux validation on Python 3.14.10 ran 166 tests: 164 passed, two Windows-only tests skipped. All six focused desktop tests also passed with PyQt5 offscreen. The complete suite and primary desktop checks used PySide6. Formatting, syntax and static checks passed. A 750-row directory PDF produced 40 numbered A3 pages, with repeated column headers checked in a rendered page.
+
+### Synthetic performance measurements
+
+The Linux Python 3.14 fixed-shape Quick benchmark used one retained node. At one million entries, v0.9.7 took 1.177 s and v0.9.8 took 1.191 s. At ten million entries the times were 11.517 s and 11.958 s. Each version had the same in-process peak RSS at all tested counts, 29,480 KiB and 30,632 KiB respectively. The generated adapter isolates reducer cost.
+
+On a separate 10,000-file synthetic native tree, Quick including worker startup took 0.0677 s and 0.0760 s, with 10,100 metadata calls and zero errors in each version. Reported v0.9.8 worker high-water memory was 28,471,296 bytes compared with 27,201,536 bytes in v0.9.7. The ACL runs took 0.0913 s and 0.1003 s. Measurements are single local runs with unmeasured filesystem cache state.
+
+The median of three generated 100,000-file, 100-branch runs was 0.12784 s for direct Quick, 0.12833 s including checkpoint encoding (nine packets) and 0.12881 s with all branch summaries also encoded. Detailed distribution took 0.25443 s. On 1,000 empty branches, successful traversal took 0.00876 s; injected access denial took 0.01151 s with 64 samples, 936 omitted and no retries. A widespread injected I/O failure took 0.57528 s with 16 retries shared across the scan and 952 samples omitted. Run `python -B tests/bench_recovery.py` to repeat these synthetic comparisons. They exclude native network and IPC scheduling delays.
+
+Two end-to-end CLI exports from real synthetic trees limited the retained observation to five nodes. All 750 and 5,000 distinct branch names were verified in the sorted CSVs. The calls took 0.180 s and 0.289 s. Sampled parent RSS peaked at 38.3 and 39.3 MB, worker RSS at 26.5 and 26.3 MB. Runtime and memory on organizational SMB remain unmeasured for v0.9.8.
+
+### Focused physical Windows and SMB checklist
+
+1. Extract the GitHub main source ZIP into a Unicode path with spaces. Activate the existing Python environment. From a different working directory run the command launcher with `--help`, then open the desktop.
+2. Scan the known affected branch once with the relevant authorized options. Compare Error details with native access, inspect the original WinError sequence when available, and confirm sibling branches, observed totals, N/A content and the selected observation ID. Use `scan PATH --error-details` only if a CLI comparison is needed.
+3. Reuse that observation to check first-level lifecycle sorting, a deep modification, timestamp completeness and an unknown branch in Storage. Check selected units on the largest bar. Export the current analysis and a complete directory summary and compare their stated scopes, rows and observation references.
+4. On an authorized multiprotocol branch, collect native permissions with OS names enabled. Compare an ordinary AD identity, a UNIX UID/GID and the raw owner/group/ordered ACEs with the client. A numeric UNIX identity or an unresolved server lookup is a valid observation. Record which names the actual server returns and confirm effective access remains unknown.
+
+For the exact committed revision, the [main workflow](https://github.com/kmiikki/diranalyser/actions/workflows/verify.yml?query=branch%3Amain) runs the suite and both archive checks on Linux and Windows. From a matching checkout use `python -B scripts/package.py --verify-source path/to/main.zip` to compare and exercise the downloaded source archive.
+
+The fixture tests and hosted Windows jobs cannot establish the organizational server's name-mapping behavior. Site acceptance is pending. The separate Raspberry Pi, LDAP and quota gates below retain their existing scope.
 
 ## 0.9.7 Findings consistency
 

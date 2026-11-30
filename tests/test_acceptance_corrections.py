@@ -111,7 +111,9 @@ class OperatorTests(unittest.TestCase):
             validate_directory(approved, [self.root], policy)
             with self.assertRaises(PermissionError):
                 validate_directory(self.folder, [self.root], policy)
-            self.assertEqual(validate_directory(self.root, [self.root], self.policy), self.root.resolve())
+            self.assertEqual(
+                validate_directory(self.root, [self.root], self.policy), self.root.resolve()
+            )
             with self.assertRaises(ValueError):
                 validate_directory(self.root, [self.root], Policy())
             cfg = Settings(self.folder, policy=policy)
@@ -288,6 +290,7 @@ class DesktopWorkflow(unittest.TestCase):
                 stream.truncate(amount)
         cfg = Settings(self.folder)
         cfg.startup_cwd = self.folder
+        cfg.values["analysis_scope"] = "normal"
         self.win = Window(Policy.administration(), cfg, str(self.root))
         # The temporary fixture is explicitly approved even inside a repository-backed sandbox.
         self.win.output_approvals.add(self.folder.resolve())
@@ -452,7 +455,9 @@ class DesktopWorkflow(unittest.TestCase):
                     {kind},
                 )
             w.path_basis.setCurrentText("Absolute")
-            self.assertIn("Select Analyse to collect the requested path unit or basis", w.find_note.text())
+            self.assertIn(
+                "Select Analyse to collect the requested path unit or basis", w.find_note.text()
+            )
             w.path_basis.setCurrentText("Relative")
             w.find_view.setCurrentText("Compatibility")
             retained = w.find_table.rowCount()

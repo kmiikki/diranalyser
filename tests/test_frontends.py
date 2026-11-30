@@ -425,9 +425,7 @@ class GuiTests(unittest.TestCase):
                     self.assertTrue(value_flags & gui.Qt.AlignmentFlag.AlignRight)
                     amount = chart.amount(row)
                     exact = bool(largest and amount == largest)
-                    self.assertEqual(
-                        value_text, chart.value_text(amount, chart.chart_total(chart.rows), exact=exact)
-                    )
+                    self.assertEqual(value_text, chart.value_text(amount, chart.chart_total(chart.rows)))
                     if exact and divisor:
                         self.assertAlmostEqual(bars[i].right(), plot.right())
                     names_and_values[name_text] = value_text
@@ -448,8 +446,8 @@ class GuiTests(unittest.TestCase):
                             next_values, next_axis = paint_page()
                             values.update(next_values)
                             self.assertEqual(next_axis, axis)
-                        self.assertEqual(values.keys(), child_rows)
-                        self.assertEqual(values["Unavailable folder"], "N/A")
+                        self.assertEqual(values.keys(), child_rows - {"Unavailable folder"})
+                        self.assertIn("1 N/A omitted", axis[2])
                         if chart.chart_metric == "Logical size":
                             self.assertEqual(values["Tiny folder"], "1 B")
                             self.assertEqual(values["Empty folder"], "0 B")
@@ -522,7 +520,7 @@ class GuiTests(unittest.TestCase):
                                 if metric == "Logical size":
                                     self.assertIn(f"({unit})", title)
                                     if chart.vertical:
-                                        self.assertIn("2,002,468 B", labels)
+                                        self.assertIn(gui.size(2_002_468, system), labels)
                                 if metric == "Size / Quota %":
                                     self.assertGreater(axis.end, 100)
                                 if "%" in metric:
@@ -598,7 +596,8 @@ class GuiTests(unittest.TestCase):
         chart.scale = "Log"
         with patch.object(chart, "draw_bars", wraps=chart.draw_bars) as drawn:
             chart.grab()
-            self.assertEqual(drawn.call_args.args[3], ["0 B", "N/A"])
+            self.assertEqual(drawn.call_args.args[3], ["0 B"])
+            self.assertIn("1 N/A omitted", drawn.call_args.args[7])
         chart.rows.pop(0)
         chart.grab()
         self.assertFalse(chart.hit)

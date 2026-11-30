@@ -206,8 +206,8 @@ def selection_lines(selection, *, named=True):
             f"{stats['omitted_policy']:,} by policy, {stats['unknown']:,} unknown, "
             f"{stats['acl_unavailable']:,} ACL unavailable, {stats['partial_sizes']:,} partial sizes."
         )
-        if stats["matching"]:
-            lines.append(f"{label}: largest confirmed match {stats['largest_bytes']:,} logical bytes.")
+        if stats["matching"] and stats["largest_bytes"] is not None:
+            lines.append(f"{label}: largest observed match {stats['largest_bytes']:,} logical bytes.")
         if any(stats[key] for key in ("omitted_bytes", "omitted_policy", "unknown", "partial_sizes")):
             lines.append(f"{label}: exact Top N for the full scope cannot be established.")
     for channel, counts in selection.get("lookup", {}).items():

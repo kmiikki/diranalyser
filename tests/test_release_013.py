@@ -285,6 +285,7 @@ class Desktop(Fixture):
         (self.root / "sub" / "nested" / "leaf.dat").write_bytes(b"nested")
         cfg = Settings(self.base)
         cfg.values["output_directory"] = str(self.base)
+        cfg.values["analysis_scope"] = "normal"
         self.w = self.gui.Window(self.policy, cfg, str(self.root))
         self.addCleanup(self.w.close)
 

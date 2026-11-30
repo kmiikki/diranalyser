@@ -6,6 +6,7 @@ import os
 import sys
 from importlib.util import find_spec
 from pathlib import Path
+from sqlite3 import Error as DatabaseError
 
 from .compatibility import PROFILES, Compatibility
 from .inventory import (
@@ -96,7 +97,9 @@ def quota_summary(logical_bytes, limit_bytes):
         "source": "manual",
         "limit_bytes": limit_bytes,
         "logical_bytes": logical_bytes,
-        "percent": logical_bytes / limit_bytes * 100 if limit_bytes else None,
+        "percent": logical_bytes / limit_bytes * 100
+        if limit_bytes and logical_bytes is not None
+        else None,
         "scope": "scan-root",
         "enforced": False,
     }
@@ -154,6 +157,8 @@ def compare_summaries(left, right):
 class Features:
     def __init__(self, request, criteria=None):
         self.request = request
+        self.diagnostic = None
+        self.provider_errors = {}
         self.logical_bytes = 0
         self.paths = (
             Compatibility(
@@ -192,21 +197,32 @@ class Features:
 
             self.permissions = Permissions(request)
         self.output = None
+        self.output_error = None
         if request.sink:
             from .inventory import InventoryWriter
 
             self.output = InventoryWriter(request)
 
     def observe(self, relative_path, absolute_path, st, kind, *, parent_fd=None):
+        ownership = None
         if self.ranks:
-            self.ranks.observe(relative_path, absolute_path, kind)
+            try:
+                self.ranks.observe(relative_path, absolute_path, kind)
+            except (OSError, ValueError, OverflowError) as exc:
+                self.provider_error("Path statistics", relative_path, kind, exc)
         if self.paths:
-            self.paths.observe(relative_path, absolute_path, st, kind)
+            try:
+                self.paths.observe(relative_path, absolute_path, st, kind)
+            except (OSError, ValueError, OverflowError) as exc:
+                self.provider_error("Compatibility analysis", relative_path, kind, exc)
         if self.permissions:
             acl_path = absolute_path
             if parent_fd is not None and sys.platform.startswith("linux"):
                 acl_path = f"/proc/self/fd/{parent_fd}/" + relative_path.rpartition("/")[2]
-            self.permissions.observe(relative_path, acl_path, st, kind)
+            try:
+                ownership = self.permissions.observe(relative_path, acl_path, st, kind)
+            except (OSError, ValueError, OverflowError, RuntimeError) as exc:
+                self.provider_error("Permission descriptor retrieval", relative_path, kind, exc)
         if kind == "file":
             if self.inspection is not None:
                 from .fileview import stamp
@@ -226,39 +242,82 @@ class Features:
                         self.inspected.append(row)
                         self.inspection_bytes += cost
             self.logical_bytes += st.st_size
-            if self.output:
-                self.output.observe(relative_path, absolute_path, st)
+            if self.output and self.output_error is None:
+                try:
+                    self.output.observe(relative_path, absolute_path, st)
+                except (OSError, ValueError, DatabaseError) as exc:
+                    self.output_failure(relative_path, kind, "file output write", exc)
+        return ownership
+
+    def output_failure(self, path, kind, operation, exc):
+        from .output import friendly_error
+
+        self.output_error = friendly_error(exc)
+        if self.diagnostic:
+            self.diagnostic(path, kind, operation, exc)
+
+    def provider_error(self, operation, path, kind, exc):
+        self.provider_errors[operation] = self.provider_errors.get(operation, 0) + 1
+        if self.diagnostic:
+            self.diagnostic(path, kind, operation, exc)
 
     def leave(self, relative_path, complete=True, logical_bytes=0):
         if self.permissions:
-            self.permissions.leave(relative_path, logical_bytes, complete)
+            try:
+                self.permissions.leave(relative_path, logical_bytes, complete)
+            except (OSError, RuntimeError, ValueError, OverflowError) as exc:
+                self.provider_error("Permission branch finalization", relative_path, "directory", exc)
         if self.paths:
-            self.paths.leave(relative_path)
-        if self.output:
-            self.output.checkpoint(relative_path, complete)
+            try:
+                self.paths.leave(relative_path)
+            except (OSError, RuntimeError, ValueError, OverflowError) as exc:
+                self.provider_error("Compatibility branch finalization", relative_path, "directory", exc)
+        if self.output and self.output_error is None:
+            try:
+                self.output.checkpoint(relative_path, complete)
+            except (OSError, ValueError, DatabaseError) as exc:
+                self.output_failure(relative_path, "directory", "file output checkpoint", exc)
 
     def finish(self, coverage="complete"):
         result = {}
         if self.inspection is not None:
             result["inspection"] = dict(rows=self.inspected, matches=self.matches, limit=1000)
+
+        def finish_provider(key, function, *args):
+            try:
+                result[key] = function(*args)
+            except (OSError, RuntimeError, ValueError, OverflowError) as exc:
+                self.provider_error(key + " finalization", ".", "directory", exc)
+
         if self.ranks:
-            result["path_statistics"] = self.ranks.result()
+            finish_provider("path_statistics", self.ranks.result)
         if self.paths:
-            result["compatibility"] = self.paths.result(coverage)
+            finish_provider("compatibility", self.paths.result, coverage)
         if self.permissions:
-            result["permissions"] = self.permissions.result()
+            finish_provider("permissions", self.permissions.result)
         if self.request.options.get("query_quota"):
             from .quota import filesystem_quota
 
-            result["filesystem_quota"] = filesystem_quota(self.request.root)
+            finish_provider("filesystem_quota", filesystem_quota, self.request.root)
         if self.request.quota_bytes:
             result["quota"] = quota_summary(self.logical_bytes, self.request.quota_bytes)
-        if self.output:
-            result["sink"] = self.output.finish()
+        if self.output and self.output_error is None:
+            try:
+                result["sink"] = self.output.finish()
+            except (OSError, ValueError, DatabaseError) as exc:
+                self.output_failure(".", "directory", "file output finalization", exc)
+        if self.provider_errors:
+            result["provider_errors"] = self.provider_errors
         return result
 
     def close(self):
         if self.output:
-            self.output.stack.close()
+            try:
+                self.output.stack.close()
+            except (OSError, ValueError, DatabaseError) as exc:
+                self.output_failure(".", "directory", "file output close", exc)
         if self.permissions and self.permissions.provider:
-            self.permissions.provider.close()
+            try:
+                self.permissions.provider.close()
+            except (OSError, RuntimeError, ValueError) as exc:
+                self.provider_error("Directory service close", ".", "directory", exc)

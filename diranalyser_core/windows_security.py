@@ -1,6 +1,7 @@
 """Read a Windows handle-bound security descriptor using the caller's existing token."""
 
 import ctypes as C
+import re
 import struct
 from ctypes import wintypes as W
 from functools import lru_cache, partial
@@ -107,6 +108,7 @@ def security_descriptor(path, include_dacl=True):
         raise C.WinError(C.get_last_error())
     descriptor, owner, group, acl = P(), P(), P(), P()
     flags = 7 if include_dacl else 3
+    result = {}
     try:
         err = api["get"](
             handle,
@@ -123,9 +125,13 @@ def security_descriptor(path, include_dacl=True):
         result = dict(
             provider="windows",
             status="AVAILABLE" if include_dacl else "NOT_REQUESTED",
-            owner=_sid(api, owner),
-            group=_sid(api, group),
         )
+        for field, pointer in (("owner", owner), ("group", group)):
+            try:
+                result[field] = _sid(api, pointer)
+            except OSError as exc:
+                result[field] = None
+                result.setdefault("_failures", []).append((field + " SID", exc))
         if not include_dacl:
             return result
         present, defaulted = BOOL(), BOOL()
@@ -156,26 +162,58 @@ def security_descriptor(path, include_dacl=True):
             acl_revision=acl_revision,
         )
         return result
+    except (OSError, ValueError) as exc:
+        # Ownership was read from the same handle before DACL decoding failed.
+        if result:
+            exc.partial_descriptor = result
+        raise
     finally:
         if descriptor:
             api["free"](descriptor)
         api["close"](handle)
 
 
-def account_name(sid):
+def smb_server(path):
+    """Return the target computer for ordinary and extended UNC share paths."""
+    unc = str(path).replace("/", "\\")
+    if unc.upper().startswith("\\\\?\\UNC\\"):
+        unc = "\\\\" + unc[8:]
+    match = re.match(r"^\\\\([^\\]+)\\([^\\]+)(?:\\|$)", unc)
+    if not match or match[1] in (".", "?") or ":" in match[1]:
+        return None
+    return match[1].casefold()
+
+
+_UNIX_PREFIX = "S-1-5-21-2038298172-1297133386-"
+
+
+def unix_identity(sid):
+    """Recognize only NetApp's documented UNIX permission SID namespace."""
+    if not isinstance(sid, str) or not sid.startswith(_UNIX_PREFIX):
+        return {}
+    suffix = sid[len(_UNIX_PREFIX) :]
+    if suffix == "33333":
+        return {"unix_kind": "other"}
+    match = re.fullmatch(r"(11111|22222)-(0|[1-9][0-9]{0,9})", suffix)
+    if not match or int(match[2]) > 0xFFFFFFFF:
+        return {}
+    return {"unix_kind": "user" if match[1] == "11111" else "group", "unix_id": int(match[2])}
+
+
+def account_name(sid, system=None):
     api = _bindings()
     ptr = P()
     if not api["tosid"](sid, C.byref(ptr)):
         raise C.WinError(C.get_last_error())
     try:
         name_size, domain_size, use = DWORD(), DWORD(), C.c_int()
-        api["lookup"](None, ptr, None, C.byref(name_size), None, C.byref(domain_size), C.byref(use))
+        api["lookup"](system, ptr, None, C.byref(name_size), None, C.byref(domain_size), C.byref(use))
         if not name_size.value or name_size.value + domain_size.value > 8192:
             raise C.WinError(C.get_last_error())
         name = C.create_unicode_buffer(name_size.value)
         domain = C.create_unicode_buffer(max(1, domain_size.value))
         if not api["lookup"](
-            None, ptr, name, C.byref(name_size), domain, C.byref(domain_size), C.byref(use)
+            system, ptr, name, C.byref(name_size), domain, C.byref(domain_size), C.byref(use)
         ):
             raise C.WinError(C.get_last_error())
         return f"{domain.value}\\{name.value}" if domain.value else name.value

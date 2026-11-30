@@ -1,5 +1,13 @@
 # Release notes
 
+## 0.9.8 — Partial observations and directory lifecycle reporting
+
+- Isolate filesystem failures, retain bounded native diagnostics and retry transient errors within a shared budget. Worker recovery identifies the last transferred provisional observation.
+- Distinguish unavailable contents, observed partial subtotals and measured zero throughout storage analysis. Use recursive modification and genuine creation times for first-level lifecycle summaries.
+- Export directory-only summaries independently of GUI pagination and normal report limits. Select report content, analysis scope, profile and output format separately and preview the planned artifacts.
+- Recognize documented UNIX permission SIDs and try a server-scoped Windows lookup for an unresolved SID on an explicit UNC path. Preserve native identifiers and independent directory-service preferences.
+- Launch the portable build from Windows PowerShell with `.\diranalyser.cmd`. Both the portable package and the source archive include the launcher.
+
 ## 0.9.7 — Findings consistency
 
 - Show retained directory and file permissions together by default after an all-object collection. Sort and page the merged rows and filter by object type within the sealed observation.

@@ -82,6 +82,15 @@ class SizeItem(W.QTableWidgetItem):
 
     def __lt__(self, other):
         if isinstance(other, SizeItem):
+            if self.amount is None or other.amount is None:
+                if self.amount is other.amount:
+                    return False
+                table = self.tableWidget()
+                descending = (
+                    table
+                    and table.horizontalHeader().sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
+                )
+                return self.amount is None if descending else other.amount is None
             return self.amount < other.amount
         return super().__lt__(other)
 
@@ -150,9 +159,10 @@ class TableModel(C.QAbstractTableModel):
         "Files",
         "Directories",
         "Coverage",
-        "Latest combined (local)",
-        "Directory mtime (local)",
-        "Latest file (local)",
+        "Latest modification in subtree (local)",
+        "Own directory modification (local)",
+        "Latest file modification (local)",
+        "Latest creation in subtree (local)",
     )
     fields = (
         "label",
@@ -163,6 +173,7 @@ class TableModel(C.QAbstractTableModel):
         "newest_mtime_ns",
         "directory_mtime_ns",
         "newest_file_mtime_ns",
+        "newest_birth_ns",
     )
 
     def __init__(self):
@@ -184,18 +195,28 @@ class TableModel(C.QAbstractTableModel):
         if role == ROLE:
             return row["key"]
         if role == Qt.ItemDataRole.ToolTipRole:
-            detail = row["coverage"] if row.get("mount_boundary") else f"{row['bytes']:,} bytes"
+            detail = (
+                row["coverage"]
+                if row.get("bytes") is None
+                else f"{row['bytes']:,} bytes · {row['coverage']}"
+            )
             return "<p>" + html.escape(row["label"] + " · " + detail) + "</p>"
         if role == READ:
             val = row.get(self.fields[index.column()])
             if row.get("mount_boundary") and index.column() not in (0, 4):
+                return "N/A"
+            if val is None:
                 return "N/A"
             if index.column() >= 5:
                 if row["key"] == "\0files" and index.column() == 6:
                     return "N/A"
                 stamp = local_time(val)
                 return (
-                    stamp + " (partial)" if val is not None and row["coverage"] != "complete" else stamp
+                    stamp + " (partial)"
+                    if row["coverage"] != "complete"
+                    or self.fields[index.column()] == "newest_birth_ns"
+                    and row.get("objects_without_birth_time")
+                    else stamp
                 )
             if index.column() == 1:
                 return size(val, self.system)
@@ -207,13 +228,18 @@ class TableModel(C.QAbstractTableModel):
             return self.headings[section]
         return None
 
-    def replace(self, rows):
-        self.beginResetModel()
-        self.rows = sorted(
-            rows,
-            key=lambda r: (r.get(self.fields[self.column]) is not None, r.get(self.fields[self.column])),
+    def ordered(self, rows):
+        field = self.fields[self.column]
+        known = sorted(
+            (r for r in rows if r.get(field) is not None),
+            key=lambda r: r[field],
             reverse=self.descending,
         )
+        return known + [r for r in rows if r.get(field) is None]
+
+    def replace(self, rows):
+        self.beginResetModel()
+        self.rows = self.ordered(rows)
         self.endResetModel()
 
     def sort(self, column, order):
@@ -222,10 +248,7 @@ class TableModel(C.QAbstractTableModel):
             self.layoutAboutToBeChanged.emit()
             before = self.persistentIndexList()
             identities = [(self.rows[i.row()], i.column()) for i in before]
-            self.rows.sort(
-                key=lambda row: (row.get(self.fields[column]) is not None, row.get(self.fields[column])),
-                reverse=self.descending,
-            )
+            self.rows = self.ordered(self.rows)
             indices = {id(row): idx for idx, row in enumerate(self.rows)}
             self.changePersistentIndexList(
                 before, [self.index(indices[id(row)], col) for row, col in identities]
@@ -264,7 +287,9 @@ class DirectoryChart(W.QWidget):
         return row["bytes"]
 
     def measured_rows(self):
-        return [row for row in self.rows if not row.get("mount_boundary")]
+        return [
+            row for row in self.rows if not row.get("mount_boundary") and self.amount(row) is not None
+        ]
 
     def chart_total(self, rows):
         if self.denominator is not None:
@@ -285,6 +310,7 @@ class DirectoryChart(W.QWidget):
         self.hit = []
         p.fillRect(self.rect(), G.QColor("#fbfcfa"))
         rows = self.measured_rows()
+        unknown = sum(not row.get("mount_boundary") and self.amount(row) is None for row in self.rows)
         ranked = (
             rows
             if self.preserve_order
@@ -304,7 +330,11 @@ class DirectoryChart(W.QWidget):
                 if total == 0
                 else "No measured values"
             )
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, message)
+            p.drawText(
+                self.rect(),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                message + (f" · {unknown} N/A" if unknown else ""),
+            )
             p.end()
             return
 
@@ -329,12 +359,11 @@ class DirectoryChart(W.QWidget):
             ranked, width = self.compact_page(ranked, line)
         else:
             self.compact_scroll.hide()
-        labels = [
-            self.value_text(
-                amount, total, exact=self.vertical or (compact and largest > 0 and amount == largest)
-            )
-            for amount in map(self.amount, ranked)
-        ]
+        labels = [self.value_text(self.amount(row), total) for row in ranked]
+        if unknown:
+            title += f" · {unknown} N/A omitted"
+        if any(row.get("coverage") == "partial" for row in self.rows):
+            title += " · observed"
         numeric_length = (
             self.height() - 3 * line if self.vertical else width - 48 if compact else self.width() * 0.55
         )
@@ -1241,7 +1270,10 @@ class FileDialog(W.QDialog):
         super().done(code)
 
 
-class Window(W.QMainWindow):
+from .gui_exports import ObservationActions
+
+
+class Window(ObservationActions, W.QMainWindow):
     def __init__(self, policy, settings, path=None):
         super().__init__()
         self.policy, self.settings = policy, settings
@@ -1251,6 +1283,7 @@ class Window(W.QMainWindow):
         self.output_approvals = set()
         self.scan_outputs = {}
         self.session, self.job, self.exporter = None, None, None
+        self.previous_observation = self.alternate_view = None
         self.current, self.roots, self.last, self.options = ".", set(), None, {}
         self.closing = False
         self.pending_policy = self.pending_session = self.last_attempt = self.pending_inspection = (
@@ -1317,6 +1350,14 @@ class Window(W.QMainWindow):
             self.metrics.append(val)
             cards.addWidget(card)
         layout.addLayout(cards)
+        evidence_row = W.QHBoxLayout()
+        self.coverage_note = label()
+        evidence_row.addWidget(self.coverage_note, 1)
+        self.previous_button = button("Other observation…", self.show_previous)
+        self.diagnostic_button = button("Error details…", self.error_details)
+        evidence_row.addWidget(self.previous_button)
+        evidence_row.addWidget(self.diagnostic_button)
+        layout.addLayout(evidence_row)
         self.tabs = W.QTabWidget()
         layout.addWidget(self.tabs, 1)
         overview = W.QWidget()
@@ -1430,6 +1471,19 @@ class Window(W.QMainWindow):
         self.details.setReadOnly(True)
         findings = W.QWidget()
         findbox = W.QVBoxLayout(findings)
+        scope_row = W.QHBoxLayout()
+        scope_row.addWidget(label("Analysis scope"))
+        self.analysis_scope = W.QComboBox()
+        self.analysis_scope.addItem("First-level directories", "first-level")
+        self.analysis_scope.addItem("Normal analysis", "normal")
+        self.analysis_scope.setToolTip(
+            "Group recursive observations under each immediate child directory."
+        )
+        scope_row.addWidget(self.analysis_scope)
+        scope_row.addStretch()
+        scope_row.addWidget(button("Export current analysis…", self.current_analysis_export))
+        scope_row.addWidget(button("Export all first-level directories…", self.directory_export))
+        findbox.addLayout(scope_row)
         findbar = W.QHBoxLayout()
         from .findings import DIRECTORY_MODES, FILE_MODES
 
@@ -1590,6 +1644,9 @@ class Window(W.QMainWindow):
         self.permission_filter = W.QLineEdit()
         self.permission_filter.setPlaceholderText("Filter by name or native identifier")
         self.permission_filter.textChanged.connect(self.show_findings)
+        self.lifecycle_fields = None
+        self.lifecycle_columns = button("Lifecycle columns…", self.select_lifecycle_columns)
+        perm_tools.addWidget(self.lifecycle_columns)
         self.column_button = button("Select columns…", self.select_permission_columns)
         perm_tools.addWidget(self.permission_options_button)
         for control in (
@@ -1644,8 +1701,11 @@ class Window(W.QMainWindow):
         self.details.hide()
         self.compat_export.hide()
         self.tabs.addTab(findings, "Findings")
-        exp = W.QWidget()
-        form = W.QFormLayout(exp)
+        exp = W.QScrollArea()
+        exp.setWidgetResizable(True)
+        export_page = W.QWidget()
+        exp.setWidget(export_page)
+        form = W.QFormLayout(export_page)
         form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
         self.exp_profile = W.QComboBox()
         for code, title in (
@@ -1660,6 +1720,20 @@ class Window(W.QMainWindow):
         self.preflight.setWordWrap(True)
         form.addRow("Selected observation", self.preflight)
         form.addRow("", button("Collect selected statistics together", self.collect_combined))
+        self.report_content = W.QComboBox()
+        for code, title in (
+            ("overview", "General overview"),
+            ("current", "Current analysis"),
+            ("selected", "Selected analyses"),
+            ("all", "All collected analyses"),
+        ):
+            self.report_content.addItem(title, code)
+        self.report_sections = set()
+        self.choose_sections = button("Choose analyses…", self.select_report_sections)
+        content_bar = W.QHBoxLayout()
+        content_bar.addWidget(self.report_content)
+        content_bar.addWidget(self.choose_sections)
+        form.addRow("Report content", content_bar)
         form.addRow("Report profile", self.exp_profile)
         form.addRow("Output format", self.fmt)
         from .reports import CHARTS
@@ -1682,8 +1756,15 @@ class Window(W.QMainWindow):
         form.addRow("", self.pseudonym)
         self.policy_note = label()
         form.addRow("", self.policy_note)
-        self.all_reports = W.QCheckBox("Export all reports")
+        self.all_reports = W.QCheckBox("Export all report profiles")
         form.addRow("", self.all_reports)
+        self.include_listing = W.QCheckBox("Include the separately authorized listing in this bundle")
+        form.addRow("", self.include_listing)
+        self.export_preview = W.QPlainTextEdit()
+        self.export_preview.setReadOnly(True)
+        self.export_preview.setMaximumHeight(150)
+        form.addRow("Export preview", self.export_preview)
+        form.addRow("", button("Preview section details…", self.preview_sections))
         self.exp_path = W.QLineEdit()
         self.exp_path.setReadOnly(True)
         dest = W.QHBoxLayout()
@@ -1763,7 +1844,14 @@ class Window(W.QMainWindow):
             shortcut = Shortcut(G.QKeySequence(key), self)
             shortcut.activated.connect(fn)
             self.shortcuts.append(shortcut)
-        self.tabs.currentChanged.connect(self.show_findings)
+        self.analysis_scope.currentIndexChanged.connect(self.show_findings)
+        for field in (self.report_content, self.exp_profile, self.fmt, self.report_chart):
+            field.currentIndexChanged.connect(self.update_export_preview)
+        for field in (self.all_reports, self.include_listing):
+            field.toggled.connect(self.update_export_preview)
+        self.tabs.currentChanged.connect(
+            lambda tab: self.update_export_preview() if tab == 2 else self.show_findings()
+        )
         self.apply_preferences()
         self.controls()
 
@@ -1794,6 +1882,9 @@ class Window(W.QMainWindow):
         self.history.clear()
         self.forward.clear()
         self.pending_navigation = None
+        self.previous_observation = self.alternate_view = None
+        self.coverage_note.clear()
+        self.export_preview.clear()
         self.storage_observation.clear()
         self.storage_observation.hide()
         self.options.clear()
@@ -1887,6 +1978,8 @@ class Window(W.QMainWindow):
         self.exp_button.setEnabled(not busy and self.last is not None)
         self.pause.setEnabled(self.job is not None)
         self.cancel.setEnabled(busy)
+        self.previous_button.setEnabled(self.previous_observation is not None)
+        self.diagnostic_button.setEnabled(bool(self.last_attempt or self.last))
         self.up.setEnabled(not busy and self.current != ".")
         self.use_current.setEnabled(self.session is not None)
         self.pseudonym.setEnabled(not busy and self.policy.identifiers)
@@ -2342,7 +2435,7 @@ class Window(W.QMainWindow):
             for k in sink:
                 self.options.pop(k, None)
         except (ValueError, OSError) as exc:
-            self.attempt_failed(str(exc))
+            self.attempt_failed(exc)
 
     def run(self, req):
         self.job = Coordinator(req)
@@ -2365,7 +2458,20 @@ class Window(W.QMainWindow):
         if state in {"paused", "pause_requested"}:
             self.pause.setText("Resume")
 
-    def attempt_failed(self, message):
+    def attempt_failed(self, message, result=None):
+        if isinstance(message, Exception) and not self.named_display():
+            message = friendly_error(message)
+        self.last_attempt = (
+            result
+            if result is not None
+            else {
+                "status": "failed",
+                "coverage": "unknown",
+                "failure": str(message),
+                "root": self.job.request.root if self.job else self.address.text(),
+            }
+        )
+        self.controls()
         previous = self.session.view(self.current)[0] if self.session else None
         scope = literal(previous["root"]) if previous and self.named_display() else "selected scope"
         self.notice(
@@ -2385,16 +2491,22 @@ class Window(W.QMainWindow):
         if not self.policy.aggregates:
             self.notice(f"Scan {result['status']}. Aggregate display restricted by policy.")
             return
-        self.last_attempt = {k: result[k] for k in ("status", "coverage", "reasons")}
-        if self.pending_navigation and self.navigation_cancelled:
-            self.attempt_failed("Directory detail collection cancelled.")
-            return
+        self.last_attempt = result
         target = self.pending_session or self.session
         if not Session.usable(result):
             from .output import scan_issue
 
             state = "Source unavailable" if result["status"] == "completed" else result["status"].title()
-            self.attempt_failed(state + " · " + scan_issue(result.get("reasons", {})))
+            self.attempt_failed(state + " · " + scan_issue(result.get("reasons", {})), result)
+            return
+        if result["status"] == "cancelled" and self.last and target and target.accepts(result):
+            # Cancellation keeps the visible assessment in place. The interrupted
+            # attempt remains independently selectable with its own scope and clock.
+            alternate = self.snapshot_session(target)
+            if alternate.integrate(result):
+                self.alternate_view = (alternate, target.expected[2], result)
+                self.previous_observation = result
+            self.attempt_failed("Cancelled · partial results available under Other observation.", result)
             return
         if self.pending_navigation:
             key, move = self.pending_navigation
@@ -2419,7 +2531,15 @@ class Window(W.QMainWindow):
                 for account in permission_result["accounts"]
             )
         ):
-            self.attempt_failed("Directory-service provider unavailable")
+            if target and target.accepts(result):
+                alternate = self.snapshot_session(target)
+                if alternate.integrate(result):
+                    self.alternate_view = (alternate, target.expected[2], result)
+                    self.previous_observation = result
+            self.attempt_failed(
+                "Directory-service provider unavailable · review this attempt under Other observation.",
+                result,
+            )
             return
         if (
             self.pending_inspection
@@ -2433,12 +2553,19 @@ class Window(W.QMainWindow):
                 "Matching file metadata collected separately. Reports use the selected storage observation."
             )
             return
+        previous = (
+            (self.snapshot_session(self.session), self.current, self.last)
+            if self.last and self.session
+            else None
+        )
         if target and target.integrate(result):
+            self.alternate_view = previous
             self.inspection_cache = None
             if self.pending_session:
                 self.session, self.pending_session = target, None
                 self.current, self.history, self.forward = ".", [], []
 
+            self.previous_observation = self.last
             self.last = result
             outputs = {Path(p) for p in result.get("outputs", [])}
             self.retained_inventory = (
@@ -2537,7 +2664,7 @@ class Window(W.QMainWindow):
                     ordinary.setdefault(key, default)
                 self.run(self.session.request_for(self.current, **{**ordinary, **changes}))
             except (ValueError, OSError) as exc:
-                self.attempt_failed(str(exc))
+                self.attempt_failed(exc)
 
     def use_current_directory(self):
         if self.session and self.session.node(self.current):
@@ -2647,12 +2774,22 @@ class Window(W.QMainWindow):
                 f"Storage observation · {interval} · {node['coverage']} · {freshness}"
             )
             self.storage_observation.show()
+            self.coverage_note.setText(
+                f"{observation['status'].title()} · {node['coverage'].title()} coverage · "
+                f"{observation['errors']:,} errors · {observation['result_id']}"
+                + (
+                    " · Counts and sizes are observed lower bounds where available."
+                    if node["coverage"] != "complete"
+                    else ""
+                )
+                + (" · Provisional worker checkpoint" if observation.get("recovered_checkpoint") else "")
+            )
             for widget, val in zip(
                 self.metrics,
                 (
                     size(node["logical_bytes"], self.unit.currentText()),
-                    f"{node['files']:,}",
-                    f"{node['directories']:,}",
+                    f"{node['files']:,}" if node["files"] is not None else "N/A",
+                    f"{node['directories']:,}" if node["directories"] is not None else "N/A",
                     self.quota_text(node["logical_bytes"]),
                 ),
             ):
@@ -2844,7 +2981,7 @@ class Window(W.QMainWindow):
         from .findings import DISTRIBUTIONS, group_filter
 
         mode = self.find_view.currentText()
-        result = self.session.report_result(self.current) if self.session else None
+        result = self.selected_result()
         item = self.find_table.item(self.find_table.currentRow(), 0)
         key = group if isinstance(group, str) else item.data(ROLE) if item else None
         if not result or key is None:
@@ -2856,9 +2993,17 @@ class Window(W.QMainWindow):
             if view == "Permissions":
                 found = [row for row in perm.get("details", []) if row["path"] == key]
             elif view in ("Owners", "Groups"):
+                branch = None
+                if isinstance(key, (list, tuple)):
+                    branch, key = key
                 role = "owner" if view == "Owners" else "group"
                 focus = (role, str(key))
-                found = [row for row in perm.get("details", []) if row["descriptor"].get(role) == key]
+                found = [
+                    row
+                    for row in perm.get("details", [])
+                    if row["descriptor"].get(role) == key
+                    and (branch is None or pd.record_branch(row) == branch)
+                ]
             elif view in ("Unresolved identities", "Account status"):
                 entry = perm["accounts"][key]
                 target = entry["id"]
@@ -2926,7 +3071,12 @@ class Window(W.QMainWindow):
                             f"POSIX permissions: {pd.mode_text(desc['mode'])} ({pd.mode_octal(desc['mode'])})"
                         )
                     if "dacl" in desc:
-                        lines.append("DACL: " + pd.dacl_text(desc))
+                        lines.append(
+                            "Observed Windows security descriptor · DACL: " + pd.dacl_text(desc)
+                        )
+                        lines.append(
+                            "Over SMB, the server may translate underlying filesystem permissions."
+                        )
                     if "descriptor_control" in desc:
                         control = desc["descriptor_control"]
                         lines.append(
@@ -3026,6 +3176,13 @@ class Window(W.QMainWindow):
                 opts["options"]["permission_filters"]["minimum_bytes"] = 0
                 self.refresh(**opts)
             return
+        if getattr(self, "branch_group_table", False):
+            if key == "\0files":
+                self.open_files(immediate=True)
+            elif key and key != ".":
+                self.tabs.setCurrentIndex(0)
+                self.navigate(str(PurePosixPath(self.current, key)))
+            return
         if mode == "Distributions":
             mode = "Modification month"
         if mode == "Modification month" and self.dist_period.currentText() == "Year":
@@ -3055,6 +3212,9 @@ class Window(W.QMainWindow):
         elif mode in (
             "Largest directories",
             "Directory modification times",
+            "Directory creation times",
+            "Regular file count",
+            "Descendant directory count",
             "Show all directories",
             "Inactivity",
             "Storage distribution",
@@ -3089,7 +3249,18 @@ class Window(W.QMainWindow):
     def show_findings(self, *_):
         from .findings import DISTRIBUTIONS, PATH_MODES, categories, exact_bytes, group_filter
 
+        from .findings import LIFECYCLE_FIELDS, LIFECYCLE_DEFAULT, LIFECYCLE_MODES, lifecycle_nodes
+        from .findings import branch_categories, branch_inactivity, timestamp_label
+
+        first_level = self.analysis_scope.currentData() == "first-level"
         mode = self.find_view.currentText()
+        lifecycle = (
+            mode in LIFECYCLE_MODES
+            or mode == "Inactivity"
+            and first_level
+            and self.age_object.currentIndex() == 0
+        )
+        self.lifecycle_columns.setVisible(lifecycle and mode != "Storage distribution")
         self.analysis_details_toggle.hide()
         self.analysis_details.hide()
         permission_mode = mode == "Permissions and identity" and self.named_display() and self.policy.acl
@@ -3173,12 +3344,14 @@ class Window(W.QMainWindow):
         )
         self.chart_scroll.hide()
         self.find_chart.hide()
+        self.find_chart.system = self.unit.currentText()
+        self.branch_group_table = False
         if mode != "Show all directories":
             self.directory_group = None
         if not self.last or not self.session:
             self.find_note.setText("Select Scan or Analyse to collect this view.")
             return
-        result = self.session.report_result(self.current)
+        result = self.selected_result()
         if not result:
             self.find_table.setRowCount(0)
             self.preflight.setText(
@@ -3228,6 +3401,8 @@ class Window(W.QMainWindow):
             return
         self.details.clear()
         sort_bytes = []
+        raw_keys = {}
+        grouped_branches = False
         headings = ("Metric", "Value")
         rows = []
         keys = []
@@ -3239,7 +3414,86 @@ class Window(W.QMainWindow):
             self.find_table.setRowCount(0)
             self.find_note.setText("Enter a valid minimum size.")
             return
-        if mode in (*DISTRIBUTIONS, "Distributions") and mode != "Storage distribution":
+        if first_level and mode in (*DISTRIBUTIONS, "Distributions") and mode != "Storage distribution":
+            grouped_branches = True
+            headings = ("Directory", "Category", "Count", "Logical size", "Branch coverage")
+            supports_bins = mode in ("File size", "File age", "File type")
+            missing = False
+            nodes = lifecycle_nodes(result)
+            summary = result["summary"]
+            if summary["direct_files"]:
+                nodes.insert(
+                    0,
+                    {
+                        "path": "\0files",
+                        "files": summary["direct_files"],
+                        "coverage": summary["coverage"],
+                        **{
+                            field: summary.get("direct_" + field)
+                            for field in ("size_bins", "age_oldest_first", "type_counts", "type_bytes")
+                        },
+                    },
+                )
+            for i, n in enumerate(nodes, 1):
+                name = (
+                    "Files in current directory"
+                    if n["path"] == "\0files"
+                    else n["path"]
+                    if named
+                    else f"Directory {i}"
+                )
+                bins = (
+                    branch_categories(result, mode, n)
+                    if supports_bins and (mode != "File type" or named and self.policy.file_findings)
+                    else []
+                )
+                retained = n.get(
+                    {
+                        "File size": "size_bins",
+                        "File age": "age_oldest_first",
+                        "File type": "type_counts",
+                    }.get(mode)
+                )
+                if not bins:
+                    missing |= retained is None
+                    bins = [
+                        (
+                            "No observed files"
+                            if n["files"] == 0 and n["coverage"] == "complete"
+                            else "Detailed view available within branch"
+                            if not supports_bins
+                            else "N/A",
+                            None,
+                            None,
+                        )
+                    ]
+                if self.dist_order.currentIndex():
+                    bins.sort(key=lambda row: -(row[2 if self.dist_metric.currentIndex() else 1] or 0))
+                for category, count, amount in bins:
+                    keys.append(n["path"])
+                    rows.append(
+                        (name, category, count, size(amount, self.unit.currentText()), n["coverage"])
+                    )
+                    raw_keys[len(rows) - 1, 3] = amount
+                    if len(rows) == 2000:
+                        break
+                if len(rows) == 2000:
+                    break
+            self.find_note.setText(
+                "Retained recursive branch distributions · double-click a branch for directory detail."
+                + (
+                    " · One or more category distributions not collected for this branch."
+                    if missing
+                    else ""
+                )
+                + (" · Display limited to 2,000 category rows." if len(rows) == 2000 else "")
+                + (
+                    f" · {result['summary']['direct_files']} root-level regular files are separate."
+                    if result["summary"]["direct_files"]
+                    else ""
+                )
+            )
+        elif mode in (*DISTRIBUTIONS, "Distributions") and mode != "Storage distribution":
             distribution = "Modification month" if mode == "Distributions" else mode
             if distribution == "Modification month" and self.dist_period.currentText() == "Year":
                 distribution = "Modification year"
@@ -3266,7 +3520,7 @@ class Window(W.QMainWindow):
             rows = [(key, count, size(amount, self.unit.currentText())) for key, count, amount in data]
             keys = [key for key, *_ in data]
             self.find_chart.rows = [
-                dict(key=key, label=key, files=count, bytes=amount or 0, coverage=result["coverage"])
+                dict(key=key, label=key, files=count, bytes=amount, coverage=result["coverage"])
                 for key, count, amount in data
             ]
             self.find_chart.chart_metric = "Files"
@@ -3288,14 +3542,16 @@ class Window(W.QMainWindow):
                 if mode == "File type" and not named
                 else "Not collected. Select Analyse to collect distributions."
             )
-        elif mode in (
-            "Largest directories",
-            "Directory modification times",
-            "Show all directories",
-            "Storage distribution",
-        ):
-            headings = ("Directory", "Logical size", "Regular files", "Own modification time (local)")
-            nodes = [n for n in result["nodes"] if n["path"] != "." and n["logical_bytes"] >= minimum]
+        elif lifecycle:
+            fields = self.lifecycle_fields or LIFECYCLE_DEFAULT
+            headings = tuple(LIFECYCLE_FIELDS[f] for f in fields)
+            nodes = lifecycle_nodes(
+                result,
+                mode,
+                first_level=first_level or mode == "Storage distribution",
+                minimum=minimum,
+                limit=self.rank_limit.value() if mode == "Largest directories" else None,
+            )
             if self.directory_group:
                 m, k = self.directory_group
                 test = group_filter(result, m, k) if m == "Directory age" else None
@@ -3308,21 +3564,25 @@ class Window(W.QMainWindow):
                         else len(PurePosixPath(n["path"]).parts) == int(k)
                     )
                 ]
-            nodes.sort(key=lambda n: -n["logical_bytes"])
-            if mode == "Largest directories":
-                nodes = nodes[: self.rank_limit.value()]
-            if mode == "Storage distribution":
-                nodes = [n for n in nodes if "/" not in n["path"]]
-            for i, n in enumerate(nodes, 1):
+            if mode == "Inactivity":
+                headings += ("Lifecycle assessment",)
+            for i, n in enumerate(nodes[:2000]):
                 keys.append(n["path"])
-                rows.append(
-                    (
-                        n["path"] if named else f"Directory {i}",
-                        size(n["logical_bytes"], self.unit.currentText()),
-                        n["files"],
-                        local_time(n["directory_mtime_ns"]),
-                    )
-                )
+                values = []
+                for j, field in enumerate(fields):
+                    value = n.get(field)
+                    if field == "path":
+                        value = value if named else f"Directory {i + 1}"
+                    elif field.endswith("_ns"):
+                        raw_keys[i, j] = value
+                        value = timestamp_label(n, field, local_time)
+                    elif field == "logical_bytes":
+                        raw_keys[i, j] = value
+                        value = size(value, self.unit.currentText())
+                    values.append(value)
+                if mode == "Inactivity":
+                    values.append(branch_inactivity(n, result.get("criteria", {})))
+                rows.append(tuple(values))
             if mode == "Storage distribution":
                 buckets = storage_rows(
                     result["summary"],
@@ -3332,8 +3592,11 @@ class Window(W.QMainWindow):
                     for i, bucket in enumerate(buckets, 1):
                         if bucket["key"] not in (None, "\0files"):
                             bucket["label"] = f"Directory {i}"
-                self.find_chart.setMinimumHeight(max(190, len(buckets) * 25))
-                self.find_chart.rows = buckets
+                buckets = buckets[:2000]
+                self.find_chart.rows = sorted(
+                    buckets, key=lambda row: (row["bytes"] is None, -(row["bytes"] or 0))
+                )[:100]
+                self.find_chart.setMinimumHeight(max(190, len(self.find_chart.rows) * 25))
                 rows = [
                     (
                         b["label"],
@@ -3343,6 +3606,13 @@ class Window(W.QMainWindow):
                     )
                     for b in buckets
                 ]
+                headings = (
+                    "Directory",
+                    "Logical size",
+                    "Regular files",
+                    "Own modification time (local)",
+                )
+                raw_keys = {(i, 1): b["bytes"] for i, b in enumerate(buckets)}
                 keys = [b["key"] for b in buckets]
                 self.find_chart.chart_metric = "Logical size"
                 self.find_chart.scale = self.dist_scale.currentText()
@@ -3350,7 +3620,27 @@ class Window(W.QMainWindow):
                 self.find_chart.setVisible(True)
                 self.find_chart.update()
             self.find_note.setText(
-                f"{len(rows):,} shown · {len(result['nodes']) - 1:,} retained directories · {result['summary']['directories']:,} observed"
+                f"{len(rows):,} shown · {len(nodes):,} eligible retained directories · "
+                + (
+                    "Observed ranking · "
+                    if result["coverage"] != "complete" or result["detail"].get("first_level_omitted")
+                    else ""
+                )
+                + (
+                    f"{result['summary']['directories']:,} observed"
+                    if result["summary"]["directories"] is not None
+                    else "Descendant count N/A"
+                )
+                + (
+                    " · Display limited to 2,000 rows. Export all first-level directories for a complete listing."
+                    if len(nodes) > 2000
+                    else ""
+                )
+                + (
+                    " · Chart limited to 100 largest observed values"
+                    if mode == "Storage distribution" and len(rows) > 100
+                    else ""
+                )
                 + (" · Partial retained detail" if result["detail"]["nodes_omitted"] else "")
             )
         elif mode == "Permissions and identity":
@@ -3395,6 +3685,19 @@ class Window(W.QMainWindow):
                         local_time,
                     )
                 )
+                if first_level and view in ("Owners", "Groups"):
+                    self.column_scope = None
+                    self.column_button.hide()
+                    role = "owner" if view == "Owners" else "group"
+                    headings = (
+                        "Directory",
+                        role.title(),
+                        "Retained directories",
+                        "Retained files",
+                        "Observed file bytes",
+                        "Native ID",
+                    )
+                    displayed = pd.branch_ownership_rows(perm, role, self.permission_filter.text())
                 if view == "Permissions":
                     scope = perm["scope"]
                     dataset = result["result_id"]
@@ -3415,8 +3718,11 @@ class Window(W.QMainWindow):
                     title, desc = self.permission_order
                     j = headings.index(title) if title in headings else headings.index("Logical size")
                     displayed = [
-                        row for row in displayed
-                        if row[0] != "." and (kind is None or row[1][1].lower() == kind)
+                        row
+                        for row in displayed
+                        if (not first_level or "/" not in row[0] and row[1][1].lower() == "directory")
+                        and row[0] != "."
+                        and (kind is None or row[1][1].lower() == kind)
                     ]
                     if headings[j] == "Logical size":
                         direction = -1 if desc else 1
@@ -3507,7 +3813,9 @@ class Window(W.QMainWindow):
                             "Each type has its own collection limit and byte budget."
                         )
                     if selection["objects"].get("root", {}).get("retained"):
-                        notes.append("The retained scan root contributes to the totals and is inspected separately.")
+                        notes.append(
+                            "The retained scan root contributes to the totals and is inspected separately."
+                        )
                     notes.append("Double-click a row to inspect retained permission details.")
                 if view in ("Owners", "Groups", "Account status", "Unresolved identities"):
                     notes.append(
@@ -3580,20 +3888,26 @@ class Window(W.QMainWindow):
 
             receipt = result.get("listing_receipt")
             if not named or not self.policy.file_findings:
-                self.find_note.setText("Identified file inspection disabled by policy or pseudonymisation.")
+                self.find_note.setText(
+                    "Identified file inspection disabled by policy or pseudonymisation."
+                )
             elif (
                 complete_file_rows(result)
                 or (receipt and self.policy.file_listing)
                 or (result.get("inventory_receipt") and self.policy.inventory)
             ):
-                self.find_note.setText("File metadata available. Select Analyse to open the file listing.")
+                self.find_note.setText(
+                    "File metadata available. Select Analyse to open the file listing."
+                )
                 rows = (
                     [("Listing rows", receipt["rows"])]
                     if receipt and self.policy.file_listing
                     else [("Observed regular files", result["summary"]["files"])]
                 )
             else:
-                self.find_note.setText("File detail not retained. Select Analyse to request a separate collection.")
+                self.find_note.setText(
+                    "File detail not retained. Select Analyse to request a separate collection."
+                )
         elif mode.startswith("Longest"):
             stats = ext.get("path_statistics")
             if not stats:
@@ -3748,6 +4062,104 @@ class Window(W.QMainWindow):
             rows = list(metric_rows(data))
             if not rows:
                 self.find_note.setText("No observations were collected for this capability.")
+        # Path-based detailed findings retain the measured object and additionally
+        # group it under the immediate branch. Paths come only from this observation.
+        if first_level and mode == "Largest files" and result["features"].get("largest_files"):
+            headings = (
+                "Directory",
+                "Largest observed regular file",
+                "Logical size",
+                "Modified (local)",
+                "Coverage",
+            )
+            records = [row for row in lifecycle_nodes(result) if row.get("largest_file")]
+            direct = result["summary"]
+            if direct.get("largest_direct_file"):
+                records.append({**direct, "largest_file": direct["largest_direct_file"]})
+            records.sort(key=lambda r: -r["largest_file"]["logical_bytes"])
+            rows, keys = [], []
+            for i, record in enumerate(records[: self.rank_limit.value()], 1):
+                file = record["largest_file"]
+                if file["logical_bytes"] < minimum:
+                    continue
+                branch = record["path"]
+                name = "Root-level files" if branch == "." else branch if named else f"Branch {i}"
+                show_file = named and self.policy.file_findings and file["path"]
+                keys.append(file["path"] if show_file else None)
+                raw_keys[len(rows), 2] = file["logical_bytes"]
+                rows.append(
+                    (
+                        name,
+                        file["path"] if show_file else "Restricted file",
+                        size(file["logical_bytes"], self.unit.currentText()),
+                        local_time(file.get("mtime_ns")),
+                        record["coverage"],
+                    )
+                )
+            self.find_note.setText(
+                "Largest observed file per retained branch · Top " + str(self.rank_limit.value())
+            )
+        if (
+            first_level
+            and (
+                mode.startswith("Longest") or "compatibility" in mode.lower() and mode != "Compatibility"
+            )
+            and rows
+        ):
+            grouped = []
+            node_names = {r["path"] for r in result["nodes"] if "/" not in r["path"]}
+            for index, row in enumerate(rows):
+                key = keys[index] if index < len(keys) else None
+                if not key and named and self.policy.file_findings and "compatibility" in mode.lower():
+                    key = row[0]
+                branch = (
+                    key.split("/", 1)[0]
+                    if isinstance(key, str) and ("/" in key or key in node_names)
+                    else "."
+                )
+                group_name = (
+                    ("Root-level objects" if branch == "." else branch)
+                    if named and key
+                    else "Restricted branch"
+                )
+                grouped.append((group_name, row, key))
+            grouped.sort(key=lambda item: item[0].casefold())
+            rows = [(*row, branch) for branch, row, _ in grouped]
+            keys = [key for _, _, key in grouped]
+            headings = (*headings, "First-level branch")
+        if first_level and mode == "Compatibility" and comp:
+            grouped_branches = True
+            headings = ("Directory", "Observed affected objects", "Affected logical size", "Coverage")
+            rows, keys = [], []
+            for i, node in enumerate(lifecycle_nodes(result)[:2000], 1):
+                branch = node["path"]
+                affected = comp["affected_branches"].get(branch, {})
+                count = node.get("compatibility_affected_objects", affected.get("objects"))
+                amount = node.get("compatibility_affected_bytes", affected.get("bytes"))
+                keys.append(branch)
+                rows.append(
+                    (
+                        branch if named else f"Branch {i}",
+                        count,
+                        size(amount, self.unit.currentText()),
+                        node["coverage"],
+                    )
+                )
+            root_files = comp["affected_branches"].get(".")
+            if root_files:
+                keys.append(None)
+                rows.append(
+                    (
+                        "Root-level files",
+                        root_files["objects"],
+                        size(root_files["bytes"], self.unit.currentText()),
+                        result["coverage"],
+                    )
+                )
+            self.find_note.setText(
+                "Affected objects by observed branch · up to 2,000 retained branch summaries."
+            )
+        self.branch_group_table = grouped_branches
         scope = result["root"] if named else "Selected scope"
         note = self.find_note.text()
         if (
@@ -3760,7 +4172,31 @@ class Window(W.QMainWindow):
             note = "No matches · " + note
         self.find_note.setText(
             f"{literal(scope)} · {local_time(result['ended'])} · {result['coverage']} · {result['freshness']} · "
+            + self.analysis_scope.currentText()
+            + " · "
             + note
+            + (
+                " · Immediate branch-root descriptors; effective access unknown."
+                if first_level
+                and mode == "Permissions and identity"
+                and self.permission_view.currentText() == "Permissions"
+                else ""
+            )
+            + (
+                " · Recursive ownership summaries use retained objects only. File bytes exclude directory subtrees."
+                if first_level
+                and mode == "Permissions and identity"
+                and self.permission_view.currentText() in ("Owners", "Groups")
+                else ""
+            )
+            + (
+                " · Account and descriptor summaries cover the full observed scope."
+                if first_level
+                and mode == "Permissions and identity"
+                and self.permission_view.currentText() not in ("Owners", "Groups", "Permissions")
+                else ""
+            )
+            + (" · Observed ranking" if result["coverage"] != "complete" and rank_mode else "")
             + (
                 f" · {len(self.analysis_selection)} additional statistics selected"
                 if self.analysis_selection
@@ -3776,7 +4212,9 @@ class Window(W.QMainWindow):
         for i, values in enumerate(rows):
             for j, value in enumerate(values):
                 item = (
-                    SizeItem(sort_bytes[i])
+                    SizeItem(raw_keys[i, j])
+                    if (i, j) in raw_keys
+                    else SizeItem(sort_bytes[i])
                     if (j == 3 and not self.column_scope or headings[j] == "Logical size")
                     and sort_bytes
                     and sort_bytes[i] is not None
@@ -3788,7 +4226,7 @@ class Window(W.QMainWindow):
                     if type(value) in (int, float) and abs(value) < 2**63
                     else literal(value)
                     if value is not None
-                    else "—",
+                    else "N/A",
                 )
                 if j == 0:
                     item.setData(ROLE, keys[i] if i < len(keys) else str(value))
@@ -3847,7 +4285,11 @@ class Window(W.QMainWindow):
 
     def quota_text(self, amount):
         limit = self.settings.values["manual_quota"]
-        return f"{amount / limit:.1%} of {size(limit, self.unit.currentText())}" if limit else "N/A"
+        return (
+            f"{amount / limit:.1%} of {size(limit, self.unit.currentText())}"
+            if limit and amount is not None
+            else "N/A"
+        )
 
     def chart_options(self, *_):
         self.chart.chart_metric, self.chart.scale, self.chart.system = (
@@ -3996,7 +4438,11 @@ class Window(W.QMainWindow):
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def named_display(self):
-        return self.policy.identifiers and not self.pseudonym.isChecked()
+        return (
+            self.policy.identifiers
+            and not self.pseudonym.isChecked()
+            and not getattr(self, "_export_pseudonymise", False)
+        )
 
     def named_report(self):
         return self.named_display() and self.policy.identified_reports
@@ -4008,6 +4454,7 @@ class Window(W.QMainWindow):
         self.acl_scope.setCurrentText(self.settings.values["permission_scope"])
         self.timestamps.setChecked(self.settings.values["extended_listing"])
         values = self.settings.values
+        self.analysis_scope.setCurrentIndex(self.analysis_scope.findData(values["analysis_scope"]))
         self.show_grid.setChecked(values["show_grid"])
         self.compact_layout.setChecked(values["compact_layout"])
         self.exp_profile.setCurrentIndex(self.exp_profile.findData(values["report_profile"]))
@@ -4038,6 +4485,7 @@ class Window(W.QMainWindow):
             self.notice("Identifying labels are hidden.")
         self.controls()
         self.redraw()
+        self.update_export_preview()
 
     def choose_folder(self, initial):
         dialog = SourcePicker(str(initial), self)
@@ -4255,7 +4703,7 @@ class Window(W.QMainWindow):
     def do_export(self, checked=False, as_new=False):
         if self.job or self.exporter or not self.last:
             return
-        result = self.session.report_result(self.current)
+        result = self.selected_result()
         if not result:
             self.notice("Refresh this directory to obtain a sealed observation for its report.")
             return
@@ -4264,6 +4712,22 @@ class Window(W.QMainWindow):
 
         profile = self.exp_profile.currentData()
         all_reports = self.all_reports.isChecked()
+        fmt = self.fmt.currentText()
+        if self.report_content.currentData() != "overview" and fmt in ("png", "svg", "chart-pdf"):
+            self.notice(
+                "Standalone charts require General overview. Choose a report or table format for the selected analyses."
+            )
+            return
+        if result.get("scope_projection") and self.report_content.currentData() != "current":
+            self.notice(
+                "A retained branch supports Current analysis. Select Analyse to collect an independent observation for other report content."
+            )
+            return
+        try:
+            selection = self.report_selection_spec(result)
+        except ValueError as exc:
+            self.notice(str(exc))
+            return
         override = self.choose_folder(self.exp_path.text()) if as_new else None
         if as_new and override is None:
             return
@@ -4274,6 +4738,9 @@ class Window(W.QMainWindow):
             return
         moment = datetime.now(timezone.utc)
         preferences = self.settings.values.copy()
+        preferences["bundle_listing"] = (
+            self.include_listing.isChecked() and self.include_listing.isEnabled()
+        )
         chart = self.report_chart.currentData()
         fmt = self.fmt.currentText()
         quota = preferences["manual_quota"] or None
@@ -4292,6 +4759,7 @@ class Window(W.QMainWindow):
                 all_reports=all_reports,
                 fmt=fmt,
                 chart=chart,
+                selection=selection,
                 quota_bytes=quota,
             )
 
@@ -4321,6 +4789,7 @@ class Window(W.QMainWindow):
                 profile=profile,
                 identified=named,
                 chart=chart,
+                selection=selection,
                 quota_bytes=quota,
                 receipt=True,
                 csv_options=preferences,
@@ -4419,6 +4888,7 @@ class Window(W.QMainWindow):
             self.close()
 
     def persist_display(self):
+        self.settings.values["analysis_scope"] = self.analysis_scope.currentData()
         self.settings.values["show_grid"] = self.show_grid.isChecked()
         self.settings.values["compact_layout"] = self.compact_layout.isChecked()
         self.settings.values["permission_scope"] = self.acl_scope.currentText()

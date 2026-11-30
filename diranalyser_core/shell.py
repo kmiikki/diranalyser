@@ -67,6 +67,8 @@ class Browser:
             if self.policy.aggregates
             else "Scan " + result["status"]
         )
+        if result.get("output_error"):
+            print("Output failed: " + printable(result["output_error"]))
 
     def rows(self):
         if not self.session:
@@ -290,9 +292,9 @@ class Browser:
             if not self.policy.aggregates:
                 raise ValueError("Aggregate output restricted by policy")
             self.quota = int(p[0])
-            print(
-                f"Observed logical bytes / manual target: {self.session.node(self.path)['logical_bytes'] / self.quota:.1%}"
-            )
+            amount = self.session.node(self.path)["logical_bytes"]
+            percent = f"{amount / self.quota:.1%}" if amount is not None else "N/A"
+            print("Observed logical bytes / manual target: " + percent)
         elif action == "summary":
             self._details_node()
         elif action == "report" and len(p) in (1, 2):

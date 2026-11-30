@@ -362,7 +362,89 @@ def permission_numeric_columns(columns):
     return tuple(i for i, column in enumerate(columns) if column in measurements)
 
 
+def explicit_context(view):
+    mode = {
+        "overview": "General overview",
+        "current": "Current analysis",
+        "selected": "Selected analyses",
+        "all": "All collected analyses",
+    }[view["content_mode"]]
+    scope = "First-level directories" if view["analysis_scope"] == "first-level" else "Normal analysis"
+    return [
+        ("Report content", mode),
+        ("Analysis scope", scope),
+        ("Source", view["scope"]),
+        ("Observation", view["result_id"]),
+        ("Revision", view["revision"]),
+        ("Started (local)", local_time(view["started"])),
+        ("Ended (local)", local_time(view["ended"])),
+        ("Report ID", view["report_id"]),
+        ("Profile row limit per section", view["display_cap"]),
+        ("Status / coverage", view["status"] + " / " + view["coverage"]),
+        ("Finality", view["finality"]),
+    ]
+
+
+def explicit_sections(view):
+    for section in view["sections"]:
+        explanation = " ".join(
+            filter(
+                None,
+                (
+                    section["settings"],
+                    section["note"],
+                    f"{len(section['rows'])} of {section['available_rows']} rows shown; {section['omitted_rows']} omitted.",
+                ),
+            )
+        )
+        yield section["name"], explanation, section["columns"], section["rows"]
+        if chart := section.get("chart"):
+            yield (
+                chart["title"] + " chart",
+                f"{chart['scale']} scale. {chart['omitted']} points omitted.",
+                ("Category", chart["unit"]),
+                chart["points"],
+            )
+
+
+def chart_fractions(chart):
+    """Use one scale and byte unit for every plotted value, including the endpoint."""
+    if __package__:
+        from .chart_axis import logarithmic_axis, size_axis
+    else:
+        from chart_axis import logarithmic_axis, size_axis
+
+    values = [value for _, value in chart["points"]]
+    peak = max(values, default=0)
+    divisor, unit = 1, chart["unit"]
+    if unit.lower() in ("logical bytes", "bytes"):
+        unit, divisor = size_axis(peak, chart["size_system"])
+    positive = [value for value in values if value > 0]
+    axis = (
+        logarithmic_axis(min(positive), peak, 240, 40, exact_end=True)
+        if positive and chart["scale"] == "Log"
+        else None
+    )
+    return unit, [
+        (label, value / divisor, axis.fraction(value) if axis else (value / peak if peak else 0))
+        for label, value in chart["points"]
+    ]
+
+
 def chart_data(view, kind):
+    if "content_mode" in view:
+        if view["content_mode"] != "overview" or kind not in ("size", "files", "directories", "tree"):
+            raise ValueError("No matching standalone chart for this report selection")
+        nodes = next((s["rows"] for s in view["sections"] if s["name"] == "Storage distribution"), [])
+        column = {"files": 2, "directories": 3}.get(kind, 1)
+        unit = {1: "Observed logical bytes", 2: "Regular files", 3: "Descendant directories"}[column]
+        pairs = [(r[0], r[column]) for r in nodes if r[column] is not None]
+        if kind == "tree":
+            totals = next((dict(s["rows"]) for s in view["sections"] if s["name"] == "Observation"), {})
+            total = totals.get("Logical bytes")
+            pairs = [(label, value * 100 / total) for label, value in pairs] if total else []
+            unit = "Percent of observed tree"
+        return "Observed first-level branches", unit, pairs
     if view["profile"] == "performance":
         return "File size distribution", "Observed files", list(view["file_size_counts"].items())
     bins = {
@@ -454,6 +536,26 @@ def chart_data(view, kind):
     return title, unit, rows
 
 
+def chart_series(view, kind):
+    if __package__:
+        from .chart_axis import size_axis
+    else:
+        from chart_axis import size_axis
+
+    title, unit, data = chart_data(view, kind)
+    divisor = 1
+    if "bytes" in unit.lower() and data:
+        name, divisor = size_axis(max(v for _, v in data), view.get("chart_unit", "SI"))
+        data = [(label, value / divisor) for label, value in data]
+        unit = unit.replace("bytes", f"size ({name})")
+    if kind in ("size", "files", "directories", "tree", "capacity", "used", "quota", "pareto"):
+        measure = kind if kind in ("files", "directories") else "logical_bytes"
+        unknown = sum(row[measure] is None for row in view.get("branches", ()))
+        if unknown:
+            title += f" ({unknown} unavailable omitted)"
+    return title, unit, data, divisor
+
+
 def chart_file(view, kind, fmt, path):
     import matplotlib as mpl
     from matplotlib import font_manager, ft2font
@@ -476,7 +578,7 @@ def chart_file(view, kind, fmt, path):
     def glyphs(s):
         return "".join(c if ord(c) in chars else ascii(c)[1:-1] for c in s)
 
-    title, unit, data = chart_data(view, kind)
+    title, unit, data, divisor = chart_series(view, kind)
     if len(data) > 12:
         title += f" (12 of {len(data)} rows)"
     data = data[:12]
@@ -488,7 +590,7 @@ def chart_file(view, kind, fmt, path):
         if kind == "branch-age" and view["profile"] != "performance":
             left = [0] * len(data)
             for i, label in enumerate(view["age_byte_bins"]):
-                values = [row[i] for row in view["branch_age_bytes"][: len(data)]]
+                values = [row[i] / divisor for row in view["branch_age_bytes"][: len(data)]]
                 ax.barh(range(len(data)), values, left=left, label=label, height=0.65)
                 left = [a + b for a, b in zip(left, values)]
             ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1))
@@ -498,7 +600,7 @@ def chart_file(view, kind, fmt, path):
             ax.barh(range(len(data)), values, color="#17665e", height=0.60)
         ax.set_yticks(range(len(data)), [shorten(glyphs(s), 48) for s in labels], fontsize=9)
         ax.invert_yaxis()
-        ax.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=unit != "Percent"))
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=divisor == 1 and unit != "Percent"))
         ax.xaxis.set_major_formatter(ScalarFormatter(useOffset=False))
         ax.grid(axis="x", alpha=0.18)
         ax.set_axisbelow(True)
@@ -662,6 +764,7 @@ def pdf_file(v, path):
             colWidths=widths,
             repeatRows=1,
             splitByRow=1,
+            splitInRow=1,
         )
         commands = [
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -686,7 +789,72 @@ def pdf_file(v, path):
     ]
     if note := mount_exclusion_note(v):
         story.append(p(note))
-    if v["profile"] == "performance":
+    if v.get("content_note"):
+        story.append(p(v["content_note"]))
+    if "content_mode" in v:
+        story.append(
+            table([("Observation context", "Value"), *explicit_context(v)], [width * 0.34, width * 0.66])
+        )
+        charts = {s["chart"]["title"] + " chart": s["chart"] for s in v["sections"] if s.get("chart")}
+        for name, note, columns, rows in explicit_sections(v):
+            story.extend([p(name, "h"), p(note)])
+            if name in charts and rows:
+                unit, points = chart_fractions(charts[name])
+
+                class Mark(Flowable):
+                    def __init__(self, fraction):
+                        super().__init__()
+                        self.fraction = fraction
+
+                    def wrap(self, availWidth, availHeight):
+                        self.width = availWidth
+                        return availWidth, 10
+
+                    def draw(self):
+                        self.canv.setFillColor(colors.HexColor("#e4efed"))
+                        self.canv.rect(0, 1, self.width, 6, stroke=0, fill=1)
+                        self.canv.setFillColor(colors.HexColor("#217266"))
+                        self.canv.rect(0, 1, self.width * self.fraction, 6, stroke=0, fill=1)
+
+                chart_table = LongTable(
+                    [
+                        [
+                            p("Category", "th"),
+                            p(unit, "th_numeric"),
+                            p(charts[name]["scale"] + " scale", "th"),
+                        ]
+                    ]
+                    + [
+                        [p(label, "cell"), p(formatted(value), "cell_numeric"), Mark(ratio)]
+                        for label, value, ratio in points
+                    ],
+                    colWidths=[width * 0.40, width * 0.20, width * 0.40],
+                    repeatRows=1,
+                    splitInRow=1,
+                )
+                chart_table.setStyle(
+                    TableStyle(
+                        [
+                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#215955")),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ]
+                    )
+                )
+                story.append(chart_table)
+                continue
+            if not columns or not rows:
+                continue
+            # Repeat the first column in each horizontal band so wide selections
+            # remain legible on A4 without dropping any chosen fields.
+            bands = [[0, *range(i, min(i + 4, len(columns)))] for i in range(1, len(columns), 4)] or [
+                [0]
+            ]
+            for band in bands:
+                selected_rows = [[columns[i] for i in band]] + [
+                    ["N/A" if row[i] is None else row[i] for i in band] for row in rows
+                ]
+                story.append(table(selected_rows, [width / len(band)] * len(band)))
+    elif v["profile"] == "performance":
         primary = (
             ("elapsed_seconds", "objects"),
             ("objects_per_second", "elapsed_seconds_per_object"),
@@ -800,7 +968,7 @@ def pdf_file(v, path):
             ),
         ]
         quota = v["quota_bytes"]
-        if quota:
+        if quota and totals["logical_bytes"] is not None:
             story.append(
                 p(
                     f"Size / Quota: {human_size(totals['logical_bytes'])} / {human_size(quota)} ({totals['logical_bytes'] / quota:.2%}). Manual analytical target."
@@ -987,7 +1155,7 @@ def pdf_file(v, path):
                     "Iterative metadata traversal counts regular files per path and descendant directories. Symbolic links and mount boundaries are excluded. Times are displayed in the system time zone with the offset at each instant. File contents were not read."
                 ),
                 p(
-                    f"Exact logical bytes: {totals['logical_bytes']:,}. Compatibility profile: {v.get('compatibility_profile') or 'not selected'}; rule set version 1. Measurements distinguish Unicode code points, native bytes and UTF-16 units."
+                    f"Exact logical bytes: {formatted(totals['logical_bytes'])}. Compatibility profile: {v.get('compatibility_profile') or 'not selected'}; rule set version 1. Measurements distinguish Unicode code points, native bytes and UTF-16 units."
                 ),
                 p(
                     "Collection limits: "
@@ -1031,9 +1199,9 @@ def pdf_file(v, path):
             rows = [
                 (
                     shorten(r["label"], 450),
-                    human_size(r["logical_bytes"]),
-                    formatted(r["files"]),
-                    formatted(r["directories"]),
+                    human_size(r["logical_bytes"]) if r["logical_bytes"] is not None else "N/A",
+                    formatted(r["files"]) if r["files"] is not None else "N/A",
+                    formatted(r["directories"]) if r["directories"] is not None else "N/A",
                     local_time(r.get("newest_mtime_ns")),
                     r["coverage"],
                 )
@@ -1053,9 +1221,19 @@ def pdf_file(v, path):
                             "observed",
                         )
                     )
-                other = totals["logical_bytes"] - logical - sum(r["logical_bytes"] for r in v[field])
-                missing = totals["files"] - direct - sum(r["files"] for r in v[field])
-                remaining = totals["directories"] - sum(r["directories"] + 1 for r in v[field])
+                other = (
+                    (totals["logical_bytes"] or 0)
+                    - (logical or 0)
+                    - sum(r["logical_bytes"] for r in v[field] if r["logical_bytes"] is not None)
+                )
+                missing = (
+                    (totals["files"] or 0)
+                    - (direct or 0)
+                    - sum(r["files"] for r in v[field] if r["files"] is not None)
+                )
+                remaining = max(
+                    0, (totals["directories"] or 0) - sum((r["directories"] or 0) + 1 for r in v[field])
+                )
                 amounts = [r["logical_bytes"] for r in v[field]] + ([logical] if direct else [])
                 if other or missing or remaining:
                     rows.append(
@@ -1074,7 +1252,11 @@ def pdf_file(v, path):
                         r[0],
                         r[1]
                         + " ("
-                        + (f"{n / totals['logical_bytes']:.1%}" if totals["logical_bytes"] else "—")
+                        + (
+                            f"{n / totals['logical_bytes']:.1%}"
+                            if n is not None and totals["logical_bytes"]
+                            else "—"
+                        )
                         + ")",
                         *r[2:],
                     )
@@ -1234,11 +1416,62 @@ def pdf_file(v, path):
 
 
 def html_file(view, path, kind):
+    if "content_mode" in view:
+
+        def escaped(value):
+            return html.escape("N/A" if value is None else str(value))
+
+        def grid(cols, rows):
+            headers = "".join("<th>" + escaped(v) + "</th>" for v in cols)
+            body = "".join(
+                "<tr>" + "".join("<td>" + escaped(v) + "</td>" for v in row) + "</tr>" for row in rows
+            )
+            return "<table><thead><tr>" + headers + "</tr></thead><tbody>" + body + "</tbody></table>"
+
+        title = view["profile"].title() + " report"
+        page = [
+            '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">",
+            "<title>" + title + " | Diranalyser</title>",
+            "<style>body{font:1rem/1.45 system-ui;color:#203b40;margin:2em auto;padding:0 2em;max-width:90em}h2{color:#246154}table{border-collapse:collapse;min-width:50%;margin:1em 0}th,td{text-align:left;padding:.45em .7em;vertical-align:top;overflow-wrap:anywhere}th{background:#215955;color:white}tr:nth-child(even){background:#eff5f4}.section{overflow-x:auto}</style>",
+            "<h1>" + title + "</h1>",
+            grid(("Observation context", "Value"), explicit_context(view)),
+        ]
+        charts = {s["chart"]["title"] + " chart": s["chart"] for s in view["sections"] if s.get("chart")}
+        for name, note, cols, rows in explicit_sections(view):
+            page.append(
+                '<div class="section"><h2>' + escaped(name) + "</h2><p>" + escaped(note) + "</p>"
+            )
+            if name in charts and rows:
+                unit, points = chart_fractions(charts[name])
+                page.append(
+                    "<table><thead><tr><th>Category</th><th>"
+                    + escaped(unit)
+                    + "</th><th>"
+                    + escaped(charts[name]["scale"])
+                    + " scale</th></tr></thead><tbody>"
+                )
+                for label, value, ratio in points:
+                    page.append(
+                        "<tr><td>"
+                        + escaped(label)
+                        + "</td><td>"
+                        + escaped(formatted(value))
+                        + '</td><td><meter min="0" max="1" value="'
+                        + str(ratio)
+                        + '"></meter></td></tr>'
+                    )
+                page.append("</tbody></table>")
+            elif cols:
+                page.append(grid(cols, rows))
+            page.append("</div>")
+        path.write_text("".join(page) + "</html>", encoding="utf-8")
+        return
     from jinja2 import BaseLoader, Environment, select_autoescape
     from markupsafe import Markup
     from plotly.offline import get_plotlyjs
 
-    title, unit, data = chart_data(view, kind)
+    title, unit, data, divisor = chart_series(view, kind)
 
     def label(v):
         return html.escape(shorten(v, 120)).replace("$", "&#36;")
@@ -1254,7 +1487,7 @@ def html_file(view, path, kind):
     if kind == "branch-age" and view["profile"] != "performance":
         for i, bin_name in enumerate(view["age_byte_bins"]):
             payload["series"].append(
-                {"name": label(bin_name), "x": [r[i] for r in view["branch_age_bytes"][:30]]}
+                {"name": label(bin_name), "x": [r[i] / divisor for r in view["branch_age_bytes"][:30]]}
             )
     payload["curve"] = kind.startswith("cumulative") or kind in ("monthly", "yearly")
     js = (
@@ -1279,7 +1512,7 @@ table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{
 <h2>{{ chart_title }}</h2>{% if has_data %}<button id="order" type="button">Reverse chart order</button><div id="chart" role="img" aria-label="{{ chart_title }}"></div>{% else %}<p>No applicable observations.</p>{% endif %}
 {% if criteria %}<h2>Scan criteria</h2><p>{{ criteria }}</p>{% endif %}
 {% if directories %}<table><caption>Directories</caption><tr><th>Relative path</th><th class="numeric">Size</th><th class="numeric">Files</th><th class="numeric">Directories</th><th>Latest modification (local)</th></tr>
-{% for row in directories %}<tr><td>{{ row.label }}</td><td class="numeric">{{ human_size(row.logical_bytes) }}</td><td class="numeric">{{ row.files }}</td><td class="numeric">{{ row.directories }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
+{% for row in directories %}<tr><td>{{ row.label }}</td><td class="numeric">{{ human_size(row.logical_bytes) }}</td><td class="numeric">{{ formatted(row.files) }}</td><td class="numeric">{{ formatted(row.directories) }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
 {% macro align(numeric) %}{% if numeric %} class="numeric"{% endif %}{% endmacro %}
 {% for title,columns,records,numeric in permissions %}<table><caption>{{ title }}</caption><thead><tr>{% for col in columns %}<th{{ align(loop.index0 in numeric) }}>{{ col }}</th>{% endfor %}</tr></thead><tbody>{% for row in records %}<tr>{% for cell in row %}<td{{ align(loop.index0 in numeric) }}>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% endfor %}
 <table><caption>Observation record</caption><thead><tr><th>Section</th><th>Field</th><th>Value</th></tr></thead><tbody>
@@ -1322,6 +1555,7 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         criteria=criteria_text(view["criteria"]) if "criteria" in view else "",
         directories=view.get("branches", []),
         human_size=human_size,
+        formatted=formatted,
         local_time=local_time,
         permissions=(
             (title, columns, records, permission_numeric_columns(columns))
@@ -1356,11 +1590,23 @@ def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
             return "'" + value
         return value
 
+    def records():
+        if "content_mode" not in view:
+            yield ("Section", "Field", "Value")
+            yield from items(view)
+            return
+        yield ("Observation context", "Value")
+        yield from explicit_context(view)
+        for name, note, cols, rows in explicit_sections(view):
+            yield ()
+            yield (name, note)
+            yield cols
+            yield from rows
+
     if fmt == "csv":
         with path.open("w", encoding=encoding, newline="") as stream:
             writer = csv.writer(stream, delimiter=delimiter)
-            writer.writerow(("Section", "Field", "Value"))
-            for row in items(view):
+            for row in records():
                 writer.writerow(tuple(safe(x) for x in row))
     else:
         from openpyxl import Workbook
@@ -1372,8 +1618,7 @@ def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
         sheet.column_dimensions["A"].width = 25
         sheet.column_dimensions["B"].width = 32
         sheet.column_dimensions["C"].width = 70
-        sheet.append(("Section", "Field", "Value"))
-        for row in items(view):
+        for row in records():
             cells = []
             for value in row:
                 cell = WriteOnlyCell(sheet, value=value)

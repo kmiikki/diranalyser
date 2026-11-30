@@ -1,0 +1,405 @@
+"""Portable, synthetic branch exports and explicit analytical reports."""
+
+import csv
+import json
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from diranalyser_core.branch_export import (
+    DirectoryStage,
+    IncompleteDirectoryListing,
+    export_directories,
+    missing_directory_summaries,
+)
+from diranalyser_core.bundle import export_bundle
+from diranalyser_core.engine import NativeFS, scan
+from diranalyser_core.model import ScanRequest
+from diranalyser_core.policy import Policy
+from diranalyser_core.reports import (
+    export_report,
+    export_saved,
+    load_view,
+    report_view,
+    selection_preview,
+    verify_evidence,
+)
+from diranalyser_core.settings import DEFAULTS
+from test_core import Generated
+
+
+class DirectoryExports(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="diranalyser-branch-export-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "Synthetic scope"
+        self.root.mkdir()
+        self.policy = Policy.personal()
+
+    def request(self, **kw):
+        return ScanRequest(str(self.root), policy=self.policy, **kw)
+
+    def test_complete_branch_counts_stream_beyond_observation_caps(self):
+        for count in (10, 100, 750, 5000):
+            with self.subTest(count=count):
+                request = self.request(max_nodes=5)
+                out = self.base / f"branches-{count}.csv"
+                with DirectoryStage(request, out, policy=self.policy, identified=True) as stage:
+                    result = scan(
+                        request, fs=Generated(files=1, directories=count), branch_consumer=stage.add
+                    )
+                    self.assertLessEqual(len(result["nodes"]), 5)
+                    with self.assertRaises(IncompleteDirectoryListing):
+                        export_directories(result, out, policy=self.policy, identified=True)
+                    with patch("diranalyser_core.engine.scan", side_effect=AssertionError("rescan")):
+                        export_directories(
+                            result,
+                            out,
+                            policy=self.policy,
+                            identified=True,
+                            staged=stage,
+                            csv_options={"delimiter": ";", "encoding": "utf-8-sig"},
+                        )
+                with out.open(encoding="utf-8-sig", newline="") as stream:
+                    rows = list(csv.DictReader(stream, delimiter=";"))
+                self.assertEqual(len(rows), count)
+                self.assertEqual({r["Directory name"] for r in rows}, {f"d{i}" for i in range(count)})
+                self.assertTrue(all(r["Recursive logical bytes"] == "7" for r in rows))
+                self.assertFalse(any(self.base.glob(".diranalyser-*")))
+
+    def test_mount_names_retained_and_streamed_without_traversal(self):
+        from types import SimpleNamespace
+        import stat
+
+        class MountSource(Generated):
+            def open(self, frame, absolute, parent, name, st):
+                if frame.depth:
+                    if name != "local":
+                        raise AssertionError("A mount boundary was traversed")
+                    return iter(())
+                return (
+                    SimpleNamespace(
+                        name=name,
+                        info=SimpleNamespace(
+                            st_mode=stat.S_IFDIR,
+                            st_dev=device,
+                            st_ino=i + 10,
+                            st_mtime_ns=1,
+                        ),
+                    )
+                    for i, (name, device) in enumerate((("mount-a", 2), ("local", 1), ("mount-b", 3)))
+                )
+
+            def close(self, frame):
+                pass
+
+        for use_stage in (False, True):
+            with self.subTest(staged=use_stage):
+                request = self.request(max_nodes=1 if use_stage else 10)
+                path = self.base / f"mount-{use_stage}.json"
+                opts = dict(policy=self.policy, identified=True)
+                if use_stage:
+                    with DirectoryStage(request, path, **opts) as stage:
+                        result = scan(request, fs=MountSource(), branch_consumer=stage.add)
+                        self.assertGreater(missing_directory_summaries(result), 0)
+                        with self.assertRaises(IncompleteDirectoryListing):
+                            export_directories(result, path, format="json", **opts)
+                        export_directories(result, path, format="json", staged=stage, **opts)
+                else:
+                    result = scan(request, fs=MountSource())
+                    self.assertEqual(missing_directory_summaries(result), 0)
+                    export_directories(result, path, format="json", **opts)
+                rows = {r["name"]: r for r in json.loads(path.read_bytes())["directories"]}
+                self.assertEqual(set(rows), {"local", "mount-a", "mount-b"})
+                self.assertEqual(rows["local"]["logical_bytes"], 0)
+                for name in ("mount-a", "mount-b"):
+                    self.assertEqual(rows[name]["coverage"], "excluded (filesystem boundary)")
+                    self.assertEqual(rows[name]["errors"], 0)
+                    for key in (
+                        "logical_bytes",
+                        "files",
+                        "directories",
+                        "newest_mtime_utc",
+                        "newest_birth_utc",
+                    ):
+                        self.assertIsNone(rows[name][key])
+
+    def test_retained_unknown_timestamps_partial_rank_sort_filter(self):
+        class Denied(NativeFS):
+            def open(self, frame, absolute, parent, name, st):
+                if name == "unreadable":
+                    raise PermissionError("Synthetic access failure")
+                return super().open(frame, absolute, parent, name, st)
+
+        deep = self.root / "old" / "nested"
+        deep.mkdir(parents=True)
+        (self.root / "empty").mkdir()
+        (self.root / "unreadable").mkdir()
+        file = deep / "=literal"
+        file.write_bytes(b"0123456789")
+        now = 1700000000123456700
+        for p in (deep, deep.parent):
+            os.utime(p, ns=(now - 10**13, now - 10**13))
+        os.utime(file, ns=(now, now))
+        result = scan(self.request(), fs=Denied())
+
+        def write(stem, **kw):
+            dest = self.base / (stem + ".json")
+            export_directories(result, dest, format="json", policy=self.policy, identified=True, **kw)
+            return json.loads(dest.read_bytes())
+
+        complete = write("all", sort="logical_bytes", descending=True)
+        self.assertEqual(complete["coverage"], "partial")
+        rows = complete["directories"]
+        self.assertEqual([r["name"] for r in rows], ["old", "empty", "unreadable"])
+        self.assertEqual([r["logical_bytes"] for r in rows], [10, 0, None])
+        self.assertEqual(rows[-1]["coverage"], "partial")
+        self.assertEqual(rows[0]["newest_mtime_utc"], "2023-11-14T22:13:20.123456700Z")
+        reference = datetime.fromisoformat(complete["age_reference"]).timestamp()
+        self.assertAlmostEqual(rows[0]["mtime_age_days"], (reference - now / 10**9) / 86400, places=7)
+        smallest = write("rank", mode="top", limit=4, sort="logical_bytes")
+        self.assertEqual([r["name"] for r in smallest["directories"]], ["empty", "old"])
+        filtered = write("filtered", mode="filtered", minimum_bytes=5, min_age_days=1)
+        self.assertEqual([r["name"] for r in filtered["directories"]], ["old"])
+        result["summary"]["direct_complete"] = False
+        self.assertIn("additional first-level", write("incomplete")["root_enumeration"])
+        for profile in ("executive", "technical"):
+            from diranalyser_core.report_renderer import chart_data
+
+            view = report_view(result, policy=self.policy, profile=profile)
+            self.assertNotIn("unreadable", dict(chart_data(view, "size")[2]))
+            export_report(result, self.base / (profile + ".pdf"), policy=self.policy, profile=profile)
+        with self.assertRaises(FileExistsError):
+            write("all")
+
+    def test_paginated_pdf_and_workbook(self):
+        from openpyxl import load_workbook
+        from pypdf import PdfReader
+
+        result = scan(self.request(max_nodes=251), fs=Generated(files=1, directories=250))
+        pdf = export_directories(
+            result, self.base / "branches.pdf", policy=self.policy, format="pdf", identified=True
+        )
+        pages = [p.extract_text() for p in PdfReader(pdf).pages]
+        self.assertGreater(len(pages), 2)
+        for i, page in enumerate(pages, 1):
+            self.assertIn("Directory name", page)
+            self.assertIn(f"Page {i}", page)
+        self.assertIn(result["result_id"], pages[0])
+        self.assertIn("Exported directories: 250", pages[0])
+        dest = self.base / "branches.xlsx"
+        export_directories(result, dest, policy=self.policy, format="xlsx", identified=True)
+        book = load_workbook(dest, read_only=True)
+        try:
+            self.assertEqual(len(list(book["Directories"].values)), 251)
+            self.assertEqual(dict(book["Observation"].values)["rows"], 250)
+        finally:
+            book.close()
+
+    def test_stage_provenance_cancellation_and_privacy(self):
+        restricted = replace(self.policy, identifiers=False)
+        request = ScanRequest(str(self.root), max_nodes=2, policy=restricted)
+        path = self.root / "explicitly-authorized-in-tree.csv"
+        with DirectoryStage(request, path, policy=restricted, identified=False) as stage:
+            self.assertFalse(Path(stage.temp.name).is_relative_to(self.root))
+            result = scan(request, fs=Generated(files=0, directories=8), branch_consumer=stage.add)
+            self.assertNotIn('"d0"', str(next(stage.rows())))
+            with self.assertRaises(ValueError):
+                export_directories(
+                    {**result, "job_id": "unrelated"},
+                    path,
+                    policy=restricted,
+                    identified=False,
+                    staged=stage,
+                )
+            with self.assertRaises(InterruptedError):
+                export_directories(
+                    result,
+                    path,
+                    policy=restricted,
+                    identified=False,
+                    staged=stage,
+                    cancelled=lambda: True,
+                )
+            self.assertFalse(path.exists())
+        self.assertFalse(Path(stage.temp.name).exists())
+
+
+class AnalysisReports(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="diranalyser-explicit-report-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "Synthetic source"
+        self.root.mkdir()
+        self.policy = Policy.personal()
+        self.result = scan(ScanRequest(str(self.root), policy=self.policy), fs=Generated(directories=12))
+        self.section = {
+            "name": "Directory modification times",
+            "columns": ["Directory", "Latest modification in subtree (local)"],
+            "rows": [[f"Selected-{i}", f"2026-03-{15 - i:02d}"] for i in range(10)],
+            "settings": "Newest first; minimum 5 bytes; now displaying top 10",
+            "note": "Observed ranking",
+            "identified": True,
+            "result_id": self.result["result_id"],
+            "revision": 1,
+        }
+
+    def selection(self, mode, scope="first-level"):
+        return {"mode": mode, "scope": scope, "sections": [self.section] if mode != "overview" else []}
+
+    def test_four_content_modes_bounds_and_no_rescan(self):
+        for mode in ("overview", "current", "selected", "all"):
+            selection = self.selection(mode, "normal" if mode == "current" else "first-level")
+            if mode in ("selected", "all"):
+                selection["sections"].append(
+                    {**self.section, "name": "Compatibility", "rows": [], "note": "Not collected"}
+                )
+            with patch("diranalyser_core.engine.scan", side_effect=AssertionError("rescan")):
+                path = export_report(
+                    self.result,
+                    self.base / (mode + ".json"),
+                    policy=self.policy,
+                    selection=selection,
+                    format="json",
+                )
+            data = load_view(path, self.policy)
+            self.assertEqual((data["content_mode"], data["analysis_scope"]), (mode, selection["scope"]))
+            self.assertEqual(data["result_id"], self.result["result_id"])
+            if mode != "overview":
+                first = data["sections"][0]
+                self.assertEqual(first["available_rows"], 10)
+                self.assertEqual(first["omitted_rows"], 5)
+                self.assertEqual(first["rows"], self.section["rows"][:5])
+                self.assertEqual(first["settings"], self.section["settings"])
+                self.assertIn("5 of 10", selection_preview(self.result, selection, "executive"))
+            if mode in ("selected", "all"):
+                self.assertEqual(data["sections"][1]["note"], "Not collected")
+            regenerated = export_saved(
+                path, self.base / (mode + ".html"), policy=self.policy, identified=True, format="html"
+            )
+            self.assertIn("Observation context", regenerated.read_text())
+        with self.assertRaises(ValueError):
+            export_report(
+                self.result,
+                self.base / "invalid.png",
+                policy=self.policy,
+                selection=self.selection("current"),
+                format="png",
+            )
+        with self.assertRaises(ValueError):
+            report_view(
+                self.result,
+                policy=self.policy,
+                selection={**self.selection("current"), "sections": [{**self.section, "revision": 3}]},
+            )
+
+    def test_chart_bytes_alias_and_freshness(self):
+        from diranalyser_core.report_renderer import chart_fractions
+
+        for freshness in ("stale ancestor; a newer branch observation exists", "mixed observations"):
+            selection = self.selection("current")
+            selection["sections"][0] = dict(
+                self.section,
+                chart={
+                    "title": "Synthetic graph",
+                    "unit": "logical bytes",
+                    "scale": "Log",
+                    "size_system": "bytes",
+                    "points": [["Branch 1", 10], ["Branch 2", 10000]],
+                },
+            )
+            result = dict(self.result, freshness=freshness)
+            view = report_view(result, selection=selection, profile="standard", policy=self.policy)
+            self.assertEqual(view["finality"], "provisional")
+            chart = view["sections"][0]["chart"]
+            self.assertEqual(chart["size_system"], "B")
+            self.assertEqual(chart_fractions(chart)[1][-1][2], 1)
+            self.assertIn("2 points shown", selection_preview(result, selection, "standard"))
+        pdf = self.base / "graph.pdf"
+        export_report(result, pdf, policy=self.policy, selection=selection, format="pdf")
+        from pypdf import PdfReader
+
+        self.assertIn("Log scale", " ".join(page.extract_text() for page in PdfReader(pdf).pages))
+
+    def test_opaque_selection_sinks_and_preservation_of_anonymous_controls(self):
+        section = dict(
+            self.section,
+            identified=False,
+            name="File age",
+            columns=["Directory", "File age", "Files", "private-header"],
+            rows=[["sensitive-path", "< 1 months", 7, "sensitive-account"]],
+            note="sensitive-note",
+            settings="Sort: Files descending · Top 20 · Size units: IEC · private-filter",
+            chart={"title": "sensitive-title", "unit": "Files", "points": [["sensitive-path", 7]]},
+        )
+        selection = {"mode": "current", "scope": "first-level", "sections": [section]}
+        dest = self.base / "anonymous.json"
+        export_report(
+            self.result, dest, policy=Policy(), identified=False, selection=selection, format="json"
+        )
+        content = dest.read_text()
+        self.assertNotIn("sensitive-", content)
+        self.assertNotIn("private-", content)
+        item = load_view(dest, Policy())["sections"][0]
+        self.assertEqual(item["rows"], [["Item 1", "< 1 months", 7, None]])
+        self.assertEqual(item["settings"], "Sort: Files descending · Top 20 · Size units: IEC")
+        self.assertEqual(item["chart"]["points"], [["Item 1", 7]])
+        for named in (True, False):
+            selection["sections"] = [
+                dict(section, identified=named, name="Permissions and identity", requires=[])
+            ]
+            limited = replace(self.policy, inventory=False)
+            if named:
+                with self.assertRaises(PermissionError):
+                    report_view(self.result, policy=limited, identified=True, selection=selection)
+            else:
+                view = report_view(self.result, policy=limited, identified=False, selection=selection)
+                self.assertFalse(view["sections"][0]["rows"])
+
+    def test_selected_bundle_and_privacy_on_regeneration(self):
+        selection = self.selection("current")
+        manifest = export_bundle(
+            self.result,
+            self.base,
+            policy=self.policy,
+            preferences={**DEFAULTS, "bundle_listing": False},
+            identified=True,
+            moment=datetime.now(timezone.utc),
+            selection=selection,
+        )
+        self.assertTrue(verify_evidence(manifest))
+        self.assertEqual(len(json.loads(manifest.read_bytes())["artifacts"]), 5)
+        source = manifest.parent / "summary.json"
+        data = json.loads(source.read_bytes())
+        self.assertEqual(data["sections"][0]["name"], self.section["name"])
+        from pypdf import PdfReader
+
+        pdf = PdfReader(manifest.parent / "executive.pdf")
+        text = "\n".join(p.extract_text() for p in pdf.pages)
+        self.assertIn("Selected-0", text)
+        self.assertNotIn("Selected-9", text)
+        with self.assertRaises(PermissionError):
+            load_view(source, Policy())
+        forged = {**data, "scope": "Redacted scan scope", "protected_scopes": [], "identified": False}
+        forged["sections"][0].update(identified=False, requires=[], note="SecretCanary")
+        forged["policy_permissions"] = {k: False for k in forged["policy_permissions"]}
+        saved = self.base / "forged-redacted.json"
+        saved.write_text(json.dumps(forged))
+        inspected = json.dumps(load_view(saved, Policy()))
+        self.assertNotIn("Selected-0", inspected)
+        self.assertNotIn("SecretCanary", inspected)
+        with self.assertRaises(PermissionError):
+            export_report(
+                self.result,
+                self.base / "blocked.json",
+                policy=self.policy,
+                identified=False,
+                selection=selection,
+                format="json",
+            )

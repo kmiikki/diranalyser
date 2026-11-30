@@ -51,6 +51,7 @@ def export_bundle(
     fmt="pdf",
     chart="size",
     quota_bytes=None,
+    selection=None,
     cancelled=None,
 ):
     effective = policy.intersect(from_dict(result["policy"]))
@@ -104,6 +105,7 @@ def export_bundle(
                 identified=named,
                 quota_bytes=quota_bytes,
                 generated_at=moment,
+                selection=selection,
             )
             formats = ["pdf", "json"] if profile == "executive" else ["pdf"]
             if fmt not in ("evidence", *formats):
@@ -114,8 +116,23 @@ def export_bundle(
                 if kind == "chart-pdf":
                     label += "-chart"
                 path = target(label, suffix)
+                render_view = view
+                if (
+                    kind in ("png", "svg", "chart-pdf")
+                    and selection
+                    and selection.get("mode") == "overview"
+                ):
+                    render_view = report_view(
+                        result,
+                        policy=policy,
+                        profile=profile,
+                        identified=named,
+                        quota_bytes=quota_bytes,
+                        generated_at=moment,
+                    )
+                    render_view["report_id"] = view["report_id"]
                 _write_view(
-                    view,
+                    render_view,
                     path,
                     [],
                     kind,
@@ -279,13 +296,14 @@ def verify_manifest(path, manifest):
     if not all(p + "-pdf" in by_role for p in profiles):
         return False
     view = _read_json(by_role["executive-json"], MAX_SAVED)
-    return (
+    from .report_content import SCHEMA as ANALYSIS_SCHEMA
+
+    return view["schema_version"] in (REPORT_SCHEMA, ANALYSIS_SCHEMA) and (
         view["profile"],
-        view["schema_version"],
         view["result_id"],
         view["revision"],
         view["report_id"],
-    ) == ("executive", REPORT_SCHEMA, result_id, revision, report_id)
+    ) == ("executive", result_id, revision, report_id)
 
 
 def pdf_matches(path, report_id, result_id, revision):

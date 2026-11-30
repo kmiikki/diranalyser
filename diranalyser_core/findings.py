@@ -77,6 +77,9 @@ def metric_rows(data, prefix=""):
 DIRECTORY_MODES = (
     "Largest directories",
     "Directory modification times",
+    "Directory creation times",
+    "Regular file count",
+    "Descendant directory count",
     "Inactivity",
     "Directory age",
     "Directory depth",
@@ -203,3 +206,174 @@ def group_filter(result, mode, group):
         ) == group
 
     return predicate
+
+
+LIFECYCLE_FIELDS = {
+    "path": "Directory",
+    "logical_bytes": "Logical size",
+    "files": "Regular files",
+    "directories": "Descendant directories",
+    "newest_mtime_ns": "Latest modification in subtree (local)",
+    "newest_birth_ns": "Latest creation in subtree (local)",
+    "coverage": "Coverage",
+    "directory_mtime_ns": "Own directory modification (local)",
+    "directory_birth_ns": "Own directory creation (local)",
+    "newest_file_mtime_ns": "Latest file modification in subtree (local)",
+    "newest_directory_mtime_ns": "Latest directory modification in subtree (local)",
+}
+LIFECYCLE_DEFAULT = tuple(LIFECYCLE_FIELDS)[:7]
+LIFECYCLE_MODES = (
+    "Largest directories",
+    "Directory modification times",
+    "Directory creation times",
+    "Regular file count",
+    "Descendant directory count",
+    "Show all directories",
+    "Storage distribution",
+)
+
+
+def lifecycle_nodes(
+    result, mode="Directory modification times", *, first_level=True, minimum=0, limit=None
+):
+    """Select retained branch rows; an unknown measurement never ranks as zero."""
+    field = {
+        "Largest directories": "logical_bytes",
+        "Regular file count": "files",
+        "Descendant directory count": "directories",
+        "Directory modification times": "newest_mtime_ns",
+        "Directory creation times": "newest_birth_ns",
+    }.get(mode)
+    nodes = [
+        row
+        for row in result["nodes"]
+        if row["path"] != "."
+        and (not first_level or "/" not in row["path"])
+        and (not minimum or row["logical_bytes"] is not None and row["logical_bytes"] >= minimum)
+        and (mode != "Largest directories" or row["logical_bytes"] is not None)
+    ]
+    if field:
+        nodes.sort(key=lambda r: (r.get(field) is None, -(r.get(field) or 0), r["path"]))
+    else:
+        nodes.sort(key=lambda r: r["path"])
+    return nodes[:limit] if limit is not None else nodes
+
+
+def branch_inactivity(row, criteria):
+    """Apply the recorded cutoff to one branch without inferring activity from absent data."""
+    if criteria.get("cutoff_ns") is None:
+        return "Cutoff not collected"
+    if criteria.get("eligible") is False:
+        return "Waiting period"
+    file_only = criteria.get("rule") == "file_only"
+    latest = row.get("newest_file_mtime_ns" if file_only else "newest_mtime_ns")
+    if (
+        row["coverage"] != "complete"
+        or row.get("excluded")
+        or row.get("missing_file_mtimes")
+        or (not file_only and row.get("missing_directory_mtimes"))
+        or row.get("future_mtimes")
+    ):
+        return "Insufficient evidence"
+    if not row.get("files"):
+        return "No regular files"
+    if latest is None:
+        return "Insufficient evidence"
+    return "Review candidate" if latest < criteria["cutoff_ns"] else "Modification since cutoff"
+
+
+def timestamp_label(row, field, local_time):
+    value = row.get(field)
+    if value is None:
+        return "N/A"
+    text = local_time(value)
+    if field.startswith("directory_"):
+        return text
+    missing = (
+        row.get("objects_without_birth_time")
+        if "birth" in field
+        else (row.get("missing_file_mtimes") if "directory" not in field else 0)
+        or (row.get("missing_directory_mtimes") if "file" not in field else 0)
+    )
+    return text + (
+        " (observed; metadata incomplete)"
+        if missing
+        else " (observed; partial traversal)"
+        if row["coverage"] != "complete"
+        else ""
+    )
+
+
+def branch_categories(result, mode, row):
+    """Yield counts and bytes from the same branch and observation as the displayed directory."""
+    if row["files"] is None:
+        return []
+    hist = result.get("histogram") or {}
+    if mode == "File age":
+        raw = row.get("age_oldest_first") or []
+        hist = {**hist, "age_oldest_first": raw}
+    elif mode == "File size":
+        hist = {"size": row.get("size_bins") or []}
+    elif mode == "File type":
+        hist = {"types": row.get("type_counts") or {}, "type_bytes": row.get("type_bytes") or {}}
+    else:
+        return []
+    return [
+        (label, count, amount)
+        for label, count, amount in categories({"histogram": hist}, mode, True)
+        if count
+    ]
+
+
+def scoped_storage(session, relative):
+    """Project one immutable observation's storage rows for an already cached child."""
+    observation, _, _ = session.view(relative)
+    if not observation:
+        return None
+    from pathlib import PurePosixPath
+
+    source = Path(session.base.root, relative)
+    local = source.relative_to(observation["root"]).as_posix()
+    retained = [
+        row
+        for row in observation["nodes"]
+        if local == "." or row["path"] == local or row["path"].startswith(local + "/")
+    ]
+    parent = next((row for row in retained if row["path"] == local), None)
+    if not parent:
+        return None
+    rows = [{**row, "path": str(PurePosixPath(row["path"]).relative_to(local))} for row in retained]
+    count = sum(row["path"] != "." and "/" not in row["path"] for row in rows)
+    # This projection can serve storage and lifecycle views only. Other features require
+    # their own scope-level evidence; retaining ancestor-wide histograms would misattribute it.
+    return {
+        **observation,
+        "root": str(source),
+        "observation_root": observation["root"],
+        "source_scopes": list(
+            dict.fromkeys((*observation.get("source_scopes", ()), observation["root"]))
+        ),
+        "scope_projection": True,
+        "nodes": rows,
+        "summary": {**parent, "path": "."},
+        "coverage": parent["coverage"],
+        "errors": parent.get("errors", 0),
+        "diagnostics": [],
+        "detail": {
+            **observation["detail"],
+            "first_level_omitted": max(0, (parent["direct_directories"] or 0) - count),
+        },
+        "extensions": {},
+        "features": {},
+        "collection": {},
+        "largest_files": [],
+        "candidates": [],
+        "histogram": None,
+        "mounts": [
+            {**marker, "path": PurePosixPath(marker["path"]).relative_to(local).as_posix()}
+            for marker in observation.get("mounts", [])
+            if PurePosixPath(marker["path"]).is_relative_to(local) and marker["path"] != local
+        ],
+        "listing_receipt": None,
+        "inventory_receipt": None,
+    }

@@ -149,6 +149,45 @@ def parser():
     scan.add_argument("--bom", action="store_true")
     scan.add_argument("--absolute-paths", action="store_true")
     scan.add_argument("--json", action="store_true", help="Print aggregate executive JSON")
+    scan.add_argument(
+        "--error-details",
+        action="store_true",
+        help="Print bounded diagnostic samples as JSON lines on stderr",
+    )
+    scan.add_argument(
+        "--analysis-scope",
+        choices=("first-level", "normal"),
+        help="Group recursive lifecycle results by immediate branch or show retained directories at all depths",
+    )
+    scan.add_argument(
+        "--analysis",
+        choices=("size", "files", "directories", "modification", "creation"),
+        help="Show observed directory rankings or recursive timestamps",
+    )
+    directory = scan.add_argument_group("complete first-level directory summary")
+    directory.add_argument(
+        "--directory-summary",
+        type=Path,
+        metavar="NEW_FILE",
+        help="Export all immediate branches (CSV, PDF, JSON or XLSX); authorizes temporary local summary staging during this scan",
+    )
+    directory.add_argument("--directory-mode", choices=("all", "filtered", "top"), default="all")
+    from .branch_export import COLUMNS
+
+    directory.add_argument(
+        "--directory-sort",
+        choices=tuple(COLUMNS),
+        default="name",
+        help="Directory sort column, unknown values last",
+    )
+    directory.add_argument("--directory-descending", action="store_true")
+    directory.add_argument(
+        "--directory-columns", metavar="KEY,KEY", help="Ordered selection of directory summary columns"
+    )
+    directory.add_argument("--directory-limit", type=int, default=50, help="Row limit in top mode only")
+    for bound in ("min", "max"):
+        directory.add_argument(f"--directory-{bound}-bytes", type=int)
+        directory.add_argument(f"--directory-{bound}-age-days", type=float)
     scan.add_argument("--quiet", action="store_true", help="Suppress progress")
     scan.add_argument("--unit", choices=UNITS)
     _report_options(scan)
@@ -386,6 +425,8 @@ def make_request(args, policy, settings):
     if args.output_directory and not (listing or args.format):
         raise ValueError("Select --list-all-files or an export format")
     sensitive = [Path(path).parent for path in (listing, args.inventory) if path]
+    if args.directory_summary and args.identified:
+        sensitive.append(args.directory_summary.parent)
     if args.output and args.identified and args.report != "performance":
         sensitive.append(
             args.output if args.format == "evidence" and not args.named_bundle else args.output.parent
@@ -495,10 +536,10 @@ def size(value, system="SI"):
         value /= step
 
 
-def wait_job(request, quiet=True):
+def wait_job(request, quiet=True, *, branch_consumer=None):
     from .supervisor import ScanJob
 
-    job = ScanJob(request)
+    job = ScanJob(request, branch_consumer=branch_consumer) if branch_consumer else ScanJob(request)
     job.start()
     prev = None
     interrupted = False
@@ -531,12 +572,138 @@ def printable(text):
 
 def summary(result, system="SI"):
     s = result["summary"]
+
+    def count(value):
+        return "N/A" if value is None else f"{value:,}{observed}"
+
+    observed = " observed" if result["coverage"] != "complete" else ""
+    logical = size(s["logical_bytes"], system) + (observed if s["logical_bytes"] is not None else "")
     return (
         f"{str(result['status']).title()} | {result['coverage']} coverage\n"
-        f"{size(s['logical_bytes'], system)} logical  |  {s['files']:,} files  |  {s['directories']:,} descendant directories\n"
+        f"{logical} logical  |  {count(s['files'])} files  |  {count(s['directories'])} descendant directories\n"
         f"Inactivity candidates: {result['candidate_count'] if result.get('criteria', {}).get('cutoff') else 'not assessed'}  |  "
         f"Errors and limitations: {json.dumps(result.get('reasons', {}), ensure_ascii=True)}"
     )
+
+
+def directory_analysis(result, mode, scope, identified):
+    from .fileview import stamp
+    from .findings import lifecycle_nodes
+
+    title = {
+        "size": "Largest directories",
+        "files": "Regular file count",
+        "directories": "Descendant directory count",
+        "modification": "Directory modification times",
+        "creation": "Directory creation times",
+    }[mode]
+    nodes = lifecycle_nodes(result, title, first_level=scope == "first-level")
+    rows = []
+    for ordinal, node in enumerate(nodes, 1):
+        row = {key: node.get(key) for key in ("logical_bytes", "files", "directories", "coverage")}
+        row.update(
+            directory=node["path"] if identified else f"Directory {ordinal}",
+            latest_modification=stamp(node.get("newest_mtime_ns")) or None,
+            latest_creation=stamp(node.get("newest_birth_ns")) or None,
+        )
+        rows.append(row)
+    return {
+        "analysis": title,
+        "scope": scope,
+        "result_id": result["result_id"],
+        "revision": result["revision"],
+        "coverage": result["coverage"],
+        "retained_rows": len(rows),
+        "detail": result["detail"],
+        "rows": rows,
+    }
+
+
+def analysis_selection(analysis, identified):
+    if analysis is None:
+        return None
+    fields = (
+        "directory",
+        "logical_bytes",
+        "files",
+        "directories",
+        "latest_modification",
+        "latest_creation",
+        "coverage",
+    )
+    labels = (
+        "Directory",
+        "Logical bytes",
+        "Regular files",
+        "Descendant directories",
+        "Latest modification in subtree (UTC)",
+        "Latest creation in subtree (UTC)",
+        "Coverage",
+    )
+    return {
+        "mode": "current",
+        "scope": analysis["scope"],
+        "sections": [
+            {
+                "name": analysis["analysis"],
+                "result_id": analysis["result_id"],
+                "revision": analysis["revision"],
+                "identified": identified,
+                "columns": labels,
+                "rows": [[row[k] for k in fields] for row in analysis["rows"]],
+                "note": "Ordered observed branch measurements. Unknown times and incomplete coverage limit lifecycle conclusions.",
+            }
+        ],
+    }
+
+
+def scan_with_directory_export(request, args, settings, quiet):
+    from .branch_export import DirectoryStage, export_directories
+
+    destination = args.directory_summary
+    if destination.exists():
+        raise FileExistsError("Directory summary destination already exists")
+    fmt = destination.suffix.lstrip(".").lower()
+    if fmt not in ("pdf", "csv", "json", "xlsx"):
+        raise ValueError("Directory summaries require .csv, .pdf, .json or .xlsx")
+    columns = args.directory_columns.split(",") if args.directory_columns else None
+    options = dict(
+        policy=request.policy,
+        identified=args.identified,
+        columns=columns,
+        sort=args.directory_sort,
+        descending=args.directory_descending,
+    )
+    filters = dict(
+        minimum_bytes=args.directory_min_bytes,
+        maximum_bytes=args.directory_max_bytes,
+        min_age_days=args.directory_min_age_days,
+        max_age_days=args.directory_max_age_days,
+    )
+    if args.directory_mode == "all" and any(v is not None for v in filters.values()):
+        raise ValueError("Select filtered or top mode to apply directory filters")
+    with DirectoryStage(request, destination, **options) as stage:
+        result, interrupted = wait_job(request, quiet, branch_consumer=stage.add)
+        if not interrupted and result["status"] == "completed":
+            export_directories(
+                result,
+                destination,
+                staged=stage,
+                format=fmt,
+                mode=args.directory_mode,
+                limit=args.directory_limit,
+                csv_options={
+                    **settings.values,
+                    "delimiter": args.delimiter or settings.values["delimiter"],
+                    "encoding": "utf-8-sig" if args.bom else settings.values["encoding"],
+                    "exact_csv": args.exact_csv
+                    or (request.policy.exact_csv and settings.values["exact_csv"]),
+                },
+                **filters,
+                **options,
+            )
+            print("Directory summary written to " + printable(destination), file=sys.stderr)
+    return result, interrupted
 
 
 def main(argv=None):
@@ -596,7 +763,38 @@ def main(argv=None):
         request = make_request(args, policy, settings)
         if bool(args.output) != bool(args.format or args.chart):
             raise ValueError("Select an explicit --output and --format for a report export")
-        result, interrupted = wait_job(request, args.quiet or not policy.aggregates)
+        quiet = args.quiet or not policy.aggregates
+        if args.directory_summary:
+            result, interrupted = scan_with_directory_export(request, args, settings, quiet)
+        else:
+            result, interrupted = wait_job(request, quiet)
+        if args.error_details and policy.aggregates:
+            named = (
+                args.identified
+                and policy.identifiers
+                and policy.identified_reports
+                and args.report != "performance"
+            )
+            for record in result.get("diagnostics", []):
+                detail = dict(record)
+                if not named:
+                    for field in ("name", "relative_path", "source", "message"):
+                        detail[field] = None
+                print(json.dumps(detail, ensure_ascii=True), file=sys.stderr)
+            print(
+                f"Additional diagnostic samples omitted: {result.get('diagnostics_omitted', 0)}",
+                file=sys.stderr,
+            )
+        analysis = None
+        if policy.aggregates and (args.analysis or args.analysis_scope):
+            if args.report == "performance":
+                raise ValueError("Directory analyses require an analytical report profile")
+            analysis = directory_analysis(
+                result,
+                args.analysis or "size",
+                args.analysis_scope or settings.values["analysis_scope"],
+                args.identified and policy.identifiers and policy.identified_reports,
+            )
         if not policy.aggregates:
             if args.json:
                 print(json.dumps({"status": result["status"], "aggregate_output": "restricted"}))
@@ -607,7 +805,11 @@ def main(argv=None):
 
             print(
                 json.dumps(
-                    report_view(result, policy=policy, profile=args.report, identified=args.identified),
+                    analysis
+                    if analysis is not None
+                    else report_view(
+                        result, policy=policy, profile=args.report, identified=args.identified
+                    ),
                     ensure_ascii=True,
                 )
             )
@@ -615,19 +817,40 @@ def main(argv=None):
             print(summary(result, args.unit or display_unit(settings)))
             from .presentation import batch_findings
 
-            print(
-                batch_findings(
-                    result,
-                    request,
-                    args.unit or display_unit(settings),
-                    identified=args.identified and args.report != "performance",
-                    permission_page=args.permission_page,
-                    permission_page_size=args.permission_page_size
-                    or settings.values["permission_page_size"],
+            if analysis is not None:
+                print(
+                    f"{analysis['analysis']} | {analysis['scope']} | {analysis['retained_rows']} retained rows"
                 )
-            )
+                print(
+                    "Directory | Logical size | Files | Descendant directories | Latest modification (UTC) | Latest creation (UTC) | Coverage"
+                )
+                for row in analysis["rows"]:
+                    print(
+                        printable(row["directory"]),
+                        size(row["logical_bytes"], args.unit or display_unit(settings)),
+                        row["files"] if row["files"] is not None else "N/A",
+                        row["directories"] if row["directories"] is not None else "N/A",
+                        row["latest_modification"] or "N/A",
+                        row["latest_creation"] or "N/A",
+                        row["coverage"],
+                        sep=" | ",
+                    )
+            else:
+                print(
+                    batch_findings(
+                        result,
+                        request,
+                        args.unit or display_unit(settings),
+                        identified=args.identified and args.report != "performance",
+                        permission_page=args.permission_page,
+                        permission_page_size=args.permission_page_size
+                        or settings.values["permission_page_size"],
+                    )
+                )
         if args.output and not interrupted and result["status"] == "completed":
             from .reports import export_report
+
+            selection = analysis_selection(analysis, args.identified)
 
             if args.format == "evidence" and args.report == "executive":
                 from .bundle import export_bundle
@@ -643,6 +866,7 @@ def main(argv=None):
                     all_reports=False,
                     fmt="evidence",
                     quota_bytes=request.quota_bytes,
+                    selection=selection,
                 )
             else:
                 receipt = export_report(
@@ -655,6 +879,7 @@ def main(argv=None):
                     chart=args.chart or "size",
                     quota_bytes=request.quota_bytes,
                     named_bundle=args.named_bundle,
+                    selection=selection,
                     csv_options={
                         **settings.values,
                         "delimiter": args.delimiter or settings.values["delimiter"],
@@ -663,6 +888,9 @@ def main(argv=None):
             print("Report written to " + printable(receipt), file=sys.stderr)
         if interrupted or result["status"] == "cancelled":
             return 130
+        if result.get("output_error"):
+            print("Output failed: " + printable(result["output_error"]), file=sys.stderr)
+            return 4
         if result["status"] != "completed":
             return 4
         from .presentation import feature_gaps

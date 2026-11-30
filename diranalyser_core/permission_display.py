@@ -18,6 +18,17 @@ def principal(kind, identifier, facts=None):
         return name
     if identifier is None:
         return "Unavailable"
+    if str(identifier).startswith("S-"):
+        from .windows_security import unix_identity
+
+        unix = unix_identity(identifier)
+        if unix:
+            role = unix["unix_kind"]
+            return (
+                "UNIX other"
+                if role == "other"
+                else f"UNIX {'UID' if role == 'user' else 'GID'} {unix['unix_id']}"
+            )
     if str(identifier).startswith("S-") or kind == "sid":
         return str(identifier)
     return f"{'GID' if kind == 'group' else 'UID'} {identifier}"
@@ -170,7 +181,7 @@ def permission_rows(perm, platform, view, query, format_size, local_time):
                 i,
                 (
                     principal(row["type"], row["id"], row),
-                    account.get("account_type", row["type"]),
+                    account.get("account_type", row.get("unix_kind", row["type"])),
                     status_text(row["resolution"]),
                     status_text(row.get("enrichment", "NOT_CHECKED")),
                     account.get("disabled"),
@@ -291,3 +302,40 @@ def native_tables(desc, index):
             ("ACL entry", "Principal", "Configured", "Mask-limited"),
             rows,
         )
+
+
+def record_branch(record):
+    path = record["path"]
+    if record["kind"] == "file" and "/" not in path:
+        return "."
+    return path.split("/", 1)[0]
+
+
+def branch_ownership_rows(perm, role, query):
+    """Count bounded retained objects by branch and native identity; file bytes never overlap."""
+    groups = {}
+    kind = "user" if role == "owner" else "group"
+    for record in perm.get("details", []):
+        if record["path"] == ".":
+            continue
+        identifier = record["descriptor"].get(role)
+        branch = record_branch(record)
+        name = observed_name(kind, identifier, identity_index(record.get("identities", [])))
+        if query and not any(
+            query.casefold() in value.casefold() for value in (name, str(identifier), branch)
+        ):
+            continue
+        data = groups.setdefault((branch, identifier), [name, 0, 0, 0])
+        if record["kind"] == "file":
+            data[2] += 1
+            if record.get("logical_bytes") is None:
+                data[3] = None
+            elif data[3] is not None:
+                data[3] += record["logical_bytes"]
+        else:
+            data[1] += 1
+    rows = []
+    for (branch, identifier), (name, directories, files, amount) in groups.items():
+        label = "Files in current directory" if branch == "." else branch
+        rows.append(((branch, identifier), (label, name, directories, files, amount, identifier), None))
+    return rows

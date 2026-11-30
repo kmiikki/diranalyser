@@ -281,6 +281,7 @@ class PermissionRelease(unittest.TestCase):
         app = gui.W.QApplication.instance() or gui.W.QApplication([])
         req, result, _ = self.collect()
         cfg = Settings(self.base)
+        cfg.values["analysis_scope"] = "normal"
         win = gui.Window(self.policy, cfg, str(self.root))
         self.addCleanup(win.close)
         win.session = Session(req)
@@ -352,12 +353,11 @@ class PermissionRelease(unittest.TestCase):
 
         def descriptor(path, _, kind):
             owner = 123 if kind == "directory" or Path(path).name.endswith("2") else 456
-            return dict(
-                provider="posix", status="AVAILABLE", owner=owner, group=789, mode=0o750
-            )
+            return dict(provider="posix", status="AVAILABLE", owner=owner, group=789, mode=0o750)
 
         cfg = Settings(self.base)
         cfg.values.update(permission_scope="all", permission_page_size=7)
+        cfg.values["analysis_scope"] = "normal"
         win = gui.Window(self.policy, cfg, str(self.root))
         self.addCleanup(win.close)
         win.tabs.setCurrentIndex(1)
@@ -374,7 +374,10 @@ class PermissionRelease(unittest.TestCase):
         ):
             with self.subTest(scope=scope):
                 request = ScanRequest(
-                    str(self.root), policy=self.policy, acl=True, identity=False,
+                    str(self.root),
+                    policy=self.policy,
+                    acl=True,
+                    identity=False,
                     options={"acl_scope": scope},
                 )
                 with patch("diranalyser_core.permissions.native_descriptor", side_effect=descriptor):
@@ -407,7 +410,9 @@ class PermissionRelease(unittest.TestCase):
                         win.permission_next.click()
                         displayed.extend(visible_paths())
                     self.assertEqual(displayed, descending)
-                    self.assertEqual(win.permission_page_label.text(), "Showing 29–29 of 29 eligible rows")
+                    self.assertEqual(
+                        win.permission_page_label.text(), "Showing 29–29 of 29 eligible rows"
+                    )
                     headers = [
                         win.find_table.horizontalHeaderItem(i).text()
                         for i in range(win.find_table.columnCount())
@@ -434,7 +439,11 @@ class PermissionRelease(unittest.TestCase):
                             win.permission_kind.setCurrentText(display)
                             first_page = sorted(pool, key=lambda p: (sizes[p], p))[:7]
                             self.assertEqual(visible_paths(), first_page)
-                            self.assertTrue(win.permission_page_label.text().endswith(f"of {len(pool)} eligible rows"))
+                            self.assertTrue(
+                                win.permission_page_label.text().endswith(
+                                    f"of {len(pool)} eligible rows"
+                                )
+                            )
                             win.find_table.setCurrentCell(0, 0)
                             win.find_table.itemActivated.emit(win.find_table.item(0, 0))
                             self.assertEqual(chosen[-1], first_page[0])
@@ -447,7 +456,9 @@ class PermissionRelease(unittest.TestCase):
                         self.assertTrue(win.permission_kind.isHidden())
                         self.assertIn("30 checked", win.find_note.text())
                     win.permission_view.setCurrentText("Groups")
-                    self.assertEqual((win.find_table.item(0, 1).text(), win.find_table.item(0, 2).text()), ("7", "23"))
+                    self.assertEqual(
+                        (win.find_table.item(0, 1).text(), win.find_table.item(0, 2).text()), ("7", "23")
+                    )
                     self.assertEqual(len(chosen), 3)
 
     @unittest.skipUnless(
@@ -458,7 +469,9 @@ class PermissionRelease(unittest.TestCase):
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         app = gui.W.QApplication.instance() or gui.W.QApplication([])
-        win = gui.Window(self.policy, Settings(self.base), str(self.root))
+        cfg = Settings(self.base)
+        cfg.values["analysis_scope"] = "normal"
+        win = gui.Window(self.policy, cfg, str(self.root))
         self.addCleanup(win.close)
         win.tabs.setCurrentIndex(1)
         win.find_view.setCurrentText("Permissions and identity")
@@ -481,7 +494,11 @@ class PermissionRelease(unittest.TestCase):
         policy = replace(self.policy, file_findings=False)
         for filters, retained in (({}, 1), ({"minimum_bytes": 9}, 0)):
             request = ScanRequest(
-                str(self.root), policy=policy, acl=True, identity=False, traversal_depth=1,
+                str(self.root),
+                policy=policy,
+                acl=True,
+                identity=False,
+                traversal_depth=1,
                 options={"acl_scope": "all", "permission_filters": filters},
             )
             with patch("diranalyser_core.permissions.native_descriptor", side_effect=PermissionError):

@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import os
 import stat
 import subprocess
@@ -17,6 +18,7 @@ from diranalyser_core import __version__
 LAUNCHER = "diranalyser.py"
 TOP = (
     LAUNCHER,
+    "diranalyser.cmd",
     "LICENSE",
     "CITATION.cff",
     "README.md",
@@ -31,7 +33,10 @@ MODULES = (
     "__init__",
     "cli",
     "bundle",
+    "branch_export",
     "chart_axis",
+    "diagnostics",
+    "directory_pdf",
     "fileview",
     "compatibility",
     "engine",
@@ -39,6 +44,7 @@ MODULES = (
     "findings",
     "output",
     "gui",
+    "gui_exports",
     "identity",
     "inventory",
     "model",
@@ -49,6 +55,7 @@ MODULES = (
     "policy",
     "presentation",
     "report_renderer",
+    "report_content",
     "reports",
     "session",
     "settings",
@@ -107,6 +114,159 @@ def build(dest):
 def hashed(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def verify_source(source):
+    """Run the shipped code in a clean GitHub-style extraction, from an unrelated CWD."""
+    with tempfile.TemporaryDirectory(prefix="diranalyser-source-") as temp:
+        work = Path(temp)
+        if source == "HEAD":
+            archive = work / "source.zip"
+            subprocess.run(
+                [
+                    "git",
+                    "archive",
+                    "--format=zip",
+                    "--prefix=diranalyser-main/",
+                    "-o",
+                    str(archive),
+                    "HEAD",
+                ],
+                cwd=ROOT,
+                check=True,
+            )
+        else:
+            archive = Path(source)
+        folder = work / "Extracted Å source"
+        with zipfile.ZipFile(archive) as bundle:
+            names = bundle.namelist()
+            roots = {PurePosixPath(n).parts[0] for n in names}
+            if len(roots) != 1 or bundle.testzip() or len(set(names)) != len(names):
+                raise ValueError("Invalid source archive root or checksum")
+            for entry in bundle.infolist():
+                p = PurePosixPath(entry.filename)
+                if (
+                    p.is_absolute()
+                    or ".." in p.parts
+                    or "\\" in entry.filename
+                    or stat.S_ISLNK(entry.external_attr >> 16)
+                ):
+                    raise ValueError("Unsafe source archive path")
+            prefix = roots.pop() + "/"
+            for name in FILES:
+                shipped, expected = bundle.read(prefix + name), (ROOT / name).read_bytes()
+                if name.endswith((".py", ".cmd", ".md", ".toml", ".cff")) or name in ("LICENSE",):
+                    shipped, expected = (data.replace(b"\r\n", b"\n") for data in (shipped, expected))
+                if shipped != expected and not (
+                    name.endswith(".json")
+                    and not name.startswith("docs/examples/")
+                    and shipped.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n")
+                ):
+                    raise ValueError(f"Source archive differs from the verified runtime: {name}")
+            bundle.extractall(folder)
+        install = folder / prefix.rstrip("/")
+        cwd = work / "Other working directory"
+        cwd.mkdir()
+        env = dict(
+            os.environ,
+            PYTHONDONTWRITEBYTECODE="1",
+            QT_QPA_PLATFORM="offscreen",
+            HOME=str(work),
+            XDG_CACHE_HOME=str(work / "cache"),
+            XDG_CONFIG_HOME=str(work / "config"),
+        )
+        for key in ("PYTHONPATH", "DIRANALYSER_POLICY"):
+            env.pop(key, None)
+
+        def run(*args):
+            subprocess.run(args, cwd=cwd, env=env, check=True, timeout=90)
+
+        run(sys.executable, "-B", str(install / "scripts" / "smoke.py"))
+        run(sys.executable, "-B", str(install / "diranalyser.py"), "--help")
+        fixture = work / "Synthetic tree"
+        (fixture / "Example").mkdir(parents=True)
+        if os.name == "nt":
+            env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+            windows_source_smoke(install, fixture, cwd, env)
+        pdf = work / "Summary.pdf"
+        if all(importlib.util.find_spec(m) for m in ("reportlab", "matplotlib")):
+            run(
+                sys.executable,
+                "-B",
+                str(install / "diranalyser.py"),
+                "scan",
+                str(fixture),
+                "--quiet",
+                "--report",
+                "standard",
+                "--format",
+                "pdf",
+                "--output",
+                str(pdf),
+            )
+            if not pdf.read_bytes().startswith(b"%PDF-"):
+                raise ValueError("Source archive report smoke test failed")
+        if any(importlib.util.find_spec(m) for m in ("PySide6", "PyQt5")):
+            run(
+                sys.executable,
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0,sys.argv[1]); from diranalyser_core import gui;"
+                "from diranalyser_core.settings import Settings; from diranalyser_core.policy import Policy;"
+                "app=gui.W.QApplication([]); w=gui.Window(Policy.administration(),Settings(gui.APP_DIR),sys.argv[2]);"
+                "w.show(); w.show_help(); app.processEvents(); assert w.help_dialog.isVisible();"
+                "assert (gui.APP_DIR/'docs/guide.md').is_file()",
+                str(install),
+                str(fixture),
+            )
+        print(f"Verified {len(FILES)} runtime and documentation files in the clean source extraction.")
+
+
+def windows_source_smoke(install, fixture, cwd, env):
+    """Exercise cmd.exe and the real extracted entry point with and without arguments."""
+    import json
+
+    def command(*args, environment=env):
+        argv = subprocess.list2cmdline([str(install / "diranalyser.cmd"), *args])
+        return subprocess.run(
+            f'"{env["COMSPEC"]}" /d /s /c "{argv}"',
+            cwd=cwd,
+            env=environment,
+            check=True,
+            capture_output=True,
+            timeout=60,
+            encoding="utf-8",
+            errors="replace",
+        ).stdout
+
+    if "scan" not in command("--help"):
+        raise ValueError("Windows launcher did not display CLI help")
+    observation = json.loads(command("scan", str(fixture), "--quiet", "--json"))
+    if observation["totals"]["directories"] != 1 or observation["coverage"] != "complete":
+        raise ValueError("Windows launcher did not scan the supplied source")
+    if not any(importlib.util.find_spec(m) for m in ("PySide6", "PyQt5")):
+        return
+    with tempfile.TemporaryDirectory(dir=cwd, prefix="gui-smoke-") as hook:
+        # A test-only startup hook schedules inspection of the real GUI event loop.
+        # No executable or resource in the extracted application is replaced.
+        Path(hook, "sitecustomize.py").write_text(
+            "import sys\n"
+            "if sys.argv[0].lower().endswith('diranalyser.py'):\n"
+            "    from importlib.util import find_spec\n"
+            "    if find_spec('PySide6'):\n"
+            "        from PySide6 import QtCore, QtWidgets\n"
+            "    else:\n"
+            "        from PyQt5 import QtCore, QtWidgets\n"
+            "    app = QtWidgets.QApplication([])\n"
+            "    def check():\n"
+            "        visible = any(w.isVisible() and 'Diranalyser' in w.windowTitle() for w in app.topLevelWidgets())\n"
+            "        print('Portable desktop visible' if visible else 'Missing main window', flush=True)\n"
+            "        app.exit(0 if visible else 1)\n"
+            "    QtCore.QTimer.singleShot(0, check)\n",
+            encoding="utf-8",
+        )
+        if "Portable desktop visible" not in command(environment={**env, "PYTHONPATH": hook}):
+            raise ValueError("The default Windows command launcher did not open the desktop")
 
 
 def verify(archive):
@@ -174,7 +334,17 @@ def verify(archive):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--verify-only", action="store_true")
+    cli.add_argument(
+        "--verify-source",
+        nargs="?",
+        const="HEAD",
+        metavar="SOURCE_ZIP",
+        help="Verify a downloaded GitHub source ZIP, or generate and verify one from HEAD",
+    )
     args = cli.parse_args()
+    if args.verify_source:
+        verify_source(args.verify_source)
+        return
     out = ROOT / "dist"
     dest = out / ARCHIVE
     checksum = out / (ARCHIVE + ".sha256")

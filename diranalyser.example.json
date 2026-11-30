@@ -9,6 +9,7 @@
   "permission_size_unit": "B",
   "permission_columns": {},
   "profile": "quick",
+  "analysis_scope": "first-level",
   "aggregation_depth": 2,
   "size_unit": "auto",
   "size_system": "SI",

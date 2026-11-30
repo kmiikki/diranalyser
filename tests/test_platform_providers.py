@@ -87,8 +87,16 @@ class WindowsContracts(unittest.TestCase):
                 }
                 with patch.object(win, "_bindings", return_value=api):
                     if state == "FAIL_VALIDATION":
-                        with self.assertRaises(ValueError):
+                        with (
+                            patch.object(win, "_sid", side_effect=["S-1-0-77", "S-1-0-78"]),
+                            self.assertRaises(ValueError) as failure,
+                        ):
                             win.security_descriptor("synthetic")
+                        evidence = failure.exception.partial_descriptor
+                        self.assertEqual(
+                            (evidence["owner"], evidence["group"]), ("S-1-0-77", "S-1-0-78")
+                        )
+                        self.assertNotIn("dacl", evidence)
                     else:
                         result = win.security_descriptor("synthetic")
                         self.assertEqual(result["dacl"], state)

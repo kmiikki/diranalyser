@@ -111,7 +111,11 @@ class Session:
 
     @staticmethod
     def usable(result):
-        if result["status"] != "completed" or result["coverage"] == "unknown":
+        if result["coverage"] == "unknown":
+            return False
+        if "usable_observation" in result:
+            return result["usable_observation"]
+        if result["status"] != "completed":
             return False
         return (
             result["coverage"] == "complete"
@@ -303,7 +307,7 @@ class Session:
 
     def children(self, relative_path="."):
         _, parent, rows = self.view(relative_path)
-        if parent is None or not rows and parent["direct_directories"]:
+        if parent is None or not rows and parent["direct_directories"] != 0:
             return None
         return rows
 

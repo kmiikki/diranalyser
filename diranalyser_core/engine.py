@@ -4,6 +4,7 @@ import bisect
 import errno
 import fnmatch
 import heapq
+import json
 import os
 import platform
 import shutil
@@ -15,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from .diagnostics import Diagnostics
 from .model import authentication_status, month_shift, timestamp_ns, utc_now
 from .policy import NETWORK_TYPES, mount_view
 
@@ -24,7 +26,13 @@ class Cancelled(Exception):
 
 
 def reason(exc):
+    if getattr(exc, "replaced", False):
+        return "REPLACED"
     winerror = getattr(exc, "winerror", None)
+    if winerror == 5:
+        return "ACCESS_DENIED"
+    if winerror in (2, 3):
+        return "DISAPPEARED"
     code = (
         authentication_status(winerror, windows=True)
         if winerror is not None
@@ -82,10 +90,10 @@ class Bounded:
         self.heap = []
         self.byte_capped = False
 
-    def add(self, row, rank):
+    def add(self, row, rank, cost=None):
         if not self.count:
             return
-        item = Ranked(rank, row)
+        item = Ranked(rank, row, cost)
         if item.size > self.budget:
             self.byte_capped = True
             return
@@ -108,6 +116,25 @@ def ns(st, field):
     return value if type(value) is int and -(1 << 63) <= value < (1 << 63) else None
 
 
+def directory_changed(message):
+    error = OSError(getattr(errno, "ESTALE", errno.EIO), message)
+    error.replaced = True
+    error.operation = "identity validation"
+    return error
+
+
+def entry_kind(entry):
+    """Consult native type hints only after metadata failed, never follow links."""
+    for method, kind in (("is_dir", "directory"), ("is_file", "file")):
+        probe = getattr(entry, method, None)
+        try:
+            if probe is not None and probe(follow_symlinks=False):
+                return kind
+        except OSError:
+            break
+    return "entry"
+
+
 class Frame:
     """Active directory and post-order reducer. Directory count excludes this frame."""
 
@@ -120,17 +147,28 @@ class Frame:
         self.empty_dirs = self.no_file_dirs = 0
         self.complete = True
         self.direct_complete = True
+        self.enumerated = self.observed_entry = False
+        self.errors = 0
         self.dir_time = ns(st, "st_mtime_ns")
         self.dir_unknown = int(self.dir_time is None)
         self.newest_dir = self.oldest = self.dir_time
         self.direct_latest = self.newest_file = None
-        self.oldest_birth = self.newest_birth = ns(st, "st_birthtime_ns")
+        self.own_birth = self.oldest_birth = self.newest_birth = ns(st, "st_birthtime_ns")
         self.birth_missing = int(self.oldest_birth is None)
         self.allocated_observed = self.allocation_missing = 0
         self.before_count = self.before_bytes = 0
         self.has_cutoff = False
         self.object_key = (getattr(st, "st_dev", 0), getattr(st, "st_ino", 0))
+        self.owner = self.group = None
+        self.largest_file = None
+        self.compatibility_start = self.compatibility_affected = None
         self.age_bins = [[0, 0] for _ in range(age_bin_count)]
+        self.size_bins = [[0, 0] for _ in range(6)] if depth <= 1 and age_bin_count else None
+        self.direct_age_bins = (
+            [[0, 0] for _ in range(age_bin_count)] if not depth and age_bin_count else None
+        )
+        self.type_counts = Counter() if self.size_bins else None
+        self.type_bytes = Counter() if self.size_bins else None
         self.oldest_access = self.newest_access = None
         self.future_files = self.future_dirs = 0
         self.candidate_count = self.candidate_bytes = 0
@@ -156,6 +194,7 @@ class Frame:
             "files",
             "directories",
             "skipped",
+            "errors",
             "file_unknown",
             "dir_unknown",
             "candidate_count",
@@ -231,32 +270,41 @@ class Frame:
             self.logical_bytes,
         )
 
+    @property
+    def measured(self):
+        return self.observed_entry or self.enumerated and (self.complete or self.entries == 0)
+
     def row(self):
-        return dict(
+        measured = self.measured
+        row = dict(
             path=self.rel,
             object_key=self.object_key if self.object_key[1] else None,
-            logical_bytes=self.logical_bytes,
-            files=self.files,
-            directories=self.directories,
-            direct_files=self.direct_files,
-            direct_bytes=self.direct_bytes,
-            direct_directories=self.direct_dirs,
+            owner=self.owner,
+            group=self.group,
+            logical_bytes=self.logical_bytes if measured else None,
+            files=self.files if measured else None,
+            directories=self.directories if measured else None,
+            direct_files=self.direct_files if measured else None,
+            direct_bytes=self.direct_bytes if measured else None,
+            direct_directories=self.direct_dirs if measured else None,
             direct_mounts=self.direct_mounts,
-            direct_complete=self.direct_complete and self.iterator is not None,
+            direct_complete=self.direct_complete and self.enumerated,
+            errors=self.errors,
             direct_mtime_ns=self.direct_latest,
             directory_mtime_ns=self.dir_time,
+            directory_birth_ns=self.own_birth,
             newest_file_mtime_ns=self.newest_file,
             newest_directory_mtime_ns=self.newest_dir,
             newest_mtime_ns=extreme(self.newest_file, self.newest_dir, max),
             allocated_bytes=None
             if self.allocation_missing or not self.complete
             else self.allocated_observed,
-            observed_allocated_bytes=self.allocated_observed,
+            observed_allocated_bytes=self.allocated_observed if measured else None,
             files_without_allocation=self.allocation_missing,
             objects_without_birth_time=self.birth_missing,
-            age_oldest_first=self.age_bins or None,
-            files_before_cutoff=self.before_count if self.has_cutoff else None,
-            bytes_before_cutoff=self.before_bytes if self.has_cutoff else None,
+            age_oldest_first=(self.age_bins or None) if measured else None,
+            files_before_cutoff=self.before_count if self.has_cutoff and measured else None,
+            bytes_before_cutoff=self.before_bytes if self.has_cutoff and measured else None,
             oldest_mtime_ns=self.oldest,
             oldest_birth_ns=self.oldest_birth,
             newest_birth_ns=self.newest_birth,
@@ -268,11 +316,25 @@ class Frame:
             excluded=self.skipped,
             coverage="complete" if self.complete else "partial",
             confirmed_empty=self.complete and self.entries == 0,
-            empty_directories=self.empty_dirs,
-            no_regular_file_directories=self.no_file_dirs,
+            empty_directories=self.empty_dirs if measured else None,
+            no_regular_file_directories=self.no_file_dirs if measured else None,
             observed_start=self.observed_start,
             observed_end=utc_now().isoformat(),
         )
+        if self.largest_file is not None:
+            row["largest_file" if self.depth else "largest_direct_file"] = self.largest_file
+        if self.size_bins is not None:
+            prefix = "" if self.depth else "direct_"
+            row[prefix + "size_bins"] = self.size_bins if measured else None
+            row[prefix + "type_counts"] = dict(self.type_counts) if measured else None
+            row[prefix + "type_bytes"] = dict(self.type_bytes) if measured else None
+        if self.direct_age_bins is not None:
+            row["direct_age_oldest_first"] = self.direct_age_bins if measured else None
+        if self.compatibility_affected is not None:
+            row["compatibility_affected_objects"], row["compatibility_affected_bytes"] = (
+                self.compatibility_affected
+            )
+        return row
 
 
 def mounted_volume(path, st):
@@ -302,7 +364,6 @@ class NativeFS:
     def navigation_stat(self, root, anchor):
         base, base_key, target_key, authorized = anchor
         relative = Path(root).relative_to(base)
-        changed = getattr(errno, "ESTALE", errno.EIO)
 
         def check(st, key=None, volume=None):
             if (
@@ -311,7 +372,7 @@ class NativeFS:
                 or key
                 and tuple(key) != (st.st_dev, st.st_ino)
             ):
-                raise OSError(changed, "Navigation directory changed")
+                raise directory_changed("Navigation directory changed")
             return st
 
         def check_boundary(prefix, boundary, st, volume=None):
@@ -320,7 +381,7 @@ class NativeFS:
                 raise OSError(errno.EXDEV, "Navigation encountered a different mount boundary")
             if approved:
                 if approved.get("volume") != volume:
-                    raise OSError(changed, "Mounted volume changed")
+                    raise directory_changed("Mounted volume changed")
                 check(st, approved["object_key"], volume)
 
         if not self.anchored:
@@ -435,14 +496,22 @@ class NativeFS:
                 )
             )
             frame.fd = fd
-            actual = os.fstat(fd)
-            if (st.st_dev, st.st_ino) != (actual.st_dev, actual.st_ino):
-                raise OSError(getattr(errno, "ESTALE", errno.EIO), "Directory changed")
+            try:
+                actual = os.fstat(fd)
+                if (st.st_dev, st.st_ino) != (actual.st_dev, actual.st_ino):
+                    raise directory_changed("Directory changed")
+            except OSError as exc:
+                exc.operation = "identity validation"
+                raise
             return os.scandir(fd)
-        actual = os.lstat(absolute)
+        try:
+            actual = os.lstat(absolute)
+        except OSError as exc:
+            exc.operation = "identity validation"
+            raise
         if parent is None and self._root_volume:
             if mounted_volume(absolute, actual) != self._root_volume:
-                raise OSError(getattr(errno, "ESTALE", errno.EIO), "Mounted volume changed")
+                raise directory_changed("Mounted volume changed")
             actual = os.stat(absolute)
         # Windows DirEntry may report zero IDs when enumeration metadata has no
         # file index. Never treat that as a reliable identity or volume mismatch.
@@ -454,7 +523,7 @@ class NativeFS:
             or getattr(actual, "st_file_attributes", 0) & 0x400
             or changed
         ):
-            raise OSError(getattr(errno, "ESTALE", errno.EIO), "Directory changed")
+            raise directory_changed("Directory changed")
         if actual.st_ino:
             frame.object_key = (actual.st_dev, actual.st_ino)
         return os.scandir(absolute)
@@ -469,11 +538,22 @@ class NativeFS:
         return entry.stat(follow_symlinks=False)
 
 
-def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=None, *, reference=None):
+def scan(
+    request,
+    checkpoint=lambda: None,
+    progress=lambda snapshot: None,
+    fs=None,
+    *,
+    reference=None,
+    result_id=None,
+    recover=None,
+    branch_consumer=None,
+):
     fs = fs or NativeFS()
     reference = reference or utc_now()
     now_ns = timestamp_ns(reference)
     clock = time.monotonic()
+    result_id = result_id or str(uuid4())
     criteria = request.criteria(reference)
     retained = Bounded(request.max_nodes - 1, request.max_path_bytes // 2)
     biggest = Bounded(request.largest_files, request.max_path_bytes // 4)
@@ -481,6 +561,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
     pool = request.max_path_bytes // 8
     mount_rows = Bounded(min(request.max_nodes, 1024), min(pool, 128 << 10))
     reasons, exclusions, counters = Counter(), Counter(), Counter()
+    diagnostics = Diagnostics(request, clock, counters, reason)
     shapes = (
         request.distribution
         or request.profile in ("detailed", "lifecycle", "inactivity")
@@ -512,6 +593,8 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
     terminal = None
     eligible_nodes = 0
     ext = {}
+    recent_branches = []
+    branch_sample_bytes = 0
     boundaries, boundary_method, access_type = set(), "device_only", "unknown"
     navigation = request.navigation_anchor
     exclude_prefix = ""
@@ -533,7 +616,84 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             file_rate=counters["files"] / elapsed if elapsed else None,
         )
 
-    def enter(rel, st, depth, parent=None, name=None):
+    def recovery_snapshot():
+        # A partial root contains only committed reductions and the active stack.
+        # Capture no inventory, optional ranking heaps or file paths.
+        root = stack[0]
+        summary = root.row()
+        summary.pop("largest_direct_file", None)
+        observed = root.measured
+        summary.update(coverage="partial", direct_complete=False, confirmed_empty=False)
+        for key in ("logical_bytes", "files", "directories"):
+            summary[key] = counters[key] if observed else None
+        summary["allocated_bytes"] = None
+        summary["errors"] = sum(reasons.values())
+        for field, attr, operation in (
+            ("newest_file_mtime_ns", "newest_file", max),
+            ("newest_directory_mtime_ns", "newest_dir", max),
+            ("oldest_mtime_ns", "oldest", min),
+            ("oldest_birth_ns", "oldest_birth", min),
+            ("newest_birth_ns", "newest_birth", max),
+        ):
+            values = [getattr(f, attr) for f in stack if getattr(f, attr) is not None]
+            summary[field] = operation(values) if values else None
+        summary["newest_mtime_ns"] = extreme(
+            summary["newest_file_mtime_ns"], summary["newest_directory_mtime_ns"], max
+        )
+        summary["future_mtimes"] = sum(f.future_files + f.future_dirs for f in stack)
+        for key in (
+            "age_oldest_first",
+            "size_bins",
+            "type_counts",
+            "type_bytes",
+            "files_before_cutoff",
+            "bytes_before_cutoff",
+            "oldest_access_ns",
+            "newest_access_ns",
+        ):
+            summary[key] = None
+        for key, attr in (
+            ("files_without_allocation", "allocation_missing"),
+            ("objects_without_birth_time", "birth_missing"),
+            ("missing_file_mtimes", "file_unknown"),
+            ("missing_directory_mtimes", "dir_unknown"),
+            ("observed_allocated_bytes", "allocated_observed"),
+            ("empty_directories", "empty_dirs"),
+            ("no_regular_file_directories", "no_file_dirs"),
+            ("excluded", "skipped"),
+        ):
+            summary[key] = sum(getattr(f, attr) for f in stack) if observed else None
+        # The recovery channel has a separate small sample cap.
+        recover(
+            dict(
+                result_id=result_id,
+                ended=summary["observed_end"],
+                summary=summary,
+                nodes=recent_branches,
+                reasons=dict(reasons),
+                exclusions=dict(exclusions),
+                counters=dict(counters),
+                retries=diagnostics.retries,
+                optional_errors=dict(diagnostics.optional),
+                storage_protocol=getattr(fs, "protocol", "unknown"),
+                access_type=access_type,
+                filesystems=boundary_method,
+                diagnostics=diagnostics.rows[:2],
+                diagnostic_total=diagnostics.total,
+                progress=snapshot(),
+            )
+        )
+
+    def enter(
+        rel,
+        st,
+        depth,
+        parent=None,
+        name=None,
+        ownership=None,
+        metadata_failed=False,
+        compatibility_start=None,
+    ):
         frame = Frame(
             rel,
             st,
@@ -543,12 +703,23 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             len(age) if shapes else 0,
         )
         frame.has_cutoff = criteria["cutoff_ns"] is not None
+        frame.compatibility_start = compatibility_start
+        if ownership:
+            frame.owner, frame.group = ownership.get("owner"), ownership.get("group")
         frame.future_dirs = int(frame.dir_time is not None and frame.dir_time > now_ns)
         stack.append(frame)
+        if metadata_failed:
+            frame.complete = False
+            frame.errors = 1
+            return
         if len(stack) > request.max_frames or (
             parent and sum(len(os.fsencode(f.rel)) for f in stack) > request.max_path_bytes
         ):
             reasons["RESOURCE_LIMIT"] += 1
+            diagnostics.record(
+                rel, "directory", "directory open", OSError(errno.EMFILE, "Frame or path budget reached")
+            )
+            frame.errors += 1
             frame.complete = False
             return
         if request.traversal_depth is not None and depth >= request.traversal_depth:
@@ -558,17 +729,39 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             return
         try:
             absolute = os.path.join(request.root, rel.replace("/", os.sep)) if depth else request.root
-            frame.iterator = fs.open(frame, absolute, parent, name, st)
+            try:
+                frame.iterator = fs.open(frame, absolute, parent, name, st)
+            except OSError as exc:
+
+                def reopen():
+                    # A failed identity check or scandir may already own a descriptor.
+                    fs.close(frame)
+                    frame.fd = frame.iterator = None
+                    return fs.open(frame, absolute, parent, name, st)
+
+                frame.iterator = diagnostics.retry(
+                    exc, rel, "directory", "directory open", reopen, checkpoint
+                )
         except OSError as exc:
             reasons[reason(exc)] += 1
             frame.complete = False
+            frame.errors += 1
 
     def finish_frame():
-        nonlocal eligible_nodes, terminal
+        nonlocal eligible_nodes, terminal, branch_sample_bytes
         f = stack.pop()
-        fs.close(f)
+        try:
+            fs.close(f)
+        except OSError as exc:
+            diagnostics.record(f.rel, "directory", "directory close", exc)
+            reasons[reason(exc)] += 1
+            f.complete = False
+            f.errors += 1
         if feature:
-            feature.leave(f.rel, f.complete, f.logical_bytes)
+            feature.leave(f.rel, f.complete, f.logical_bytes if f.measured else None)
+            if f.compatibility_start is not None:
+                affected, size = f.compatibility_start
+                f.compatibility_affected = feature.paths.affected - affected, feature.paths.bytes - size
         f.assess(criteria)
         if stack:
             if shapes:
@@ -580,30 +773,67 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                 ] += 1
             if f.depth <= request.aggregation_depth:
                 eligible_nodes += 1
-                retained.add(f.row(), (-f.depth, f.logical_bytes))
+                row = f.row()
+                cost = len(os.fsencode(f.rel))
+                if f.type_counts:
+                    cost += sum(64 + len(key) * 4 for key in f.type_counts)
+                if f.largest_file and f.largest_file.get("path"):
+                    cost += len(os.fsencode(f.largest_file["path"]))
+                retained.add(row, (-f.depth, row["logical_bytes"] is not None, f.logical_bytes), cost)
             stack[-1].merge(f)
-            if f.depth == 1 and f.complete:
-                counters["completed_branches"] += 1
+            if f.depth == 1:
+                if f.complete:
+                    counters["completed_branches"] += 1
+                if branch_consumer is not None:
+                    # The complete-directory stream never needs an individual file record.
+                    branch_consumer({k: v for k, v in row.items() if k != "largest_file"})
+                if recover and len(recent_branches) < 8 and branch_sample_bytes < 16 << 10:
+                    sample = {k: v for k, v in row.items() if k != "largest_file"}
+                    cost = len(json.dumps(sample, ensure_ascii=True))
+                    if branch_sample_bytes + cost <= 16 << 10:
+                        recent_branches.append(sample)
+                        branch_sample_bytes += cost
+                        # The next sibling could block or terminate the worker.
+                        recovery_snapshot()
         else:
             terminal = f
 
     try:
         try:
             checkpoint()
-            st = (
-                fs.navigation_stat(request.root, navigation)
-                if navigation and isinstance(fs, NativeFS)
-                else fs.root_stat(request.root)
-            )
+
+            def read_root():
+                if navigation and isinstance(fs, NativeFS):
+                    return fs.navigation_stat(request.root, navigation)
+                return fs.root_stat(request.root)
+
+            try:
+                st = read_root()
+            except OSError as exc:
+                st = diagnostics.retry(
+                    exc,
+                    ".",
+                    "directory",
+                    "identity validation" if navigation else "root lstat",
+                    read_root,
+                    checkpoint,
+                )
             if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
-                raise OSError(errno.ENOTDIR, "Root must be an ordinary directory")
+                exc = OSError(errno.ENOTDIR, "Root must be an ordinary directory")
+                diagnostics.record(".", "directory", "identity validation", exc)
+                raise exc
             root_device = st.st_dev
             if hasattr(fs, "boundaries"):
-                boundaries, boundary_method, access_type = fs.boundaries(request.root)
+                try:
+                    boundaries, boundary_method, access_type = fs.boundaries(request.root)
+                except OSError as exc:
+                    diagnostics.record(".", "directory", "filesystem boundary validation", exc)
+                    raise
             try:
                 cap = fs.volume(request.root)
-            except OSError:
-                pass
+            except (OSError, ValueError, OverflowError) as exc:
+                diagnostics.optional_failure(".", "directory", "volume metadata", exc)
+            ownership = None
             if (
                 request.compatibility
                 or request.acl
@@ -618,21 +848,35 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                 from .features import Features
 
                 feature = Features(request, criteria)
-                feature.observe(".", request.root, st, "directory")
-            enter(".", st, 0)
+                feature.diagnostic = diagnostics.optional_failure
+                if feature.permissions is not None:
+                    feature.permissions.diagnostic = diagnostics.optional_failure
+                ownership = feature.observe(".", request.root, st, "directory")
+            enter(".", st, 0, ownership=ownership)
             while stack:
                 checkpoint()
                 t = time.monotonic()
                 if t >= next_progress:
                     progress(snapshot())
+                    if recover:
+                        recovery_snapshot()
                     next_progress = t + 0.5
                 f = stack[-1]
                 try:
                     entry = next(f.iterator) if f.iterator is not None else None
                 except StopIteration:
+                    f.enumerated = True
                     entry = None
                 except OSError as exc:
+                    diagnostics.record(
+                        f.rel,
+                        "directory",
+                        "directory enumeration",
+                        exc,
+                        outcome="iterator ended; entries already processed retained",
+                    )
                     reasons[reason(exc)] += 1
+                    f.errors += 1
                     f.complete = f.direct_complete = False
                     entry = None
                 if entry is None:
@@ -644,24 +888,50 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                     fnmatch.fnmatchcase(exclude_prefix + rel, pattern) for pattern in request.excludes
                 ):
                     exclusions["PATTERN"] += 1
+                    f.observed_entry = True
                     f.skipped += 1
                     continue
+                hint = "entry"
                 try:
-                    item = fs.metadata(entry)
+                    try:
+                        item = fs.metadata(entry)
+                    except OSError as exc:
+                        hint = entry_kind(entry)
+                        item = diagnostics.retry(
+                            exc,
+                            rel,
+                            hint,
+                            "entry stat/lstat",
+                            lambda item=entry: fs.metadata(item),
+                            checkpoint,
+                        )
                     counters["metadata_calls"] += 1
                     # Windows enumeration can omit the file index. Only stat candidates
                     # with a staged basename so aliases of the scan root need no special casing.
-                    if (
-                        output_ids
-                        and not item.st_ino
-                        and os.path.normcase(entry.name) in output_names
-                    ):
-                        item = os.lstat(os.path.join(request.root, rel.replace("/", os.sep)))
+                    if output_ids and not item.st_ino and os.path.normcase(entry.name) in output_names:
+                        try:
+                            item = os.lstat(os.path.join(request.root, rel.replace("/", os.sep)))
+                        except OSError as exc:
+                            diagnostics.record(rel, hint, "output identity validation", exc)
+                            raise
                         counters["metadata_calls"] += 1
                 except OSError as exc:
                     reasons[reason(exc)] += 1
-                    f.complete = f.direct_complete = False
+                    f.complete = False
+                    # The directory entry can carry a native type even when lstat failed.
+                    # Use it only to preserve a name, never to traverse without validated metadata.
+                    if hint == "directory":
+                        f.observed_entry = True
+                        f.directories += 1
+                        f.direct_dirs += 1
+                        counters["directories"] += 1
+                        enter(rel, None, f.depth + 1, metadata_failed=True)
+                    else:
+                        if hint == "entry":
+                            f.direct_complete = False
+                        f.errors += 1
                     continue
+                f.observed_entry = True
                 if output_ids and item.st_ino and (item.st_dev, item.st_ino) in output_ids:
                     exclusions["CURRENT_OUTPUT"] += 1
                     continue
@@ -674,7 +944,16 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                 if stat.S_ISLNK(item.st_mode) or attr & 0x400:
                     kind = "link"
                     if getattr(item, "st_reparse_tag", 0) == 0xA0000003:
-                        volume = mounted_volume(os.path.join(request.root, rel), item)
+                        try:
+                            volume = mounted_volume(os.path.join(request.root, rel), item)
+                        except OSError as exc:
+                            diagnostics.record(
+                                rel, "reparse point", "filesystem boundary validation", exc
+                            )
+                            reasons[reason(exc)] += 1
+                            f.complete = False
+                            f.errors += 1
+                            continue
                 elif stat.S_ISDIR(item.st_mode):
                     kind = "directory"
                 elif stat.S_ISREG(item.st_mode):
@@ -691,20 +970,25 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                     if kind == "directory" or volume:
                         f.direct_mounts += 1
                         if f.depth < request.aggregation_depth:
-                            mount_rows.add(
-                                {
-                                    "path": rel,
-                                    "mount_boundary": True,
-                                    "volume": volume,
-                                    "object_key": (item.st_dev, item.st_ino)
-                                    if getattr(item, "st_ino", 0)
-                                    else None,
-                                },
-                                -f.depth,
-                            )
+                            marker = {
+                                "path": rel,
+                                "mount_boundary": True,
+                                "volume": volume,
+                                "object_key": (item.st_dev, item.st_ino) if item.st_ino else None,
+                                "coverage": "excluded (filesystem boundary)",
+                                "errors": 0,
+                                "directory_mtime_ns": ns(item, "st_mtime_ns"),
+                                "directory_birth_ns": ns(item, "st_birthtime_ns"),
+                            }
+                            mount_rows.add(marker, -f.depth)
+                            if f.depth == 0 and branch_consumer is not None:
+                                branch_consumer(marker)
                     continue
+                ownership = compatibility_start = None
                 if feature:
-                    feature.observe(
+                    if feature.paths and kind == "directory" and f.depth == 0:
+                        compatibility_start = feature.paths.affected, feature.paths.bytes
+                    ownership = feature.observe(
                         rel,
                         os.path.join(request.root, rel.replace("/", os.sep)),
                         item,
@@ -715,7 +999,15 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                     f.directories += 1
                     f.direct_dirs += 1
                     counters["directories"] += 1
-                    enter(rel, item, f.depth + 1, f, entry.name)
+                    enter(
+                        rel,
+                        item,
+                        f.depth + 1,
+                        f,
+                        entry.name,
+                        ownership,
+                        compatibility_start=compatibility_start,
+                    )
                 elif kind == "file":
                     size, mtime = item.st_size, ns(item, "st_mtime_ns")
                     f.file(size, mtime)
@@ -742,6 +1034,18 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                     counters["logical_bytes"] += size
                     if request.largest_files:
                         biggest.add(dict(path=rel, logical_bytes=size, mtime_ns=mtime), size)
+                        branch = stack[1] if len(stack) > 1 else f
+                        previous = branch.largest_file
+                        if (
+                            previous is None
+                            or size > previous["logical_bytes"]
+                            or (size == previous["logical_bytes"] and rel < (previous["path"] or ""))
+                        ):
+                            branch.largest_file = dict(
+                                path=rel if request.policy.identifiers else None,
+                                logical_bytes=size,
+                                mtime_ns=mtime,
+                            )
                     if shapes:
                         # Oldest first. Exact calendar boundary belongs to the older age interval.
                         ai = (
@@ -765,14 +1069,17 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                         else:
                             second = mtime // 10**9
                             if second != last_second:
-                                local_month = (
-                                    (
-                                        datetime(1970, 1, 1, tzinfo=timezone.utc)
-                                        + timedelta(seconds=second)
+                                try:
+                                    local_month = (
+                                        (
+                                            datetime(1970, 1, 1, tzinfo=timezone.utc)
+                                            + timedelta(seconds=second)
+                                        )
+                                        .astimezone()
+                                        .strftime("%Y-%m")
                                     )
-                                    .astimezone()
-                                    .strftime("%Y-%m")
-                                )
+                                except ValueError, OverflowError, OSError:
+                                    local_month = "unknown_or_future"
                                 last_second = second
                             local_label = local_month
                         local_year = (
@@ -797,6 +1104,14 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
                         )
                         file_types[category] += 1
                         type_bytes[category] += item.st_size
+                        branch = stack[1] if len(stack) > 1 else f
+                        branch.size_bins[si][0] += 1
+                        branch.size_bins[si][1] += size
+                        branch.type_counts[category] += 1
+                        branch.type_bytes[category] += size
+                        if branch.direct_age_bins is not None:
+                            branch.direct_age_bins[ai][0] += 1
+                            branch.direct_age_bins[ai][1] += size
                         f.oldest_access = extreme(f.oldest_access, ns(item, "st_atime_ns"), min)
                         f.newest_access = extreme(f.newest_access, ns(item, "st_atime_ns"), max)
                 else:
@@ -820,26 +1135,50 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             while stack:
                 stack[-1].complete = stack[-1].direct_complete = False
                 finish_frame()
-        if terminal is None:
+        has_root = terminal is not None
+        if not has_root:
             terminal = Frame(".", None, 0, 0, 0)
             terminal.complete = False
+            terminal.errors = sum(reasons.values())
         summary = terminal.row()
+        if status == "failed" and not has_root:
+            summary["coverage"] = "unknown"
         if feature:
+            feature.logical_bytes = summary["logical_bytes"]
             ext = feature.finish(summary["coverage"])
     finally:
         if isinstance(fs, NativeFS):
-            fs.close_navigation()
+            try:
+                fs.close_navigation()
+            except OSError as exc:
+                diagnostics.optional_failure(".", "directory", "navigation handle close", exc)
         if feature:
             feature.close()
 
+    output_status = {}
+    if feature and feature.output_error:
+        # A writer failure must neither discard measured siblings nor publish its partial
+        # stream. Keep coverage of the storage measurement independently inspectable.
+        output_status.update(output_error=feature.output_error, storage_coverage=summary["coverage"])
+        ext.pop("sink", None)
+        if status != "cancelled":
+            status = "failed"
+        summary["coverage"] = "partial" if has_root else "unknown"
+        reasons["OUTPUT_FAILED"] += 1
+        summary["errors"] += 1
     nodes = [summary] + retained.rows()
     candidates = terminal.details.rows()
     first = sum(r["path"] != "." and "/" not in r["path"] for r in nodes)
+    measurements = snapshot()
+    for field in ("files", "directories", "logical_bytes"):
+        measurements[field] = summary[field]
+    if summary["files"] is None:
+        measurements["file_rate"] = None
     return dict(
         schema_version=1,
         job_id=request.job_id,
         generation=request.generation,
-        result_id=str(uuid4()),
+        result_id=result_id,
         revision=1,
         policy=request.policy.as_dict(),
         policy_id=request.policy.id,
@@ -879,11 +1218,16 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         source_scopes=list(request.source_scopes or (request.root,)),
         status=status,
         coverage=summary["coverage"],
+        usable_observation=has_root and (status == "completed" or terminal.measured),
         reasons=dict(reasons),
+        diagnostics=diagnostics.rows,
+        diagnostics_omitted=diagnostics.total - len(diagnostics.rows),
+        retries=diagnostics.retries,
+        optional_errors=dict(diagnostics.optional),
         exclusions=dict(exclusions),
         started=reference.isoformat(),
         ended=utc_now().isoformat(),
-        **snapshot(),
+        **measurements,
         summary=summary,
         nodes=nodes,
         mounts=mount_rows.rows(),
@@ -917,6 +1261,7 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
             listing=bool((request.sink or {}).get("listing")),
         ),
         extensions=ext,
+        **output_status,
         counters=dict(counters),
         timestamp_provenance=dict(
             mtime="stat modification time, signed Unix nanoseconds UTC; includes directory objects",
@@ -941,7 +1286,9 @@ def scan(request, checkpoint=lambda: None, progress=lambda snapshot: None, fs=No
         else None,
         detail=dict(
             nodes_omitted=eligible_nodes + 1 - len(nodes),
-            first_level_omitted=summary["direct_directories"] - first,
+            first_level_omitted=terminal.direct_dirs - first
+            if summary["direct_directories"] is not None
+            else None,
             candidates_omitted=terminal.candidate_count - len(candidates),
             candidate_ranking="sample" if terminal.details.byte_capped else "largest",
             largest_file_ranking="sample" if biggest.byte_capped else "largest",
