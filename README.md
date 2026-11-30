@@ -23,9 +23,12 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 
 ## Screenshots
 
-![Permissions and identity view with a paged directory permissions table](docs/examples/permission-table.png)
+![Permissions and identity view with a paged table of directories and files](docs/examples/permission-table.png)
 
-*This permissions view uses a synthetic tree and simulated identities. The [example gallery](docs/examples/) includes additional GUI views and sample reports.*
+*This permissions view uses a synthetic tree and simulated identities. The operating guide illustrates [first-level lifecycle analysis](docs/guide.md#branch-lifecycle-and-complete-directory-exports), [error details](docs/guide.md#scan-coverage-and-error-details) and [report configuration](docs/guide.md#file-listing-and-report-export).*
+
+- **Findings and files** · [Statistics selection](docs/examples/findings.png), [longest file paths](docs/examples/paths.png), [custom compatibility rules](docs/examples/custom.png), [file listing](docs/examples/listing.png), [modification-month drill-down](docs/examples/distribution.png).
+- **Permissions and identity** · [Owners](docs/examples/owners.png), [groups](docs/examples/groups.png), [native UID/GID columns](docs/examples/permission-identifiers.png), [POSIX ACL detail](docs/examples/permissions.png), [account status](docs/examples/account-status.png).
 
 ## Reporting and decision support
 
@@ -82,7 +85,7 @@ The source-only ZIP relies on the Python runtime and libraries in your environme
 
 Offline HTML reports were exercised locally on Linux in Chromium using synthetic data. The complete platform and provider evidence is in the [acceptance record](docs/acceptance.md#platform-acceptance).
 
-**Known limits.** Partial coverage can leave file counts and sizes incomplete. A wholly unreadable directory has unavailable content totals. A partially read branch shows its observed subtotal and coverage. Open **Error details** to inspect sampled native failures and retries. The original scan and a focused branch scan can have different observation intervals and coverage. Logical bytes do not establish how much physical space would be reclaimed.
+**Known limits.** Partial coverage can leave file counts and sizes incomplete. A wholly unreadable directory has unavailable content totals. A partially read branch shows its observed subtotal and coverage. Open **Error details…** to inspect sampled native failures and retries. The original scan and a focused branch scan can have different observation intervals and coverage. Logical bytes do not establish how much physical space would be reclaimed.
 
 ## Privacy and safety
 

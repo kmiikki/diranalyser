@@ -78,6 +78,8 @@ FILES = (
             "summary.json",
             "manifest.json",
             "storage.png",
+            "lifecycle.png",
+            "error-details.png",
             "findings.png",
             "reports.png",
             "listing.png",
@@ -89,7 +91,6 @@ FILES = (
             "permissions.png",
             "permission-table.png",
             "permission-identifiers.png",
-            "unresolved.png",
             "account-status.png",
         )
     ),

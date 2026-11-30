@@ -289,22 +289,28 @@ class BetaPresentation(unittest.TestCase):
         dialog.show()
         browser = dialog.browser
         doc = browser.document()
-        url = gui.C.QUrl("examples/storage.png")
-        original = browser.images[url]
-        self.assertEqual(original.width(), 2660)
+        urls = [
+            gui.C.QUrl(f"examples/{name}.png")
+            for name in ("storage", "lifecycle", "error-details", "reports")
+        ]
+        self.assertEqual(browser.images[urls[0]].width(), 2660)
 
         for window_width in (800, 540, 800):
             dialog.resize(window_width, 660)
             self.app.processEvents()
             self.app.processEvents()
-            rendered = doc.resource(gui.G.QTextDocument.ResourceType.ImageResource, url)
-            self.assertEqual(rendered.devicePixelRatio(), browser.devicePixelRatioF())
-            self.assertLessEqual(rendered.width(), original.width())
-            width = min(
-                browser.viewport().width() - 2 * doc.documentMargin(),
-                original.width() / rendered.devicePixelRatio(),
-            )
-            self.assertAlmostEqual(rendered.width() / rendered.devicePixelRatio(), width, delta=1)
-            self.assertAlmostEqual(
-                rendered.width() / rendered.height(), original.width() / original.height(), delta=0.01
-            )
+            for url in urls:
+                original = browser.images[url]
+                rendered = doc.resource(gui.G.QTextDocument.ResourceType.ImageResource, url)
+                self.assertEqual(rendered.devicePixelRatio(), browser.devicePixelRatioF())
+                self.assertLessEqual(rendered.width(), original.width())
+                width = min(
+                    browser.viewport().width() - 2 * doc.documentMargin(),
+                    original.width() / rendered.devicePixelRatio(),
+                )
+                self.assertAlmostEqual(rendered.width() / rendered.devicePixelRatio(), width, delta=1)
+                self.assertAlmostEqual(
+                    rendered.width() / rendered.height(),
+                    original.width() / original.height(),
+                    delta=0.01,
+                )

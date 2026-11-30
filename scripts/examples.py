@@ -1,7 +1,7 @@
 """Regenerate the public examples from a disposable Linux fixture with simulated identities."""
 
 import argparse
-import json
+import errno
 import os
 import shutil
 import struct
@@ -87,7 +87,14 @@ class FixtureFS(NativeFS):
         return {"total": 1_000_000_000, "free": 400_000_000, "used": 600_000_000}
 
 
-def generate(dest):
+class PartialFixtureFS(NativeFS):
+    def open(self, frame, *args):
+        if frame.rel == "Restricted":
+            raise OSError(errno.EACCES, "Synthetic directory access denied")
+        return super().open(frame, *args)
+
+
+def generate(dest, *, screenshots_only=False):
     from diranalyser_core.bundle import export_bundle
     from diranalyser_core.reports import verify_evidence
     from diranalyser_core.session import Session
@@ -129,7 +136,7 @@ def generate(dest):
         os.utime(root / "Archive", (1483228800, 1483228800))
         policy = Policy.personal()
         settings = Settings(base)
-        settings.values.update(output_directory=str(base), bundle_listing=False)
+        settings.values.update(output_directory=str(base), bundle_listing=False, permission_page_size=10)
         listing = base / "inspection.csv"
         request = ScanRequest(
             str(root),
@@ -155,17 +162,19 @@ def generate(dest):
         while (result := job.poll()) is None:
             time.sleep(0.02)
         assert result["coverage"] == "complete" and result["summary"]["files"] == 43
-        manifest = export_bundle(
-            result,
-            base,
-            policy=policy,
-            preferences=settings.values,
-            identified=True,
-            moment=datetime.now(timezone.utc),
-        )
-        verify_evidence(manifest)
-        for path in manifest.parent.iterdir():
-            shutil.copyfile(path, dest / path.name)
+        if not screenshots_only:
+            manifest = export_bundle(
+                result,
+                base,
+                policy=policy,
+                preferences=settings.values,
+                identified=True,
+                moment=datetime.now(timezone.utc),
+            )
+            if not verify_evidence(manifest):
+                raise ValueError("Synthetic example bundle failed verification")
+            for path in manifest.parent.iterdir():
+                shutil.copyfile(path, dest / path.name)
         win = gui.Window(policy, settings, str(root))
         win.session = Session(request)
         assert win.session.integrate(result)
@@ -188,9 +197,11 @@ def generate(dest):
             screenshot = widget.grab()
             assert screenshot.save(str(dest / (name + ".png")), "PNG")
 
-        def modal(action, name):
+        def modal(action, name, size=None):
             def capture():
                 dialog = app.activeModalWidget()
+                if size:
+                    dialog.resize(*size)
                 grab(dialog, name)
                 dialog.reject()
 
@@ -199,6 +210,7 @@ def generate(dest):
 
         grab(win, "storage")
         win.tabs.setCurrentIndex(1)
+        win.analysis_scope.setCurrentIndex(win.analysis_scope.findData("normal"))
         win.find_view.setCurrentText("Longest file paths")
         grab(win, "paths")
         modal(win.select_analyses, "findings")
@@ -222,11 +234,9 @@ def generate(dest):
             "Modification month · February 2024",
         )
         win.find_view.setCurrentText("Permissions and identity")
-        for name in ("Owners", "Groups", "Account status", "Unresolved identities"):
+        for name in ("Owners", "Groups", "Account status"):
             win.permission_view.setCurrentText(name)
-            grab(
-                win, "unresolved" if name == "Unresolved identities" else name.lower().replace(" ", "-")
-            )
+            grab(win, name.lower().replace(" ", "-"))
         win.permission_view.setCurrentText("Permissions")
         grab(win, "permission-table")
         from diranalyser_core.permission_display import layout
@@ -238,8 +248,53 @@ def generate(dest):
         settings.values["permission_columns"] = {}
         win.show_findings()
         modal(lambda: win.finding_detail("."), "permissions")
-        win.tabs.setCurrentIndex(2)
-        win.export_done(("bundle", manifest, json.loads(manifest.read_bytes())), "")
+        win.close()
+
+        lifecycle = base / "Synthetic lifecycle"
+        for folder in ("Active/Nested", "Archive/Nested", "Empty", "Restricted"):
+            (lifecycle / folder).mkdir(parents=True)
+        for branch, changed, length in (
+            ("Active", 1717243200, 3_790_000),
+            ("Archive", 1559390400, 180_000),
+        ):
+            file = lifecycle / branch / "Nested" / "sample.bin"
+            with file.open("wb") as stream:
+                stream.truncate(length)
+            os.utime(file, (changed, changed))
+        for folder in lifecycle.glob("**/*"):
+            if folder.is_dir():
+                os.utime(folder, (1451649600, 1451649600))
+        lifecycle_request = ScanRequest(str(lifecycle), policy=policy)
+        job = ScanJob(lifecycle_request, fs=PartialFixtureFS()).start()
+        while (result := job.poll()) is None:
+            time.sleep(0.02)
+        assert result["coverage"] == "partial" and result["summary"]["files"] == 2
+        win = gui.Window(policy, settings, str(lifecycle))
+        win.session = Session(lifecycle_request)
+        assert win.session.integrate(result)
+        win.last = win.last_attempt = result
+        win.resize(1330, 850)
+        win.show()
+        win.redraw()
+        win.tabs.setCurrentIndex(1)
+        win.analysis_scope.setCurrentIndex(win.analysis_scope.findData("first-level"))
+        win.find_view.setCurrentText("Directory modification times")
+        win.lifecycle_fields = (
+            "path",
+            "logical_bytes",
+            "newest_mtime_ns",
+            "newest_birth_ns",
+            "coverage",
+            "directory_mtime_ns",
+        )
+        win.show_findings()
+        assert win.find_table.rowCount() == 4
+        grab(win, "lifecycle")
+        modal(win.error_details, "error-details", (780, 575))
+        win.current_analysis_export()
+        win.exp_profile.setCurrentText("Standard Report")
+        win.fmt.setCurrentText("pdf")
+        win.resize(1330, 1050)
         grab(win, "reports")
         win.close()
 
@@ -247,7 +302,9 @@ def generate(dest):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="Existing empty staging directory")
-    destination = parser.parse_args().destination
+    parser.add_argument("--screenshots-only", action="store_true", help="Skip the sample report bundle")
+    args = parser.parse_args()
+    destination = args.destination
     if not destination.is_dir() or any(destination.iterdir()):
         parser.error("Use an empty staging directory")
-    generate(destination)
+    generate(destination, screenshots_only=args.screenshots_only)
