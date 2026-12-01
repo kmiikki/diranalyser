@@ -208,7 +208,6 @@ def generate(dest, *, screenshots_only=False):
             gui.C.QTimer.singleShot(100, capture)
             action()
 
-        grab(win, "storage")
         win.tabs.setCurrentIndex(1)
         win.analysis_scope.setCurrentIndex(win.analysis_scope.findData("normal"))
         win.find_view.setCurrentText("Longest file paths")
@@ -264,11 +263,13 @@ def generate(dest, *, screenshots_only=False):
         for folder in lifecycle.glob("**/*"):
             if folder.is_dir():
                 os.utime(folder, (1451649600, 1451649600))
+        (lifecycle / "overview.txt").write_text("Synthetic direct file\n")
         lifecycle_request = ScanRequest(str(lifecycle), policy=policy)
         job = ScanJob(lifecycle_request, fs=PartialFixtureFS()).start()
         while (result := job.poll()) is None:
             time.sleep(0.02)
-        assert result["coverage"] == "partial" and result["summary"]["files"] == 2
+        assert result["coverage"] == "partial" and result["summary"]["files"] == 3
+        assert result["summary"]["direct_file_coverage"] == "complete"
         win = gui.Window(policy, settings, str(lifecycle))
         win.session = Session(lifecycle_request)
         assert win.session.integrate(result)
@@ -276,6 +277,7 @@ def generate(dest, *, screenshots_only=False):
         win.resize(1330, 850)
         win.show()
         win.redraw()
+        grab(win, "storage")
         win.tabs.setCurrentIndex(1)
         win.analysis_scope.setCurrentIndex(win.analysis_scope.findData("first-level"))
         win.find_view.setCurrentText("Directory modification times")

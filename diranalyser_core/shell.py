@@ -92,12 +92,14 @@ class Browser:
                 and not self.settings.values["pseudonymise"]
                 else f"Item {i}"
             )
-            if row.get("mount_boundary"):
+            if row["bytes"] is None:
                 print(f"{i:4}  {name}  N/A  ·  {printable(row['coverage'])}")
             else:
                 share = row["bytes"] / total if total else 0
+                coverage = f"  ·  {row['coverage']} coverage" if row["key"] == "\0files" else ""
                 print(
-                    f"{i:4}  {name}  {size(row['bytes'], display_unit(self.settings))}  {share:6.1%}  {'#' * round(share * 20)}"
+                    f"{i:4}  {name}  {size(row['bytes'], display_unit(self.settings))}  "
+                    f"{share:6.1%}  {'#' * round(share * 20)}{coverage}"
                 )
 
     def navigate(self, key):
@@ -111,14 +113,15 @@ class Browser:
                 print("Identified file inspection restricted.")
                 return
             from .fileview import filtered, page, retained_rows
+            from .report_renderer import count_label
 
             result = self.session.latest(self.path)
             rows, count, _ = page(
                 filtered(retained_rows(result, self.policy), Path(self.session.base.root, self.path))
             )
             for name, n, *_ in rows:
-                print(printable(name), n, "bytes")
-            print(f"{len(rows)} of {count} files")
+                print(printable(name), count_label(n, "byte"))
+            print(f"{len(rows)} of {count_label(count, 'file')}")
             return
         if key == self.path:
             self.listing()

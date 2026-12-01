@@ -537,6 +537,7 @@ def size(value, system="SI"):
 
 
 def wait_job(request, quiet=True, *, branch_consumer=None):
+    from .report_renderer import count_label
     from .supervisor import ScanJob
 
     job = ScanJob(request, branch_consumer=branch_consumer) if branch_consumer else ScanJob(request)
@@ -551,7 +552,8 @@ def wait_job(request, quiet=True, *, branch_consumer=None):
             progress = job.progress
             if not quiet and progress and progress != prev:
                 print(
-                    f"{job.state}  {progress.get('files', 0):,} files  {progress.get('directories', 0):,} directories",
+                    f"{job.state}  {count_label(progress.get('files', 0), 'file')}  "
+                    f"{count_label(progress.get('directories', 0), 'directory', 'directories')}",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -571,16 +573,20 @@ def printable(text):
 
 
 def summary(result, system="SI"):
+    from .report_renderer import count_label
+
     s = result["summary"]
 
-    def count(value):
-        return "N/A" if value is None else f"{value:,}{observed}"
+    def count(value, singular, plural=None):
+        prefix = "observed " if value is not None and observed else ""
+        return count_label(value, prefix + singular, prefix + (plural or singular + "s"))
 
     observed = " observed" if result["coverage"] != "complete" else ""
     logical = size(s["logical_bytes"], system) + (observed if s["logical_bytes"] is not None else "")
     return (
         f"{str(result['status']).title()} | {result['coverage']} coverage\n"
-        f"{logical} logical  |  {count(s['files'])} files  |  {count(s['directories'])} descendant directories\n"
+        f"{logical} logical  |  {count(s['files'], 'file')}  |  "
+        f"{count(s['directories'], 'descendant directory', 'descendant directories')}\n"
         f"Inactivity candidates: {result['candidate_count'] if result.get('criteria', {}).get('cutoff') else 'not assessed'}  |  "
         f"Errors and limitations: {json.dumps(result.get('reasons', {}), ensure_ascii=True)}"
     )
@@ -824,10 +830,10 @@ def main(argv=None):
             from .presentation import batch_findings
 
             if analysis is not None:
-                from .report_renderer import local_time
+                from .report_renderer import count_label, local_time
 
                 print(
-                    f"{analysis['analysis']} | {analysis['scope']} | {analysis['retained_rows']} retained rows"
+                    f"{analysis['analysis']} | {analysis['scope']} | {count_label(analysis['retained_rows'], 'retained row')}"
                 )
                 print(
                     "Directory | Logical size | Files | Descendant directories | Latest modification (local) | "

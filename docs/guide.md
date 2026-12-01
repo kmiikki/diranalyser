@@ -1,6 +1,6 @@
 # Operating guide
 
-Diranalyser 0.9.8 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
+Diranalyser 0.9.9 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Scan coverage and error details](#scan-coverage-and-error-details)
@@ -28,6 +28,8 @@ Quick mode counts regular file entries by logical bytes, including direct files 
 ## Scan coverage and error details
 
 A completed scan can have partial coverage. Counts and bytes in a partial branch describe what the scanner observed. A measured empty branch has zero bytes and zero files. If its contents could not be examined, its totals are unavailable (N/A). Its name, own timestamp and any accessible permission evidence remain usable. Intentional scope exclusions have separate counters. An interrupted or failed scan can also have useful data. A provisional worker checkpoint carries the interval and branch sample actually received.
+
+**Files in current directory** covers only regular files directly under the selected directory. If those files were enumerated and measured successfully, the row can show **complete** even when a descendant branch is unreadable. A failure while enumerating the selected directory or reading an immediate file can leave the direct subtotal partial. In reports saved before v0.9.9, a partial scan without separate direct coverage is shown as unknown when regenerated.
 
 Use **Error details…** for the selected observation or latest attempt. It shows a bounded session-only sample with native operation, exception, errno/WinError, progress, time and retry outcome where available. Select **Copy details** when needed. A single Windows error 59 can be followed by access denied. The CLI option `--error-details` writes diagnostic JSON lines to stderr and keeps the normal JSON result on stdout. Pseudonymisation suppresses identifying fields.
 
@@ -72,6 +74,8 @@ The **Linear** scale starts at zero. **Log** uses base 10. Its major gridlines m
 In Compact, the largest positive value in the selected Top N sets the right edge on both scales. For example, an axis can end at 303 while the last labelled tick is 300. On the Log scale the upper decade may be partial, with decade intervals still evenly spaced. The largest bars show their values above the bars. Logical-size labels follow the selected SI, IEC or explicit unit. Hover for exact bytes. All-zero and unavailable measurements use a reference scale and have no bar. The side-label Horizontal layout and Vertical use rounded bounds.
 
 ![Storage table and chart from a synthetic demonstration](examples/storage.png)
+
+Storage and Findings size numerical columns to fit their values. Drag a column header divider to change its width for the session. Scroll horizontally to see additional columns.
 
 ## Batch CLI
 
@@ -166,4 +170,4 @@ For upgrades, extract into a clean directory and verify the published checksum a
 
 ## Platform testing
 
-Physical v0.9.7 testing established Windows local and UNC scans, ordinary Windows name resolution and native DACL collection. For v0.9.8 the known inaccessible SMB directory, server-mapped UNIX identities and desktop behavior still require the focused site acceptance checks. Raspberry Pi, LDAP and enforced server quotas have separate gates. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.
+Physical v0.9.7 testing established Windows local and UNC scans, ordinary Windows name resolution and native DACL collection. Physical v0.9.8 testing identified the direct file coverage, column width and count-label issues corrected in v0.9.9. The corrected build and server-mapped UNIX identities still require focused site checks. Raspberry Pi, LDAP and enforced server quotas have separate gates. The [acceptance record](acceptance.md#platform-acceptance) distinguishes synthetic tests and rule simulations from native acceptance.

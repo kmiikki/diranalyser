@@ -79,6 +79,31 @@ class CoreAcceptance(unittest.TestCase):
     def setUp(self):
         self.request = ScanRequest("synthetic-v098-source")
 
+    def test_direct_file_coverage_is_independent_of_descendants(self):
+        class Tree(EntryFailures):
+            def open(self, frame, *args):
+                if frame.depth:
+                    raise PermissionError(errno.EACCES, "Synthetic unreadable descendant")
+                yield SimpleNamespace(name="direct.bin", info=self.fstat)
+                yield SimpleNamespace(name="branch", info=self.dstat)
+                if self.files == 2:
+                    yield SimpleNamespace(
+                        name="failed.bin",
+                        info=PermissionError(errno.EACCES, "Synthetic file metadata failure"),
+                        is_file=lambda **kwargs: True,
+                    )
+                if self.files == 3:
+                    raise OSError(errno.EIO, "Synthetic enumeration failure")
+
+        for variant, coverage in ((1, "complete"), (2, "partial"), (3, "partial")):
+            with self.subTest(variant=variant):
+                result = scan(self.request, fs=Tree(files=variant))
+                summary = result["summary"]
+                self.assertEqual(result["coverage"], "partial")
+                self.assertEqual(summary["direct_file_coverage"], coverage)
+                self.assertEqual((summary["direct_files"], summary["direct_bytes"]), (1, 7))
+                self.assertEqual(result["nodes"][1]["direct_file_coverage"], "unknown")
+
     def test_win59_then_denied_preserves_directory_and_sibling(self):
         result = scan(
             self.request,

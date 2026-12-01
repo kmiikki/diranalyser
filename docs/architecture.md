@@ -29,6 +29,8 @@ The supervisor accepts generation- and sequence-bound in-memory checkpoint messa
 
 All first-level rows group observations by immediate child of the selected root across the full authorized traversal depth. Ordinary results have existing count/byte limits. An explicit complete directory export can authorize a separate streaming collection if the retained summaries are insufficient. The coordinator stages projected branch summaries in a policy-checked local temporary database outside traversal, bounded to 256 MiB with an approximately 2 MiB page cache. The staging index supports ordered export without retaining all rows in memory. Staging is cleaned on success, cancellation and failure. It contains no individual file inventory. Direct root files contribute to the root total separately.
 
+Each frame records direct file coverage from its own enumeration and metadata reads. A failing child frame changes recursive coverage while the parent's direct file evidence remains independent. A failed stat with a regular file or unknown type can reduce direct coverage. An unfinished enumeration cannot establish complete direct coverage.
+
 Report content, analysis scope, profile, format and bundle membership are independent. Findings can provide its selected projection and observation ID to the exporter. Saved views carry their schema and policy restrictions. The export path works from sealed data and publishes new destinations only.
 
 ## Decisions

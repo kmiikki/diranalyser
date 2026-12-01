@@ -84,7 +84,7 @@ def _basic(selection):
 
 
 def _overview(result, identified, limit):
-    from .report_renderer import local_time
+    from .report_renderer import direct_file_coverage, local_time
 
     summary = result["summary"]
     nodes = sorted(
@@ -105,6 +105,19 @@ def _overview(result, identified, limit):
     ]
     common = {"result_id": result["result_id"], "revision": result["revision"]}
     omitted = result.get("detail", {}).get("first_level_omitted")
+    if summary.get("direct_files"):
+        rows.insert(
+            0,
+            [
+                "Files in current directory",
+                summary["direct_bytes"],
+                summary["direct_files"],
+                0,
+                local_time(summary.get("direct_mtime_ns")),
+                None,
+                direct_file_coverage(summary),
+            ],
+        )
     return [
         {
             **common,
@@ -130,8 +143,8 @@ def _overview(result, identified, limit):
                 "Latest creation in subtree (local)",
                 "Coverage",
             ],
-            "rows": rows,
-            "available_rows": len(nodes),
+            "rows": rows[:limit],
+            "available_rows": len(nodes) + bool(summary.get("direct_files")),
             "identified": identified,
             "note": f"Observed first-level branches. Additional observed names omitted from retention: {omitted if omitted is not None else 'unknown'}. Files directly under the root contribute to the observation totals.",
         },
@@ -331,6 +344,8 @@ def explicit_view(result, selection, profile, policy, source, identified, genera
 
 
 def selection_preview(result, selection, profile):
+    from .report_renderer import count_label
+
     from .reports import ROW_LIMIT
 
     sections = _basic(selection)
@@ -345,10 +360,12 @@ def selection_preview(result, selection, profile):
     for s in sections:
         projected, remaining = _section(s, result, True, result["policy"], ROW_LIMIT[profile], remaining)
         lines.append(
-            f"{s['name']}: {len(projected['rows'])} of {projected['available_rows']} rows. {projected['settings']} {projected['note']}".strip()
+            f"{s['name']}: {len(projected['rows'])} of {count_label(projected['available_rows'], 'row')}. {projected['settings']} {projected['note']}".strip()
         )
         if chart := projected.get("chart"):
-            lines.append(f"Chart: {len(chart['points'])} points shown; {chart['omitted']} omitted.")
+            lines.append(
+                f"Chart: {count_label(len(chart['points']), 'point')} shown; {chart['omitted']} omitted."
+            )
     return "\n".join(lines)
 
 

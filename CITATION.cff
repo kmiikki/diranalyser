@@ -5,6 +5,6 @@ title: "Diranalyser"
 authors:
   - given-names: "Kim"
     family-names: "Miikki"
-version: "0.9.8"
+version: "0.9.9"
 license: "MIT"
 repository-code: "https://github.com/kmiikki/diranalyser"

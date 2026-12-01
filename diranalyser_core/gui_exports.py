@@ -7,7 +7,7 @@ import json
 from .findings import LIFECYCLE_DEFAULT, LIFECYCLE_FIELDS, LIFECYCLE_MODES, scoped_storage
 from .output import filename, report_extension
 from .policy import literal
-from .report_renderer import local_time
+from .report_renderer import count_label, local_time
 
 
 class ObservationActions:
@@ -45,7 +45,7 @@ class ObservationActions:
             "Other observation",
             f"{scope}\n{result['result_id']} · revision {result['revision']}\n"
             f"{local_time(result['started'])} – {local_time(result['ended'])}\n"
-            f"{result['status']} · {result['coverage']} · {result['errors']} errors\n"
+            f"{result['status']} · {result['coverage']} · {count_label(result['errors'], 'error')}\n"
             f"Observed logical size: {size(summary['logical_bytes'], self.unit.currentText())}\n"
             f"Regular files: {summary['files'] if summary['files'] is not None else 'N/A'}\n"
             f"Descendant directories: {summary['directories'] if summary['directories'] is not None else 'N/A'}\n\nDisplay this observation?",
@@ -98,7 +98,7 @@ class ObservationActions:
             lines = [
                 scope,
                 f"{record.get('result_id', 'No observation ID')} · {record['status']} · {record['coverage']}",
-                f"{record.get('errors', 'N/A')} errors · {record.get('diagnostics_omitted', 0)} samples omitted",
+                f"{count_label(record.get('errors'), 'error')} · {count_label(record.get('diagnostics_omitted', 0), 'sample')} omitted",
             ]
             if record.get("failure"):
                 lines.append(literal(record["failure"]) if names else "Worker or request failure.")
@@ -631,7 +631,7 @@ class ObservationActions:
         form.addRow("", button("Choose columns…", choose_columns))
         missing = missing_directory_summaries(result)
         note = label(
-            f"{missing:,} observed directory rows exceed this observation's retention limit. "
+            f"This observation's retention limit omitted {count_label(missing, 'observed directory row')}. "
             "Export requires a separate scan with temporary local directory-summary staging."
             if missing
             else "One row per selected directory. This export uses the retained observation."

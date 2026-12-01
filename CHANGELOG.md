@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.9.9 — Windows and SMB acceptance corrections
+
+- Track direct file coverage separately from recursive directory coverage in Storage, Findings and reports.
+- Size numerical columns to fit their values in Storage and Findings and retain manual widths during the session.
+- Use singular and plural labels consistently in scan status, diagnostics, reports and command-line output.
+
 ## 0.9.8 — Partial observations and directory lifecycle reporting
 
 - Isolate filesystem failures, retain bounded native diagnostics and retry transient errors within a shared budget. Worker recovery identifies the last transferred provisional observation.

@@ -6,11 +6,11 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.8 is a development build. The first GitHub release is planned after practical platform acceptance.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.9 is a development build. The first GitHub release is planned after practical platform acceptance.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
-*Storage view with synthetic data. Compact bars show labels and values above each bar and use the full plot width.*
+*Storage view with synthetic data. The scan has partial coverage, while **Files in current directory** has complete coverage. Compact bars show labels and values above each bar.*
 
 ## Key features
 
@@ -79,7 +79,7 @@ The source-only ZIP relies on the Python runtime and libraries in your environme
 | Platform or environment | Testing status |
 | --- | --- |
 | Linux x86-64 | The v0.9.6 Ubuntu CI run recorded **130 PASS, 2 SKIPPED**. ZIP build and verification passed. The extracted v0.9.6 ZIP passed the Linux desktop smoke test for startup, Quick Scan, Help and About. |
-| Windows and NTFS | Physical v0.9.7 testing established local Windows and UNC scanning, native descriptors and ordinary OS account lookup. The focused v0.9.8 Windows/SMB checklist is in the acceptance record. |
+| Windows and NTFS | Physical v0.9.7 testing established local Windows and UNC scanning, native descriptors and ordinary OS account lookup. Physical v0.9.8 testing identified the display and direct coverage corrections in v0.9.9. See the acceptance record for the site retest. |
 | Raspberry Pi OS (ARM64) | The portable architecture supports a compatible Python environment. Physical Raspberry Pi validation is open. |
 | Institutional storage | Server-aware UNIX SID resolution, real LDAP enrichment and enforced quotas require separate site validation. |
 
@@ -111,7 +111,7 @@ Get the current source from [main](https://github.com/kmiikki/diranalyser/tree/m
 
 ## How to cite
 
-Kim Miikki. *Diranalyser*, development version 0.9.8 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
+Kim Miikki. *Diranalyser*, development version 0.9.9 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
 See the [machine-readable citation](CITATION.cff). Include the Git commit when citing a development build.
 

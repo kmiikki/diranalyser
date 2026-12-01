@@ -27,6 +27,18 @@ def formatted(value):
     return str(value)
 
 
+def count_label(count, singular, plural=None):
+    noun = singular if count == 1 else plural or singular + "s"
+    return f"{count:,} {noun}" if count is not None else f"{noun.capitalize()}: N/A"
+
+
+def direct_file_coverage(record):
+    """Old observations establish direct coverage only when the whole scope was covered."""
+    return record.get(
+        "direct_file_coverage", "complete" if record["coverage"] == "complete" else "unknown"
+    )
+
+
 def human_size(value):
     if value is None:
         return "Unavailable"
@@ -403,7 +415,7 @@ def explicit_sections(view, *, local_timestamps=False):
                 (
                     section["settings"],
                     section["note"],
-                    f"{len(section['rows'])} of {section['available_rows']} rows shown; {section['omitted_rows']} omitted.",
+                    f"{len(section['rows'])} of {count_label(section['available_rows'], 'row')} shown; {section['omitted_rows']} omitted.",
                 ),
             )
         )
@@ -430,7 +442,7 @@ def explicit_sections(view, *, local_timestamps=False):
         if chart := section.get("chart"):
             yield (
                 chart["title"] + " chart",
-                f"{chart['scale']} scale. {chart['omitted']} points omitted.",
+                f"{chart['scale']} scale. {count_label(chart['omitted'], 'point')} omitted.",
                 ("Category", chart["unit"]),
                 chart["points"],
             )
@@ -910,7 +922,7 @@ def pdf_file(v, path):
                     ),
                     (
                         "Population",
-                        f"{v['regular_files']:,} regular files · {v['descendant_directories']:,} descendant directories · {human_size(v['logical_bytes'])}"
+                        f"{count_label(v['regular_files'], 'regular file')} · {count_label(v['descendant_directories'], 'descendant directory', 'descendant directories')} · {human_size(v['logical_bytes'])}"
                         if v["regular_files"] is not None and v["descendant_directories"] is not None
                         else "Unavailable",
                     ),
@@ -1049,7 +1061,7 @@ def pdf_file(v, path):
             story.append(p("No applicable branch observations."))
         summary_metrics = v["additional_findings"]
         if v["profile"] == "executive" and "permissions_objects_checked" in summary_metrics:
-            ownership = f"Native permissions examined on {summary_metrics['permissions_objects_checked']:,} objects."
+            ownership = f"Native permissions examined on {count_label(summary_metrics['permissions_objects_checked'], 'object')}."
             if "permissions_owner_count_retained" in summary_metrics:
                 ownership += f" Retained owners: {summary_metrics['permissions_owner_count_retained']:,}. Retained groups: {summary_metrics['permissions_group_count_retained']:,}."
             for state in ("disabled", "expired", "unresolved"):
@@ -1058,7 +1070,7 @@ def pdf_file(v, path):
                 if distinct is not None:
                     ownership += f" {state.title()} distinct {'principals' if state == 'unresolved' else 'accounts'} observed: {distinct:,}."
                 if key + "_objects" in summary_metrics:
-                    ownership += f" {state.title()} owner findings: {summary_metrics[key + '_objects']:,} objects ({human_size(summary_metrics[key + '_logical_bytes'])})."
+                    ownership += f" {state.title()} owner findings: {count_label(summary_metrics[key + '_objects'], 'object')} ({human_size(summary_metrics[key + '_logical_bytes'])})."
             story.append(p(ownership))
             summary_metrics = {
                 k: val
@@ -1160,7 +1172,7 @@ def pdf_file(v, path):
             ),
             (
                 "Detail",
-                f"{len(v['branches'])} of {v['branch_rows_available']} retained first-level rows shown. Profile cap {v['display_cap']}. "
+                f"{len(v['branches'])} of {count_label(v['branch_rows_available'], 'retained first-level row')} shown. Profile cap {v['display_cap']}. "
                 + ", ".join(k + "=" + str(n) for k, n in v["retained_detail"].items()),
             ),
             (
@@ -1247,7 +1259,7 @@ def pdf_file(v, path):
                             formatted(direct),
                             "—",
                             local_time(v.get("direct_mtime_ns")),
-                            "observed",
+                            direct_file_coverage(v),
                         )
                     )
                 other = (
@@ -1540,8 +1552,8 @@ table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{
 {% if limitations %}<p>{{ limitations }}</p><p>{{ next_steps }}</p>{% endif %}
 <h2>{{ chart_title }}</h2>{% if has_data %}<button id="order" type="button">Reverse chart order</button><div id="chart" role="img" aria-label="{{ chart_title }}"></div>{% else %}<p>No applicable observations.</p>{% endif %}
 {% if criteria %}<h2>Scan criteria</h2><p>{{ criteria }}</p>{% endif %}
-{% if directories %}<table><caption>Directories</caption><tr><th>Relative path</th><th class="numeric">Size</th><th class="numeric">Files</th><th class="numeric">Directories</th><th>Latest modification (local)</th></tr>
-{% for row in directories %}<tr><td>{{ row.label }}</td><td class="numeric">{{ human_size(row.logical_bytes) }}</td><td class="numeric">{{ formatted(row.files) }}</td><td class="numeric">{{ formatted(row.directories) }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td></tr>{% endfor %}</table>{% endif %}
+{% if directories %}<table><caption>Directories and direct files</caption><tr><th>Relative path</th><th class="numeric">Size</th><th class="numeric">Files</th><th class="numeric">Directories</th><th>Latest modification (local)</th><th>Coverage</th></tr>
+{% for row in directories %}<tr><td>{{ row.label }}</td><td class="numeric">{{ human_size(row.logical_bytes) }}</td><td class="numeric">{{ formatted(row.files) }}</td><td class="numeric">{{ formatted(row.directories) }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td><td>{{ row.coverage }}</td></tr>{% endfor %}</table>{% endif %}
 {% macro align(numeric) %}{% if numeric %} class="numeric"{% endif %}{% endmacro %}
 {% for title,columns,records,numeric in permissions %}<table><caption>{{ title }}</caption><thead><tr>{% for col in columns %}<th{{ align(loop.index0 in numeric) }}>{{ col }}</th>{% endfor %}</tr></thead><tbody>{% for row in records %}<tr>{% for cell in row %}<td{{ align(loop.index0 in numeric) }}>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% endfor %}
 <table><caption>Observation record</caption><thead><tr><th>Section</th><th>Field</th><th>Value</th></tr></thead><tbody>
@@ -1570,6 +1582,19 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         if view["profile"] == "executive"
         else view["profile"].title() + " Report"
     )
+    directories = list(view.get("branches", []))
+    totals = view.get("totals", {})
+    if totals.get("direct_files"):
+        directories.append(
+            dict(
+                label="Files in current directory",
+                logical_bytes=totals["direct_bytes"],
+                files=totals["direct_files"],
+                directories=0,
+                newest_mtime_ns=view.get("direct_mtime_ns"),
+                coverage=direct_file_coverage(view),
+            )
+        )
     page = template.render(
         report_title=report_title,
         application_version=view["application_version"],
@@ -1582,7 +1607,7 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         has_data=bool(data),
         height=130 + 31 * min(len(data), 30),
         criteria=criteria_text(view["criteria"]) if "criteria" in view else "",
-        directories=view.get("branches", []),
+        directories=directories,
         human_size=human_size,
         formatted=formatted,
         local_time=local_time,

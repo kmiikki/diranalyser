@@ -3,6 +3,7 @@
 from pathlib import PurePosixPath
 
 from .cli import printable, size
+from .report_renderer import count_label, direct_file_coverage
 
 MOUNT_COVERAGE = "Mount boundary – not scanned"
 
@@ -60,7 +61,7 @@ def storage_rows(node, children):
                 "bytes": node["direct_bytes"],
                 "files": direct,
                 "directories": 0,
-                "coverage": node["coverage"],
+                "coverage": direct_file_coverage(node),
             }
         )
     if (node["direct_directories"] or 0) > len(directories) and not node.get("stale"):
@@ -149,7 +150,10 @@ def batch_findings(
                 f"  {label}  {size(node['logical_bytes'], system)}  {fraction:.1%}  {'#' * round(fraction * 20)}"
             )
     if summary["direct_files"]:
-        lines.append(f"  Files in current directory  {size(summary['direct_bytes'], system)}")
+        lines.append(
+            f"  Files in current directory  {size(summary['direct_bytes'], system)}"
+            f"  · {direct_file_coverage(summary)} coverage"
+        )
     if result["detail"].get("first_level_omitted"):
         lines.append(
             f"First-level directories omitted from retained detail: {result['detail']['first_level_omitted']}"
@@ -195,7 +199,7 @@ def batch_findings(
         for rule, count in sorted(paths["rules"].items()):
             lines.append(
                 f"  {printable(count['severity'])}  {printable(rule)}  "
-                f"{count['objects']:,} objects  {size(count['bytes'], system)}"
+                f"{count_label(count['objects'], 'object')}  {size(count['bytes'], system)}"
             )
         lines.append("  Sibling collision coverage: " + printable(paths["collision_coverage"]))
         if paths["logical_bytes_exceed_media"] is not None:
@@ -208,7 +212,7 @@ def batch_findings(
     permissions = ext.get("permissions")
     if permissions and (permits("acl") or permits("identity")):
         lines.append(
-            f"Permissions and identity · {permissions['objects_checked']:,} objects · "
+            f"Permissions and identity · {count_label(permissions['objects_checked'], 'object')} · "
             f"scope {printable(permissions['scope'])}"
         )
         if permits("acl") and request.acl:

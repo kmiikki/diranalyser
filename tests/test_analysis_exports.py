@@ -253,6 +253,89 @@ class AnalysisReports(unittest.TestCase):
     def selection(self, mode, scope="first-level"):
         return {"mode": mode, "scope": scope, "sections": [self.section] if mode != "overview" else []}
 
+    def test_partial_report_exports_complete_direct_file_scope(self):
+        import errno
+        import io
+        import re
+        from contextlib import redirect_stdout
+
+        from diranalyser_core.cli import summary
+        from diranalyser_core.report_renderer import count_label
+        from diranalyser_core.session import Session
+        from diranalyser_core.settings import Settings
+        from diranalyser_core.shell import Browser
+
+        class Denied(NativeFS):
+            def open(self, frame, *args):
+                if frame.rel == "Restricted":
+                    raise PermissionError(errno.EACCES, "Synthetic unreadable branch")
+                return super().open(frame, *args)
+
+        (self.root / "sample").write_bytes(b"fixture")
+        (self.root / "Restricted").mkdir()
+        request = ScanRequest(str(self.root), policy=self.policy)
+        result = scan(request, fs=Denied())
+        self.assertIn("1 observed file", summary(result))
+        self.assertNotIn("1 observed files", summary(result))
+        self.assertEqual(count_label(0, "error"), "0 errors")
+        self.assertEqual(count_label(1, "error"), "1 error")
+        self.assertEqual(count_label(2, "directory", "directories"), "2 directories")
+        browser = Browser(self.policy, Settings(self.base))
+        browser.session = Session(request)
+        self.assertTrue(browser.session.integrate(result))
+        with redirect_stdout(io.StringIO()) as shell_output:
+            browser.listing()
+        self.assertRegex(shell_output.getvalue(), r"Files in current directory.*complete coverage")
+        self.assertRegex(shell_output.getvalue(), r"Restricted.*N/A.*partial")
+        options = {"policy": self.policy, "identified": True, "profile": "standard"}
+        saved = export_report(result, self.base / "legacy.json", format="json", **options)
+        ordinary = load_view(saved, self.policy)
+        self.assertEqual(ordinary["coverage"], "partial")
+        self.assertEqual(ordinary["direct_file_coverage"], "complete")
+        older = self.base / "previous-version.json"
+        ordinary.pop("direct_file_coverage")
+        older.write_text(json.dumps(ordinary), encoding="utf-8")
+        legacy_html = export_saved(
+            older, self.base / "legacy.html", format="html", policy=self.policy, identified=True
+        )
+        self.assertRegex(
+            legacy_html.read_text(encoding="utf-8"),
+            r"Files in current directory</td>[^\n]+<td>unknown</td>",
+        )
+        for fmt in ("json", "csv", "html", "pdf"):
+            path = export_report(
+                result,
+                self.base / f"overview.{fmt}",
+                format=fmt,
+                selection=self.selection("overview"),
+                **options,
+            )
+            if fmt == "json":
+                section = next(
+                    s
+                    for s in load_view(path, self.policy)["sections"]
+                    if s["name"] == "Storage distribution"
+                )
+                self.assertEqual(section["rows"][0][0:4], ["Files in current directory", 7, 1, 0])
+                self.assertEqual(section["rows"][0][-1], "complete")
+            elif fmt == "csv":
+                with path.open(newline="", encoding="utf-8") as stream:
+                    row = next(
+                        r for r in csv.reader(stream) if r and r[0] == "Files in current directory"
+                    )
+                self.assertEqual(row[-1], "complete")
+            elif fmt == "html":
+                row = re.search(
+                    r"<tr><td>Files in current directory</td>.*?</tr>", path.read_text(encoding="utf-8")
+                )
+                self.assertIsNotNone(row)
+                self.assertIn("<td>complete</td>", row[0])
+            else:
+                from pypdf import PdfReader
+
+                text = " ".join(page.extract_text() for page in PdfReader(path).pages)
+                self.assertRegex(text, r"Files in current\s+directory[^\n]*\bcomplete\b")
+
     def test_four_content_modes_bounds_and_no_rescan(self):
         for mode in ("overview", "current", "selected", "all"):
             selection = self.selection(mode, "normal" if mode == "current" else "first-level")

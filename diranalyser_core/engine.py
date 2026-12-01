@@ -147,6 +147,7 @@ class Frame:
         self.empty_dirs = self.no_file_dirs = 0
         self.complete = True
         self.direct_complete = True
+        self.direct_file_error = False
         self.enumerated = self.observed_entry = False
         self.errors = 0
         self.dir_time = ns(st, "st_mtime_ns")
@@ -276,6 +277,8 @@ class Frame:
 
     def row(self):
         measured = self.measured
+        direct_complete = self.enumerated and not self.direct_file_error
+        direct_measured = direct_complete or self.direct_files > 0
         row = dict(
             path=self.rel,
             object_key=self.object_key if self.object_key[1] else None,
@@ -284,8 +287,13 @@ class Frame:
             logical_bytes=self.logical_bytes if measured else None,
             files=self.files if measured else None,
             directories=self.directories if measured else None,
-            direct_files=self.direct_files if measured else None,
-            direct_bytes=self.direct_bytes if measured else None,
+            direct_files=self.direct_files if direct_measured else None,
+            direct_bytes=self.direct_bytes if direct_measured else None,
+            direct_file_coverage="complete"
+            if direct_complete
+            else "partial"
+            if direct_measured
+            else "unknown",
             direct_directories=self.direct_dirs if measured else None,
             direct_mounts=self.direct_mounts,
             direct_complete=self.direct_complete and self.enumerated,
@@ -927,6 +935,7 @@ def scan(
                         counters["directories"] += 1
                         enter(rel, None, f.depth + 1, metadata_failed=True)
                     else:
+                        f.direct_file_error = True
                         if hint == "entry":
                             f.direct_complete = False
                         f.errors += 1

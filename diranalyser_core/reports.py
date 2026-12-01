@@ -880,6 +880,9 @@ def report_view(
     }
     view["effective_limits"] = result.get("limits", {}).copy()
     view["direct_mtime_ns"] = summary.get("direct_mtime_ns")
+    from .report_renderer import direct_file_coverage
+
+    view["direct_file_coverage"] = direct_file_coverage(summary)
     comp = result.get("extensions", {}).get("compatibility", {})
     view["compatibility_profile"] = comp.get("profile")
     view["compatibility_rules"] = {k: int(v["objects"]) for k, v in comp.get("rules", {}).items()}
@@ -1742,6 +1745,9 @@ def load_view(path, policy):
             _require(isinstance(data["local_period_bytes"], dict))
             allowed.add("local_period_bytes")
         allowed.update(data.keys() & {"permission_selection", "permission_matches"})
+        if "direct_file_coverage" in data:
+            _require(data["direct_file_coverage"] in {"complete", "partial", "unknown"})
+            allowed.add("direct_file_coverage")
         _require(data.keys() == allowed)
     except TypeError, KeyError, AttributeError, RecursionError:
         raise ValueError("Invalid or unsupported saved summary.") from None

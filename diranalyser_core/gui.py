@@ -33,7 +33,7 @@ else:
     BINDING, BINDING_VERSION = "PyQt5", C.PYQT_VERSION_STR
 
 from .output import filename, friendly_error, output_directory, publication_risk, validate_directory
-from .report_renderer import local_time, lookup_description
+from .report_renderer import count_label, direct_file_coverage, local_time, lookup_description
 from . import permission_display as pd
 from .permission_selection import ACCOUNT_STATES, LIMITS, MODES, SCOPES, SELECTORS, selection_lines
 from .chart_axis import linear_axis, logarithmic_axis, size_axis, tick_text
@@ -50,6 +50,41 @@ Qt = C.Qt
 READ = Qt.ItemDataRole.DisplayRole
 ROLE = Qt.ItemDataRole.UserRole
 PLAIN = Qt.TextFormat.PlainText
+
+
+class TableWidths:
+    """Keep operator widths separate from automatic sizing at each redraw."""
+
+    def __init__(self, table):
+        self.table = table
+        self.manual = {}
+        self.headings = ()
+        self.updating = False
+        table.horizontalHeader().sectionResized.connect(self.remember)
+
+    def remember(self, column, old_width, width):
+        if not self.updating and column < len(self.headings) and not self.table.isColumnHidden(column):
+            self.manual[self.headings[column]] = width
+
+    def apply(self, headings, widths=None):
+        table = self.table
+        self.updating = True
+        try:
+            if widths is None:
+                table.resizeColumnsToContents()
+                widths = {
+                    j: table.columnWidth(j) + 12
+                    for j in range(1, len(headings))
+                    if not table.isColumnHidden(j)
+                }
+                occupied = sum(self.manual.get(headings[j], width) for j, width in widths.items())
+                widths[0] = max(min(360, table.columnWidth(0)), table.viewport().width() - occupied)
+            for j, width in widths.items():
+                if not table.isColumnHidden(j):
+                    table.setColumnWidth(j, self.manual.get(headings[j], width))
+        finally:
+            self.headings = headings
+            self.updating = False
 
 
 def label(text="", style=None):
@@ -198,7 +233,7 @@ class TableModel(C.QAbstractTableModel):
             detail = (
                 row["coverage"]
                 if row.get("bytes") is None
-                else f"{row['bytes']:,} bytes · {row['coverage']}"
+                else f"{count_label(row['bytes'], 'byte')} · {row['coverage']}"
             )
             return "<p>" + html.escape(row["label"] + " · " + detail) + "</p>"
         if role == READ:
@@ -707,7 +742,7 @@ class SourcePicker(W.QDialog):
                 item.setData(ROLE, node["path"])
                 self.list.addItem(item)
         self.note.setText(
-            f"{self.list.count()} directories shown (limit 200) · {result['errors']} errors"
+            f"{count_label(self.list.count(), 'directory', 'directories')} shown (limit 200) · {count_label(result['errors'], 'error')}"
         )
 
     def finished_browse(self):
@@ -1188,7 +1223,7 @@ class FileDialog(W.QDialog):
         self.table.setColumnWidth(1, min(350, self.table.columnWidth(1)))
         total = self.result["summary"]["files"]
         self.note.setText(
-            f"{self.scope.currentText()} · {count:,} matching retained · {len(self.shown)} shown · {total:,} regular files in the sealed observation · {self.result['coverage']} coverage"
+            f"{self.scope.currentText()} · {count:,} matching retained · {len(self.shown)} shown · {count_label(total, 'regular file')} in the sealed observation · {self.result['coverage']} coverage"
         )
         if self.inspection:
             detail = self.result["extensions"]["inspection"]
@@ -1409,6 +1444,8 @@ class Window(ObservationActions, W.QMainWindow):
         self.table.setAlternatingRowColors(True)
         for column, width in enumerate((154, 84, 52, 76, 210, 156, 156, 156)):
             self.table.setColumnWidth(column, width)
+        self.storage_widths = TableWidths(self.table)
+        self.storage_widths.headings = self.model.headings
         self.table.doubleClicked.connect(lambda idx: self.navigate(idx.data(ROLE)))
         self.table.selectionModel().currentChanged.connect(self.table_selection)
         self.table.installEventFilter(self)
@@ -1680,6 +1717,8 @@ class Window(ObservationActions, W.QMainWindow):
         findbox.addWidget(self.analysis_details)
         self.find_table = W.QTableWidget()
         self.find_table.horizontalHeader().sectionClicked.connect(self.sort_permission_page)
+        self.find_table.horizontalHeader().setResizeContentsPrecision(-1)
+        self.find_widths = TableWidths(self.find_table)
         self.find_table.setAlternatingRowColors(True)
         self.find_table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.find_table.verticalHeader().hide()
@@ -2453,7 +2492,7 @@ class Window(ObservationActions, W.QMainWindow):
             self.notice(state)
             return
         self.notice(
-            f"{state} · {progress.get('files', 0):,} files · {progress.get('directories', 0):,} directories"
+            f"{state} · {count_label(progress.get('files', 0), 'file')} · {count_label(progress.get('directories', 0), 'directory', 'directories')}"
         )
         if state in {"paused", "pause_requested"}:
             self.pause.setText("Resume")
@@ -2516,7 +2555,7 @@ class Window(ObservationActions, W.QMainWindow):
                     self.finish_navigation(key, move)
                     self.notice(
                         f"Branch detail collected · {result['coverage']} coverage · "
-                        f"{result['errors']} errors · {local_time(result['ended'])}"
+                        f"{count_label(result['errors'], 'error')} · {local_time(result['ended'])}"
                     )
             else:
                 self.attempt_failed("Branch detail did not replace the current navigation view.")
@@ -2581,7 +2620,7 @@ class Window(ObservationActions, W.QMainWindow):
             omitted = result["detail"]["first_level_omitted"]
             self.notice(
                 f"{result['status'].title()} · {result['coverage']} coverage · {result['elapsed_seconds']:.2f} s · "
-                f"{result['errors']} errors · {omitted} first-level rows omitted · Session only"
+                f"{count_label(result['errors'], 'error')} · {count_label(omitted, 'first-level row')} omitted · Session only"
                 if not result.get("outputs")
                 else f"{result['status'].title()} · {result['coverage']} coverage · {len(result['outputs'])} explicit outputs"
             )
@@ -2753,6 +2792,18 @@ class Window(ObservationActions, W.QMainWindow):
                     row["label"] = f"Directory {index}"
         query = self.filter.text().casefold()
         self.model.replace([row for row in all_rows if query in row["label"].casefold()])
+        metrics = self.table.fontMetrics()
+        coverage = {row["coverage"] for row in all_rows}
+        widths = {
+            0: max(154, metrics.horizontalAdvance("Files in current directory") + 20),
+            4: max(90, max((metrics.horizontalAdvance(text) for text in coverage), default=0) + 20),
+        }
+        for column, minimum in ((1, 84), (2, 52), (3, 76)):
+            field = self.model.fields[column]
+            maximum = max((row[field] for row in all_rows if row.get(field) is not None), default=0)
+            displayed = size(maximum, self.model.system) if column == 1 else f"{maximum:,}"
+            widths[column] = max(minimum, metrics.horizontalAdvance(displayed) + 28)
+        self.storage_widths.apply(self.model.headings, widths)
         self.location.setText(
             literal(Path(self.session.base.root, self.current))
             if self.named_display()
@@ -2776,7 +2827,7 @@ class Window(ObservationActions, W.QMainWindow):
             self.storage_observation.show()
             self.coverage_note.setText(
                 f"{observation['status'].title()} · {node['coverage'].title()} coverage · "
-                f"{observation['errors']:,} errors · {observation['result_id']}"
+                f"{count_label(observation['errors'], 'error')} · {observation['result_id']}"
                 + (
                     " · Counts and sizes are observed lower bounds where available."
                     if node["coverage"] != "complete"
@@ -3427,7 +3478,7 @@ class Window(ObservationActions, W.QMainWindow):
                     {
                         "path": "\0files",
                         "files": summary["direct_files"],
-                        "coverage": summary["coverage"],
+                        "coverage": direct_file_coverage(summary),
                         **{
                             field: summary.get("direct_" + field)
                             for field in ("size_bins", "age_oldest_first", "type_counts", "type_bytes")
@@ -3488,7 +3539,7 @@ class Window(ObservationActions, W.QMainWindow):
                 )
                 + (" · Display limited to 2,000 category rows." if len(rows) == 2000 else "")
                 + (
-                    f" · {result['summary']['direct_files']} root-level regular files are separate."
+                    f" · {count_label(result['summary']['direct_files'], 'root-level regular file')} shown separately."
                     if result["summary"]["direct_files"]
                     else ""
                 )
@@ -3603,6 +3654,7 @@ class Window(ObservationActions, W.QMainWindow):
                         size(b["bytes"], self.unit.currentText()),
                         b["files"],
                         local_time(b.get("directory_mtime_ns")),
+                        b["coverage"],
                     )
                     for b in buckets
                 ]
@@ -3611,6 +3663,7 @@ class Window(ObservationActions, W.QMainWindow):
                     "Logical size",
                     "Regular files",
                     "Own modification time (local)",
+                    "Coverage",
                 )
                 raw_keys = {(i, 1): b["bytes"] for i, b in enumerate(buckets)}
                 keys = [b["key"] for b in buckets]
@@ -3620,7 +3673,7 @@ class Window(ObservationActions, W.QMainWindow):
                 self.find_chart.setVisible(True)
                 self.find_chart.update()
             self.find_note.setText(
-                f"{len(rows):,} shown · {len(nodes):,} eligible retained directories · "
+                f"{len(rows):,} shown · {count_label(len(nodes), 'eligible retained directory', 'eligible retained directories')} · "
                 + (
                     "Observed ranking · "
                     if result["coverage"] != "complete" or result["detail"].get("first_level_omitted")
@@ -3740,7 +3793,7 @@ class Window(ObservationActions, W.QMainWindow):
                     offset = self.permission_page * count
                     displayed = displayed[offset : offset + count]
                     self.permission_page_label.setText(
-                        f"Showing {offset + 1:,}–{offset + len(displayed):,} of {total:,} eligible rows"
+                        f"Showing {offset + 1:,}–{offset + len(displayed):,} of {count_label(total, 'eligible row')}"
                         if displayed
                         else "0 eligible rows shown"
                     )
@@ -3775,7 +3828,7 @@ class Window(ObservationActions, W.QMainWindow):
                 }
                 summary = [
                     f"Collected scope: {perm['scope'].title()} · {totals['checked']:,} checked · "
-                    f"{totals['matching']:,} confirmed matches · {totals['retained']:,} retained",
+                    f"{count_label(totals['matching'], 'confirmed match', 'confirmed matches')} · {totals['retained']:,} retained",
                     notes[0] + " · " + notes[1],
                 ]
                 if view == "Permissions" and named:
@@ -3786,13 +3839,15 @@ class Window(ObservationActions, W.QMainWindow):
                         )
                 omitted = totals["omitted_limit"] + totals["omitted_bytes"] + totals["omitted_policy"]
                 if omitted:
-                    summary.append(f"{omitted:,} confirmed matches omitted from retained detail.")
+                    summary.append(
+                        f"{count_label(omitted, 'confirmed match', 'confirmed matches')} omitted from retained detail."
+                    )
                 limitations = [
-                    f"{totals[key]:,} {description}"
-                    for key, description in (
-                        ("unknown", "unknown matches"),
-                        ("acl_unavailable", "ACLs unavailable"),
-                        ("partial_sizes", "partial sizes"),
+                    count_label(totals[key], singular, plural) + suffix
+                    for key, singular, plural, suffix in (
+                        ("unknown", "unknown match", "unknown matches", ""),
+                        ("acl_unavailable", "ACL", "ACLs", " unavailable"),
+                        ("partial_sizes", "partial size", None, ""),
                     )
                     if totals[key]
                 ]
@@ -3804,7 +3859,7 @@ class Window(ObservationActions, W.QMainWindow):
                 ):
                     summary.append("Exact Top N for the full scope cannot be established.")
                 if result["errors"]:
-                    summary.append(f"{result['errors']:,} filesystem errors recorded.")
+                    summary.append(f"{count_label(result['errors'], 'filesystem error')} recorded.")
                 notes.append("Subtree sizes overlap. Do not sum ancestor and descendant sizes.")
                 if view == "Permissions":
                     if perm["scope"] == "all":
@@ -3881,7 +3936,7 @@ class Window(ObservationActions, W.QMainWindow):
                 self.toggle_analysis_details(self.analysis_details_toggle.isChecked())
             elif perm and named:
                 self.find_note.setText(
-                    f"Scope: {perm['scope']} · {perm['objects_checked']} checked · {len(perm['details'])} native rows retained"
+                    f"Scope: {perm['scope']} · {perm['objects_checked']} checked · {count_label(len(perm['details']), 'native row')} retained"
                 )
         elif mode == "File listing":
             from .inventory import complete_file_rows
@@ -3971,7 +4026,7 @@ class Window(ObservationActions, W.QMainWindow):
                     rows = [r for r in rows if r[1] == mode.split()[0].lower()]
                 self.find_note.setText(
                     f"Collected scope: {comp['objects_checked']:,} checked · {comp['affected_objects']:,} affected · "
-                    f"{len(rows):,} of {retained:,} retained rule findings shown · {comp['profile']} · "
+                    f"{len(rows):,} of {count_label(retained, 'retained rule finding')} shown · {comp['profile']} · "
                     + f"next target {self.compat_profile.currentText()} · "
                     + " ".join(comp["notes"])
                 )
@@ -3991,7 +4046,7 @@ class Window(ObservationActions, W.QMainWindow):
                             (path, amount, size(amount, self.unit.currentText()), local_time(modified))
                         )
                 self.find_note.setText(
-                    f"{len(rows)} matching retained files · {inspected['matches']} before size filtering · cutoff {local_time(result['criteria']['cutoff'])} · retention 1,000 rows / 1 MiB"
+                    f"{count_label(len(rows), 'matching retained file')} · {inspected['matches']} before size filtering · cutoff {local_time(result['criteria']['cutoff'])} · retention 1,000 rows / 1 MiB"
                 )
             else:
                 self.find_note.setText(
@@ -4020,7 +4075,7 @@ class Window(ObservationActions, W.QMainWindow):
                     if row["logical_bytes"] >= minimum
                 ]
                 self.find_note.setText(
-                    f"{len(rows)} matching retained observations · minimum {minimum:,} bytes · "
+                    f"{count_label(len(rows), 'matching retained observation')} · minimum {count_label(minimum, 'byte')} · "
                     + (
                         f"Top {self.rank_limit.value()} requested; {len(result[key])} retained"
                         if largest
@@ -4153,7 +4208,7 @@ class Window(ObservationActions, W.QMainWindow):
                         "Root-level files",
                         root_files["objects"],
                         size(root_files["bytes"], self.unit.currentText()),
-                        result["coverage"],
+                        direct_file_coverage(result["summary"]),
                     )
                 )
             self.find_note.setText(
@@ -4198,12 +4253,13 @@ class Window(ObservationActions, W.QMainWindow):
             )
             + (" · Observed ranking" if result["coverage"] != "complete" and rank_mode else "")
             + (
-                f" · {len(self.analysis_selection)} additional statistics selected"
+                f" · {count_label(len(self.analysis_selection), 'additional analysis', 'additional analyses')} selected"
                 if self.analysis_selection
                 else ""
             )
         )
         table = self.find_table
+        self.find_widths.headings = ()
         table.setSortingEnabled(False)
         table.clear()
         table.setColumnCount(len(headings))
@@ -4237,8 +4293,7 @@ class Window(ObservationActions, W.QMainWindow):
             table.setColumnHidden(j, False)
         if self.column_scope:
             self.apply_permission_columns(table, self.column_scope)
-        table.resizeColumnsToContents()
-        table.horizontalHeader().setSectionResizeMode(0, W.QHeaderView.ResizeMode.Stretch)
+        self.find_widths.apply(headings)
         if self.column_scope and self.column_scope[1] == "Permissions":
             title, desc = self.permission_order
             header = table.horizontalHeader()

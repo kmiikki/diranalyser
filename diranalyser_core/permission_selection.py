@@ -199,15 +199,18 @@ def selection_lines(selection, *, named=True):
         label = {"root": "Scan root", "directory": "Descendant directories", "file": "Regular files"}[
             kind
         ]
+        matches = "match" if stats["matching"] == 1 else "matches"
+        sizes = "size" if stats["partial_sizes"] == 1 else "sizes"
         lines.append(
-            f"{label}: {stats['checked']:,} checked, {stats['matching']:,} confirmed matches, "
+            f"{label}: {stats['checked']:,} checked, {stats['matching']:,} confirmed {matches}, "
             f"{stats['retained']:,} retained (limit {stats['limit']:,}), "
             f"{stats['omitted_limit']:,} omitted by count, {stats['omitted_bytes']:,} by byte budget, "
             f"{stats['omitted_policy']:,} by policy, {stats['unknown']:,} unknown, "
-            f"{stats['acl_unavailable']:,} ACL unavailable, {stats['partial_sizes']:,} partial sizes."
+            f"{stats['acl_unavailable']:,} ACL unavailable, {stats['partial_sizes']:,} partial {sizes}."
         )
         if stats["matching"] and stats["largest_bytes"] is not None:
-            lines.append(f"{label}: largest observed match {stats['largest_bytes']:,} logical bytes.")
+            unit = "byte" if stats["largest_bytes"] == 1 else "bytes"
+            lines.append(f"{label}: largest observed match {stats['largest_bytes']:,} logical {unit}.")
         if any(stats[key] for key in ("omitted_bytes", "omitted_policy", "unknown", "partial_sizes")):
             lines.append(f"{label}: exact Top N for the full scope cannot be established.")
     for channel, counts in selection.get("lookup", {}).items():

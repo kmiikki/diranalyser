@@ -1,6 +1,19 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.8 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.9 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.9 acceptance corrections
+
+The maintainer's physical Windows and SMB tests on 2026-12-01 identified recursive coverage on the direct file row, clipped numerical cells and incorrect singular labels.
+
+| Requirement | Regression evidence |
+|---|---|
+| Direct file coverage | A denied descendant leaves the direct row complete. An immediate file metadata failure or interrupted immediate enumeration leaves an observed direct subtotal partial. Checks cover Storage, Findings, standard JSON and overview PDF, HTML, JSON and CSV. Earlier partial JSON without separate evidence regenerates with unknown direct coverage. |
+| Numerical columns | The desktop regression checks that Storage and Findings fit a synthetic count of 377,425 and preserve manually resized columns through redraw. |
+| Singular and plural labels | Checks cover a single scan error and diagnostic event, an observed single file in the CLI and zero, singular and plural formatting. |
+| Screenshots and help | A synthetic partial scan shows the independent direct row and singular error count. Refreshed Findings images use the actual application table layout. The integrated help test loads the images and checks viewport scaling. |
+
+For the site retest, use one authorized SMB scan with readable direct files and a denied descendant. Confirm partial recursive coverage, complete direct coverage in Storage and the exported analysis, a readable large file count, and singular error wording when the observation has one error. The organizational SMB retest remains open.
 
 ## 0.9.8 acceptance matrix
 

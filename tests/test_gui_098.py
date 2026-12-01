@@ -35,6 +35,7 @@ class Desktop098(unittest.TestCase):
         root = base / "Synthetic scope"
         for path in ("old/nested", "recent/nested", "empty", "denied"):
             (root / path).mkdir(parents=True)
+        (root / "top-level.txt").write_text("Synthetic direct file")
         for branch, stamp in (("old", 1500000000), ("recent", 1650000000)):
             file = root / branch / "nested/sample.bin"
             file.write_bytes(b"fixture")
@@ -108,6 +109,15 @@ class Desktop098(unittest.TestCase):
         self.assertNotIn(table["denied"], w.chart.measured_rows())
         self.assertIn(table["empty"], w.chart.measured_rows())
         self.assertIn("Partial", w.coverage_note.text())
+        self.assertIn("1 error ·", w.coverage_note.text())
+        self.assertEqual(table["Files in current directory"]["coverage"], "complete")
+        w.find_view.setCurrentText("Storage distribution")
+        direct = next(
+            i
+            for i in range(w.find_table.rowCount())
+            if w.find_table.item(i, 0).text() == "Files in current directory"
+        )
+        self.assertEqual(w.find_table.item(direct, 4).text(), "complete")
         w.find_view.setCurrentText("Largest directories")
         self.assertNotIn(
             "denied", [w.find_table.item(i, 0).text() for i in range(w.find_table.rowCount())]
@@ -136,6 +146,7 @@ class Desktop098(unittest.TestCase):
             w.error_details()
             self.assertIn("denied", snapshots[-1])
             self.assertIn("errno", snapshots[-1])
+            self.assertIn("1 error · 0 samples omitted", snapshots[-1])
             w.pseudonym.setChecked(True)
             w.error_details()
             self.assertNotIn(self.result["root"], snapshots[-1])
@@ -148,6 +159,32 @@ class Desktop098(unittest.TestCase):
         self.assertNotIn(self.result["root"], str(view))
         self.assertNotIn("sample.bin", str(view))
         self.assertTrue(any(s["name"] == "File age" for s in view["sections"]))
+
+    def test_large_numeric_columns_fit_and_manual_width_survives_redraw(self):
+        w, gui = self.w, self.gui
+        branch = next(r for r in self.result["nodes"] if r["path"] == "old")
+        branch["files"] = 377425
+        w.resize(1020, 800)
+        w.show()
+        self.app.processEvents()
+        w.redraw()
+        column = w.model.fields.index("files")
+        self.assertGreater(
+            w.table.columnWidth(column), w.table.fontMetrics().horizontalAdvance("377,425")
+        )
+        w.table.setColumnWidth(column, 145)
+        w.redraw()
+        self.assertEqual(w.table.columnWidth(column), 145)
+
+        w.find_view.setCurrentText("Regular file count")
+        table = w.find_table
+        self.assertGreater(table.columnWidth(2), table.fontMetrics().horizontalAdvance("377,425"))
+        table.setColumnWidth(2, 184)
+        w.redraw()
+        self.assertEqual(table.columnWidth(2), 184)
+        self.assertEqual(
+            table.horizontalHeader().sectionResizeMode(0), gui.W.QHeaderView.ResizeMode.Interactive
+        )
 
     def test_selected_branch_reuses_immutable_parent_rows(self):
         w = self.w

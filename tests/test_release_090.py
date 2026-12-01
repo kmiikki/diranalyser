@@ -173,7 +173,7 @@ class BetaPresentation(unittest.TestCase):
         summary = win.find_note.text()
         for expected in (
             "partial",
-            "filesystem errors",
+            "1 filesystem error recorded.",
             "Traversal did not cover",
             "retained",
             "native: 750",

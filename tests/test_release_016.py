@@ -514,7 +514,7 @@ class PermissionRelease(unittest.TestCase):
             self.assertIn("ACLs unavailable", win.find_note.text())
             self.assertIn("Traversal did not cover the entire scope", win.find_note.text())
             if not filters:
-                self.assertIn("1 confirmed matches omitted", win.find_note.text())
+                self.assertIn("1 confirmed match omitted", win.find_note.text())
                 win.permission_kind.setCurrentText("Files")
             self.assertEqual(win.find_table.rowCount(), 0)
             self.assertEqual(win.permission_page_label.text(), "0 eligible rows shown")
