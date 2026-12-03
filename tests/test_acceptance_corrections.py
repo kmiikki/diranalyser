@@ -471,7 +471,7 @@ class DesktopWorkflow(unittest.TestCase):
                 self.assertEqual({w.find_table.item(i, 1).text() for i in range(shown)}, {kind})
             w.find_view.setCurrentText("Compatibility")
             self.assertIs(w.last, observation)
-        self.assertTrue(w.find_table.isSortingEnabled())
+            self.assertTrue(w.find_table.horizontalHeader().sectionsClickable())
         self.assertGreater(w.find_table.rowCount(), 1)
         self.picture("findings")
         w.compat_export.click()

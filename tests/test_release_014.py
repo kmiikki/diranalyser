@@ -242,7 +242,7 @@ class IdentityAcceptance(unittest.TestCase):
             w.permission_filter.setText("112")
             self.assertEqual(self.column(4), ["112"])
             w.permission_filter.clear()
-            t.sortItems(3, self.gui.Qt.SortOrder.AscendingOrder)
+            t.horizontalHeader().sectionClicked.emit(3)
             self.assertEqual(self.column(4), ["0", "111", "112", "113"])
             w.permission_view.setCurrentText("Groups")
             self.assertIn("Synthetic group", self.column(0))

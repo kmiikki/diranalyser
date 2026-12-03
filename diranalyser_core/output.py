@@ -122,6 +122,10 @@ def publish_file(source, dest):
 
 def friendly_error(exc):
     """Return actionable messages without rendering OS paths or arbitrary exception text."""
+    from .report_dependencies import ReportDependencyError
+
+    if isinstance(exc, ReportDependencyError):
+        return str(exc)
     message = str(exc).lower()
     code = getattr(exc, "errno", None)
     win = getattr(exc, "winerror", None)

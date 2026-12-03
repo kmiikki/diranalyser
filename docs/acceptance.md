@@ -1,6 +1,20 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.9 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.9.10 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+
+## 0.9.10 reporting, usability and environment
+
+| Requirement | Evidence |
+|---|---|
+| Analysis-specific ranking | PASS in both Findings scopes. Tests cover exact byte and nanosecond ranking, ties, unknown-last pagination, sort changes before Top N, oldest inactivity retention and manual ordering in Current analysis. Other report selections use the analysis defaults. |
+| Report evidence | PASS for all four profiles, current and complete directory export, machine-readable times, PDF dependency diagnostics, output privacy and detached manifest verification. Executive Top N retains its full directory population when direct root files use more space. |
+| Readability | PASS in offscreen Qt and reviewed synthetic PDF renders. On one identical 50-row Standard fixture, pagination fell from five pages in 0.9.9 to two pages in 0.9.10. Both timestamp columns show one line per row. Updated Help/README images come from actual Qt widgets on synthetic data at 2× scale. |
+| Standalone Linux environment | PASS on Ubuntu 26.04 x86-64. An installer-only directory with spaces and Unicode in its path installed, validated and removed the same definition with Minimal and Managed. Application Quick Scan and PDF export passed in that environment. An interrupted clean prefix was recovered. An unrelated prefix survived both removals. A manually added `psutil` package survived a normal online update. The upstream bootstrap executable matched the pinned digest and passed Managed installation and removal with a local test transport. |
+| Platform acceptance | MANUAL VERIFICATION REQUIRED on physical Windows 11 and the target Ubuntu desktops. Raspberry Pi OS Trixie ARM64 and Ubuntu 24.04 environment transactions are NOT TESTED. |
+
+The local Python 3.14.10 suite completed 176 tests with 174 PASS and two Windows-only skips. Eight focused PyQt5 tests also passed offscreen.
+
+Micromamba 2.10.0 resolved seven direct default specifications to 150 installed packages for Linux x86-64. Initial package download and extraction transferred 312,863,984 bytes and took about 27 seconds. Linking from the populated cache took 2.4 seconds. The installed prefix occupied about 1.4 GiB. Normal online Update took 3.6 seconds with the cache warm. These are one-host observations from separate download and link steps.
 
 ## 0.9.9 acceptance corrections
 
@@ -271,9 +285,9 @@ For manual acceptance, check local date/offset and directory names on the target
 | AGE / P0 | Fixed calendar cutoffs, file/combined predicate, departure waiting period, maximal non-overlapping branches, distributions | Generated 10,000 old siblings versus qualifying parent, equality, future and missing evidence |
 | PRIV / P0 | Frozen policy, transient default, explicit output guards, policy-filtered renderers, bytecode suppression, no mutation path for source data | Invalid required policy, restrictive categories, source-inside-program, redacted exports, cancellation and isolated cache tests |
 | RUN / P0 | Spawn, coalesced progress, pause, cancellation, kill/reap and failure states | Blocked and killed synthetic workers, native delayed Qt scan, heartbeat and cancel UI measurements |
-| REP / P0 | Executive, Standard, Technical and aggregate Performance views, evidence bundle, headless charts and HTML/PDF/CSV/XLSX/JSON | 0.9.1 verified semantic numeric alignment and offline Chromium interaction. See reports.md for the schema boundary |
+| REP / P0 | Executive, Standard, Technical and aggregate Performance views, raw analysis ordering, evidence bundle and headless HTML/PDF/CSV/XLSX/JSON | 0.9.10 verifies Top N before display, typed current-analysis exports, profile time formats and exact report identifiers and hashes. See reports.md for the schema boundary |
 | CFG / P0 | Validated portable JSON, allowlisted preference serialization, alternate target, create-only first exit and checked overwrites | Settings race/conflict, shell shutdown and the extracted 0.9.3 GUI close/restart tests |
-| DIST / P0 | Source-only allowlisted ZIP, checksum, executable Linux launcher, offline guide, cross-CWD Unicode extraction and startup | Linux portable check exercised both launcher forms and Help after extraction. Windows/RPi native package gates open |
+| DIST / P0 | Source-only allowlisted ZIP, checksum, executable Linux launcher, offline guide, cross-CWD Unicode extraction and startup | 0.9.10 application and installer validate independently. Linux offscreen startup and environment lifecycle passed. Windows/RPi native gates remain open |
 | PATH / P1 | Versioned Windows/POSIX/optical and custom simulations, bounded sibling collisions, capacity and feature-loss warnings | Rule and Unicode boundary tests; no transfer or physical mastering verification |
 | ACL / P1 | POSIX modes and ACLs including masks/default ACL, Windows descriptors and ACEs, bounded findings | Linux native plus synthetic. Windows native DACL evaluation and server share ACLs unverified |
 | ID / P1 | Separate numeric identifiers, conditional OS resolution and scoped LDAPS/Kerberos adapter | Synthetic directory states/group cycles; actual AD/LDAP and Windows resolver NOT TESTED |

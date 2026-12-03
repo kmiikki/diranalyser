@@ -18,7 +18,11 @@ from uuid import uuid4
 
 from .diagnostics import Diagnostics
 from .model import authentication_status, month_shift, timestamp_ns, utc_now
+from .ordering import analysis_order
 from .policy import NETWORK_TYPES, mount_view
+
+
+INACTIVITY_FIELD, INACTIVITY_DESCENDING = analysis_order("Inactivity")
 
 
 class Cancelled(Exception):
@@ -234,7 +238,11 @@ class Frame:
             setattr(self, key, extreme(getattr(self, key), getattr(child, key), op))
         self.details.byte_capped |= child.details.byte_capped
         for row in child.details.rows():
-            self.details.add(row, row["logical_bytes"])
+            self.details.add(row, self.inactivity_rank(row[INACTIVITY_FIELD]))
+
+    @staticmethod
+    def inactivity_rank(stamp):
+        return stamp if INACTIVITY_DESCENDING else -stamp
 
     def assess(self, criteria):
         threshold = criteria["cutoff_ns"]
@@ -268,7 +276,7 @@ class Frame:
                 classification="INACTIVITY_REVIEW_CANDIDATE",
                 coverage="complete",
             ),
-            self.logical_bytes,
+            self.inactivity_rank(observed),
         )
 
     @property
@@ -1299,7 +1307,7 @@ def scan(
             if summary["direct_directories"] is not None
             else None,
             candidates_omitted=terminal.candidate_count - len(candidates),
-            candidate_ranking="sample" if terminal.details.byte_capped else "largest",
+            candidate_ranking="sample" if terminal.details.byte_capped else "oldest activity",
             largest_file_ranking="sample" if biggest.byte_capped else "largest",
         ),
         finality=(

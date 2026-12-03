@@ -156,8 +156,11 @@ class ReleaseAcceptance(unittest.TestCase):
                 filename(self.base, self.root, "executive", ".pdf", DEFAULTS, True, self.stamp).stem,
             )
             pdf = " ".join(p.extract_text() for p in PdfReader(first.parent / "executive.pdf").pages)
-            self.assertIn("UTC+03:00", pdf)
-            self.assertIn("03:30:00 EEST (UTC+03:00)", (first.parent / "executive.html").read_text())
+            self.assertIn("2024-10-27 03:30:00", " ".join(pdf.split()))
+            self.assertNotIn("EEST", pdf)
+            rendered = (first.parent / "executive.html").read_text()
+            self.assertIn("2024-10-27 03:30:00", rendered)
+            self.assertNotIn("EEST", rendered)
             for path, moment in ((first, self.stamp), (second, later)):
                 doc = json.loads((path.parent / "summary.json").read_bytes())
                 self.assertEqual(doc["generated_at"], moment.isoformat())

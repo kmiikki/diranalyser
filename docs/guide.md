@@ -39,7 +39,7 @@ Use **Error details…** for the selected observation or latest attempt. It show
 
 In Findings, **Analysis scope** applies across analyses. **First-level directories** groups the full observed subtree beneath each immediate child of the selected root. Direct root files have a separate scope. **Normal analysis** opens detailed results. Save Settings keeps the scope for a later launch. Changing the view reuses collected data. When navigation or an analysis needs more data, review its scope before starting another observation.
 
-Latest modification includes the branch root and all observed descendant files and directories. Latest creation uses genuine filesystem birth times. POSIX metadata-change time does not establish creation. Check timestamp availability as well as traversal coverage before interpreting either maximum. A recent deep file can be the latest event in an old directory. The CLI analysis reports separate coverage for each maximum, including missing metadata and incomplete traversal. Its terminal view, PDF and HTML show local times with offsets. Its machine-readable analysis rows retain UTC instants. Ages in the directory summary use the fixed observation reference.
+Latest and oldest modification include the branch root and all observed descendant files and directories. Latest creation uses genuine filesystem birth times. POSIX metadata-change time does not establish creation. Check timestamp availability as well as traversal coverage before interpreting these measurements. A recent deep file can be the latest event in an old directory. The CLI analysis reports separate coverage for each maximum, including missing metadata and incomplete traversal. Machine-readable analysis rows retain UTC instants. Ages in the directory summary use the fixed observation reference.
 
 In **Directory modification times**, select **Lifecycle columns…** to add **Own directory modification (local)**. In this example a nested file gives Active a newer subtree timestamp than its own directory timestamp. Restricted has an observed directory timestamp and unavailable content size.
 
@@ -116,13 +116,41 @@ Automatic names use program, source basename, profile and a single system-local 
 
 Options lists every implemented compatibility profile and accepts a projected destination root. For Custom, select **Edit custom rules…**, choose a measurement unit and enter positive limits or a case rule. A full-path limit requires an absolute projected destination root. The CLI accepts the same fields in JSON. In Findings, **Compatibility** lists retained violations and warnings, including the measured object, unit, applicable limit and excess where relevant. A dash means the rule has no numeric threshold. **Longest file paths**, **Longest directory paths** and **Longest components** work independently of compatibility. Choose Top N (1–1,000), relative or absolute paths, and Unicode code points, UTF-8 bytes, UTF-16 units or filesystem bytes. A minimum of zero includes every measured length. The table states the collected limit and any byte-budget truncation. **Export compatibility CSV** exports the retained rule findings, including their profile and status. Totals may exceed the bounded detail shown. Largest files, inactivity, permissions, quotas and distributions have sortable tables. **Technical JSON** exposes the authorised report projection.
 
-Storage, Findings, PDF and HTML show system-local time at each instant, including the zone abbreviation and UTC offset. Repeated wall-clock times at the end of daylight saving time can have different offsets. Machine-readable report times and the extended CSV Modified field retain ISO 8601 UTC values. Scroll horizontally for combined latest modification, the directory's own mtime and the latest descendant regular-file mtime. Partial coverage qualifies a reported maximum. Missing evidence is shown as unavailable.
+Storage and Findings tables show local time to the second. Hover over a timestamp for its time zone, UTC offset and any metadata coverage qualification. Repeated wall-clock times at the end of daylight saving time can have different offsets. Machine-readable report timestamps and the extended CSV Modified field retain ISO 8601 UTC values. The Technical Report gives the offset with each timestamp. Scroll horizontally for combined latest modification, the directory's own mtime and the latest descendant regular-file mtime.
 
-The default listing has exactly two columns. Select extended listing for **File, Size, Modified, Extension** in machine-readable exports. A tab delimiter produces a TSV file. Compression appends .gz. Existing saved valid delimiters take precedence over the factory default.
+The default listing has exactly two columns. Select extended listing for **File, Size, Modified, Extension** in machine-readable exports. A tab delimiter produces a TSV file. Compression appends .gz. Existing saved valid delimiters take precedence over the factory default. Full streamed listings use collection order or the source inventory/listing order. The file inspector's **Export filtered** uses this same source order. **Export selected** follows the displayed page.
 
 Select an analysis in **Findings** to inspect the current sealed scope. **Select statistics…** groups ordinary analyses for one traversal. **Analyse** uses compatible retained data or starts the requested collection. Additional scans create separately identified observations. Directory views distinguish retained detail from total objects. Double-click a distribution row to examine its group. A missing group detail can be collected in a separate explicit traversal with up to 1,000 matching rows and 1 MiB of accounted metadata in memory. The dialog identifies this new observation and preserves the selected category. Reports continue to use the original selected observation. **File listing → Analyse** opens a paged view with global search, sorting, three scopes (immediate files, the selected directory recursively, or the entire original tree), minimum size with SI/IEC units and inclusive local-date filters. Column headers sort the full available population. The context menu copies native paths or opens the source or containing directory. Exporting selected or filtered rows requires file-output permission.
 
 **Scan** starts fresh with the active Findings view and the ordinary selections retained for the session. **Analyse** reuses compatible sealed data or explicitly starts collection. Remove individual choices or use **Clear selection** in **Select statistics…**. **Reports** identifies the selected scope, interval, coverage, available capabilities and missing selections. **Collect selected statistics together** requests a new observation. An invalid Custom request, cancellation or failed source preserves the last usable observation.
+
+### Default analysis order
+
+Changing the analysis selects its default order automatically. Click a column heading to change the sort and click it again to reverse the direction. Both scopes order exact observations before applying Top N, display bounds or paging. Unavailable values follow measured values, including zero, in both directions. Equal measurements use the retained object path or native key and stable category order. A table ranks the retained population. Collect a larger ranking if the current observation does not contain enough detail for a different order.
+
+| Findings analysis | Default order |
+| --- | --- |
+| Largest files, Largest directories, Storage distribution | Logical bytes, largest first. First-level Largest files compares the largest retained file in each immediate branch and the root-file group. |
+| Directory modification times, Most recently modified | Latest observed modification in the subtree, newest first. |
+| Oldest modification | Earliest observed modification in the subtree, oldest first. |
+| Directory creation times | Latest observed native birth time in the subtree, newest first. |
+| Inactivity | Oldest last activity first, using the active combined or file-only criterion. |
+| Regular file count, Descendant directory count | Highest count first. |
+| Show all directories | Relative directory path, ascending. |
+| Longest paths, Longest file paths, Longest directory paths, Longest components | Measured length, longest first. Longest paths applies the limit independently to each object kind. |
+| Compatibility, Directory compatibility, File compatibility | Excess over the rule limit, largest first. The first-level Compatibility rollup starts with the most affected objects. |
+| File size | Numeric size bands, largest first. |
+| File age, Directory age | Numeric age bands, oldest first. Unavailable or future observations follow measured bands. |
+| File type | Observed regular-file count, largest first. |
+| Modification month, Distributions | Calendar periods in chronological order. |
+| Directory depth | Numeric depth, shallowest first. |
+| Permissions, Owners, Groups | Observed logical bytes, largest first. |
+| Account status, Unresolved identities | Principal label, ascending. |
+| Observation, Size / Quota, Coverage and exclusions, Permissions Summary | Metric label, ascending. |
+| File listing inspector | Path, ascending. |
+| Technical JSON | Structured observation in its schema order. |
+
+Distribution controls can switch to category order or rank by count or bytes. **Export current analysis…** retains the current order, filters and page. **Selected analyses** and **All collected analyses** use the default order.
 
 ### Ownership and native permissions
 

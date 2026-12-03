@@ -7,6 +7,7 @@ import math
 import uuid
 
 from . import __version__
+from .ordering import ranked_records
 from .policy import literal
 
 SCHEMA = "diranalyser.analysis/1"
@@ -35,9 +36,13 @@ SECTION_NAMES = {
     "Size / Quota",
     "Show all directories",
     "Storage distribution",
+    "Root-level files",
+    "Collection parameters",
     "Coverage and exclusions",
     "Largest directories",
     "Directory modification times",
+    "Most recently modified",
+    "Oldest modification",
     "Directory creation times",
     "Directory age",
     "Directory depth",
@@ -83,13 +88,14 @@ def _basic(selection):
     return sections
 
 
-def _overview(result, identified, limit):
-    from .report_renderer import direct_file_coverage, local_time
+def _overview(result, identified, limit, profile):
+    from .fileview import stamp
+    from .report_renderer import direct_file_coverage
 
     summary = result["summary"]
-    nodes = sorted(
+    nodes = ranked_records(
         (n for n in result["nodes"] if n["path"] not in (".", "") and "/" not in n["path"]),
-        key=lambda n: (n["logical_bytes"] is None, -(n["logical_bytes"] or 0)),
+        "Storage distribution",
     )
     rows = [
         [
@@ -97,28 +103,15 @@ def _overview(result, identified, limit):
             n.get("logical_bytes"),
             n.get("files"),
             n.get("directories"),
-            local_time(n.get("newest_mtime_ns")),
-            local_time(n.get("newest_birth_ns")),
+            stamp(n.get("newest_mtime_ns")) or None,
+            stamp(n.get("newest_birth_ns")) or None,
             n["coverage"],
         ]
         for i, n in enumerate(nodes[:limit], 1)
     ]
     common = {"result_id": result["result_id"], "revision": result["revision"]}
     omitted = result.get("detail", {}).get("first_level_omitted")
-    if summary.get("direct_files"):
-        rows.insert(
-            0,
-            [
-                "Files in current directory",
-                summary["direct_bytes"],
-                summary["direct_files"],
-                0,
-                local_time(summary.get("direct_mtime_ns")),
-                None,
-                direct_file_coverage(summary),
-            ],
-        )
-    return [
+    sections = [
         {
             **common,
             "name": "Observation",
@@ -139,16 +132,45 @@ def _overview(result, identified, limit):
                 "Logical bytes",
                 "Regular files",
                 "Descendant directories",
-                "Latest modification in subtree (local)",
-                "Latest creation in subtree (local)",
+                "Latest modification in subtree (UTC)",
+                "Latest creation in subtree (UTC)",
                 "Coverage",
             ],
-            "rows": rows[:limit],
-            "available_rows": len(nodes) + bool(summary.get("direct_files")),
+            "rows": rows,
+            "available_rows": len(nodes),
             "identified": identified,
+            "settings": "Sort: Logical bytes descending",
             "note": f"Observed first-level branches. Additional observed names omitted from retention: {omitted if omitted is not None else 'unknown'}. Files directly under the root contribute to the observation totals.",
         },
     ]
+    if summary.get("direct_files"):
+        sections.append({
+            **common,
+            "name": "Root-level files",
+            "columns": ["Directory", "Logical bytes", "Regular files", "Modified (UTC)", "Coverage"],
+            "rows": [["Files in current directory", summary["direct_bytes"], summary["direct_files"],
+                      stamp(summary.get("direct_mtime_ns")) or None, direct_file_coverage(summary)]],
+            "note": "Files directly under the selected directory contribute to the observation totals.",
+        })
+    if profile == "technical":
+        scope, criteria = result.get("scope", {}), result.get("criteria", {})
+        sections.append({
+            **common,
+            "name": "Collection parameters",
+            "columns": ["Measurement", "Observed value"],
+            "rows": [
+                ["Collection preset", result["profile"]],
+                ["Traversal depth", scope.get("traversal_depth")],
+                ["Retention depth", scope.get("aggregation_depth")],
+                ["Exclusion patterns applied", len(scope.get("excludes", ()))],
+                ["Error events", result["errors"]],
+                ["Activity rule", criteria.get("rule")],
+                ["Candidate limit", result.get("limits", {}).get("candidate_limit")],
+                ["Directory summaries omitted", result["detail"].get("nodes_omitted")],
+            ],
+            "note": "The scanner traversed metadata iteratively. Link targets and unapproved filesystem boundaries were excluded.",
+        })
+    return sections
 
 
 def _section(section, result, identified, gates, limit, budget, *, built_in_overview=False):
@@ -277,7 +299,7 @@ def explicit_view(result, selection, profile, policy, source, identified, genera
     if identified and not allowed:
         raise PermissionError("Identifying output restricted by policy")
     if selection["mode"] == "overview":
-        sections = _overview(result, identified, ROW_LIMIT[profile])
+        sections = _overview(result, identified, ROW_LIMIT[profile], profile)
     raw_freshness = str(result.get("freshness", ""))
     freshness = (
         "last transferred checkpoint"
@@ -434,6 +456,7 @@ def _anonymous_table(section):
             "Percent",
         }
     )
+    columns |= {c.replace(" (local)", " (UTC)") for c in columns if c.endswith(" (local)")}
     safe = {
         "Complete",
         "Partial",

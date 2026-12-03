@@ -32,6 +32,98 @@ from diranalyser_core.settings import DEFAULTS
 from test_core import Generated
 
 
+class AnalysisOrdering(unittest.TestCase):
+    def test_renderer_failure_identifies_pdf_dependency_without_publishing(self):
+        from diranalyser_core.output import friendly_error
+        from diranalyser_core.report_dependencies import ReportDependencyError
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "Synthetic scope"
+            root.mkdir()
+            policy = Policy.personal()
+            result = scan(ScanRequest(str(root), policy=policy))
+            for state, expected in (("missing", "ReportLab is not installed"), ("import", "Importing ReportLab failed")):
+                target = Path(work) / f"{state}.pdf"
+                with patch("diranalyser_core.reports.subprocess.Popen") as popen:
+                    worker = popen.return_value
+                    worker.communicate.return_value = (None, f"Renderer dependency {state}: reportlab\n".encode())
+                    worker.returncode = 1
+                    worker.poll.return_value = 1
+                    with self.assertRaises(ReportDependencyError) as error:
+                        export_report(result, target, policy=policy, format="pdf")
+                message = friendly_error(error.exception)
+                self.assertIn("PDF export", message)
+                self.assertIn(expected, message)
+                self.assertIn("doctor", message)
+                self.assertIn("CSV or JSON", message)
+                self.assertFalse(target.exists())
+
+    def test_executive_overview_and_chart_select_the_same_largest_branches(self):
+        from diranalyser_core.report_renderer import chart_data
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for name, amount in (
+                ("A", 2_000_001), ("B", 2_000_003), ("C", 2_000_002), ("D", 2_000_003),
+                ("E", 2_000_001), ("Z", 2_000_004),
+            ):
+                branch = root / name
+                branch.mkdir()
+                with (branch / "file.dat").open("wb") as stream:
+                    stream.truncate(amount)
+            with (root / "root.txt").open("wb") as stream:
+                stream.truncate(20_000_000)
+            policy = Policy.personal()
+            result = scan(ScanRequest(str(root), policy=policy, distribution=True))
+            names = ["Z", "B", "D", "C", "A"]
+            report = report_view(result, policy=policy, identified=True)
+            self.assertEqual([r["label"] for r in report["branches"]], names)
+            self.assertEqual([n for n, _ in chart_data(report, "size")[2]], names)
+            technical = report_view(result, policy=policy, identified=True, profile="technical")
+            self.assertEqual(
+                [(label, value) for metric, label, value in technical["operational_labels"] if metric.startswith("File type")],
+                [(".dat", 6), (".txt", 1)],
+            )
+            selected = report_view(
+                result, policy=policy, identified=True,
+                selection={"mode": "overview", "scope": "first-level", "sections": []},
+            )
+            sections = {s["name"]: s for s in selected["sections"]}
+            self.assertEqual([r[0] for r in sections["Storage distribution"]["rows"]], names)
+            self.assertEqual(sections["Root-level files"]["rows"][0][1], 20_000_000)
+
+    def test_oldest_candidate_is_retained_before_the_collection_cap(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for name, amount, mtime in (("old", 1, 978307200), ("larger", 10_000, 1262304000)):
+                branch = root / name
+                branch.mkdir()
+                file = branch / "file"
+                file.write_bytes(b"x" * amount)
+                for path in (file, branch):
+                    os.utime(path, (mtime, mtime))
+            policy = Policy.personal()
+            result = scan(ScanRequest(str(root), policy=policy, inactive="2020-01-01", candidate_limit=1))
+            self.assertEqual(result["candidate_count"], 2)
+            self.assertEqual([r["path"] for r in result["candidates"]], ["old"])
+
+    def test_file_pages_use_instants_and_keep_missing_last_in_both_directions(self):
+        from diranalyser_core.fileview import page
+
+        rows = [
+            ("missing", 0, "", ""),
+            ("later", 0, "2024-10-27T03:30:00.000000001+02:00", ""),
+            ("earlier", 0, "2024-10-27T03:30:00.000000002+03:00", ""),
+            ("same", 0, "2024-10-27T00:30:00.000000002Z", ""),
+        ]
+        for desc, names in ((True, ["later", "earlier", "same", "missing"]),
+                            (False, ["earlier", "same", "later", "missing"])):
+            first, count, cursor = page(rows, 2, desc, limit=2)
+            last, _, _ = page(rows, 2, desc, after=cursor, limit=2)
+            self.assertEqual(count, 4)
+            self.assertEqual([r[0] for r in first + last], names)
+
+
 class DirectoryExports(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="diranalyser-branch-export-")
@@ -163,7 +255,7 @@ class DirectoryExports(unittest.TestCase):
         reference = datetime.fromisoformat(complete["age_reference"]).timestamp()
         self.assertAlmostEqual(rows[0]["mtime_age_days"], (reference - now / 10**9) / 86400, places=7)
         smallest = write("rank", mode="top", limit=4, sort="logical_bytes")
-        self.assertEqual([r["name"] for r in smallest["directories"]], ["empty", "old"])
+        self.assertEqual([r["name"] for r in smallest["directories"]], ["empty", "old", "unreadable"])
         filtered = write("filtered", mode="filtered", minimum_bytes=5, min_age_days=1)
         self.assertEqual([r["name"] for r in filtered["directories"]], ["old"])
         result["summary"]["direct_complete"] = False
@@ -193,10 +285,16 @@ class DirectoryExports(unittest.TestCase):
         self.assertIn(result["result_id"], pages[0])
         self.assertIn("Exported directories: 250", pages[0])
         dest = self.base / "branches.xlsx"
+        branch = next(r for r in result["nodes"] if r["path"] != ".")
+        branch["logical_bytes"] = (1 << 60) + 1
         export_directories(result, dest, policy=self.policy, format="xlsx", identified=True)
         book = load_workbook(dest, read_only=True)
         try:
-            self.assertEqual(len(list(book["Directories"].values)), 251)
+            rows = list(book["Directories"].values)
+            self.assertEqual(len(rows), 251)
+            size_column = rows[0].index("Recursive logical bytes")
+            branch_row = next(row for row in rows[1:] if row[0] == branch["path"])
+            self.assertEqual(branch_row[size_column], str(branch["logical_bytes"]))
             self.assertEqual(dict(book["Observation"].values)["rows"], 250)
         finally:
             book.close()
@@ -314,9 +412,9 @@ class AnalysisReports(unittest.TestCase):
                 section = next(
                     s
                     for s in load_view(path, self.policy)["sections"]
-                    if s["name"] == "Storage distribution"
+                    if s["name"] == "Root-level files"
                 )
-                self.assertEqual(section["rows"][0][0:4], ["Files in current directory", 7, 1, 0])
+                self.assertEqual(section["rows"][0][0:3], ["Files in current directory", 7, 1])
                 self.assertEqual(section["rows"][0][-1], "complete")
             elif fmt == "csv":
                 with path.open(newline="", encoding="utf-8") as stream:
@@ -443,7 +541,8 @@ class AnalysisReports(unittest.TestCase):
             ):
                 self.assertIn(field, human)
             for stamp in (modified, created):
-                self.assertIn(local_time(stamp), human)
+                self.assertIn(local_time(stamp, detail="compact"), human)
+                self.assertNotIn(local_time(stamp), human)
                 self.assertNotIn(stamp, human)
             self.assertNotIn("invalid saved timestamp", human)
             self.assertIn("N/A", human)

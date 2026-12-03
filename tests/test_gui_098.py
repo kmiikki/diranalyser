@@ -78,7 +78,7 @@ class Desktop098(unittest.TestCase):
                 "coverage",
             )
             w.show_findings()
-            table.sortItems(1, self.gui.Qt.SortOrder.AscendingOrder)
+            table.horizontalHeader().sectionClicked.emit(1)
             names = [table.item(i, 0).text() for i in range(table.rowCount())]
             self.assertLess(names.index("old"), names.index("recent"))
             w.current_analysis_export()
@@ -101,6 +101,41 @@ class Desktop098(unittest.TestCase):
             w.persist_display()
             self.assertEqual(w.settings.values["analysis_scope"], "normal")
 
+    def test_analysis_default_and_manual_order_apply_before_top_n(self):
+        w = self.w
+        table = w.find_table
+        header = table.horizontalHeader()
+        for scope, size_column in (("normal", 1), ("first-level", 2)):
+            with self.subTest(scope=scope):
+                w.analysis_scope.setCurrentIndex(w.analysis_scope.findData(scope))
+                w.rank_limit.setValue(2)
+                w.find_view.setCurrentText("Largest files")
+                self.assertEqual(header.sortIndicatorSection(), size_column)
+                self.assertEqual(header.sortIndicatorOrder(), self.gui.Qt.SortOrder.DescendingOrder)
+                current = w.find_evidence.copy()
+                self.assertEqual(current[0][size_column], len("Synthetic direct file"))
+
+                header.sectionClicked.emit(size_column)
+                least = w.find_evidence.copy()
+                self.assertEqual([row[size_column] for row in least], [7, 7])
+                w.current_analysis_export()
+                self.assertEqual(w.report_selection_spec(self.result)["sections"][0]["rows"], least)
+
+                w.report_content.setCurrentIndex(w.report_content.findData("selected"))
+                w.report_sections = {"Largest files"}
+                self.assertEqual(w.report_selection_spec(self.result)["sections"][0]["rows"], current)
+                self.assertEqual(w.find_evidence, least)
+
+                w.find_view.setCurrentText("Oldest modification")
+                column = header.sortIndicatorSection()
+                self.assertIn("Oldest modification", table.horizontalHeaderItem(column).text())
+                self.assertEqual(header.sortIndicatorOrder(), self.gui.Qt.SortOrder.AscendingOrder)
+                w.find_view.setCurrentText("Most recently modified")
+                column = header.sortIndicatorSection()
+                self.assertEqual(header.sortIndicatorOrder(), self.gui.Qt.SortOrder.DescendingOrder)
+                self.assertRegex(table.item(0, column).text(), r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+                self.assertIn("UTC", table.item(0, column).toolTip())
+
     def test_unknown_survives_storage_and_recursive_distributions(self):
         w = self.w
         table = {r["label"]: r for r in w.model.rows}
@@ -119,9 +154,7 @@ class Desktop098(unittest.TestCase):
         )
         self.assertEqual(w.find_table.item(direct, 4).text(), "complete")
         w.find_view.setCurrentText("Largest directories")
-        self.assertNotIn(
-            "denied", [w.find_table.item(i, 0).text() for i in range(w.find_table.rowCount())]
-        )
+        self.assertEqual(w.find_table.item(w.find_table.rowCount() - 1, 0).text(), "denied")
         for mode in ("File age", "File size", "File type"):
             w.find_view.setCurrentText(mode)
             self.assertEqual(w.find_table.horizontalHeaderItem(0).text(), "Directory")

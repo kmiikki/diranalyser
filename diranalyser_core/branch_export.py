@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .findings import timestamp_status
+from .ordering import ordered
 from .inventory import safe_csv_path
 from .model import date_value, timestamp_ns
 from .output import publish_file
@@ -155,8 +156,8 @@ class DirectoryStage:
             direction = "DESC" if self.descending else "ASC"
             # Physical key order permits streaming sorted output without a temporary sorting table.
             self.db.execute(f"""CREATE TABLE branches (
-                missing INTEGER, sort_value, ordinal INTEGER, data TEXT,
-                PRIMARY KEY (missing, sort_value {direction}, ordinal)) WITHOUT ROWID""")
+                missing INTEGER, sort_value, path_key BLOB, ordinal INTEGER, data TEXT,
+                PRIMARY KEY (missing, sort_value {direction}, path_key, ordinal)) WITHOUT ROWID""")
             return self
         except BaseException:
             self.__exit__(None, None, None)
@@ -174,10 +175,11 @@ class DirectoryStage:
         key = _sort_value(row, self.sort)
         try:
             self.db.execute(
-                "INSERT INTO branches VALUES (?,?,?,?)",
+                "INSERT INTO branches VALUES (?,?,?,?,?)",
                 (
                     int(key is None),
                     "" if key is None else key,
+                    node["path"].encode("utf-8", "surrogatepass"),
                     self.count,
                     json.dumps(row, ensure_ascii=True),
                 ),
@@ -190,7 +192,7 @@ class DirectoryStage:
         self.db.commit()
         direction = "DESC" if self.descending else "ASC"
         for (data,) in self.db.execute(
-            f"SELECT data FROM branches ORDER BY missing, sort_value {direction}, ordinal"
+            f"SELECT data FROM branches ORDER BY missing, sort_value {direction}, path_key, ordinal"
         ):
             yield json.loads(data)
 
@@ -250,9 +252,14 @@ def _write_rows(path, fmt, keys, rows, info, preferences):
                 json.dump(machine(row), stream, ensure_ascii=True, allow_nan=False)
             stream.write("]}\n")
     elif fmt == "xlsx":
-        from openpyxl import Workbook
-        from openpyxl.cell import WriteOnlyCell
-        from openpyxl.worksheet._writer import WorksheetWriter
+        try:
+            from openpyxl import Workbook
+            from openpyxl.cell import WriteOnlyCell
+            from openpyxl.worksheet._writer import WorksheetWriter
+        except ImportError as error:
+            from .report_dependencies import ReportDependencyError, import_issue
+
+            raise ReportDependencyError("xlsx", *import_issue(error, "xlsx")) from error
 
         class LocalSheetWriter(WorksheetWriter):
             def cleanup(self):
@@ -285,16 +292,18 @@ def _write_rows(path, fmt, keys, rows, info, preferences):
     else:
         from .directory_pdf import directory_pdf
 
-        directory_pdf(path, keys, COLUMNS, rows, info)
+        try:
+            directory_pdf(path, keys, COLUMNS, rows, info, preferences)
+        except ImportError as error:
+            from .report_dependencies import ReportDependencyError, import_issue
+
+            raise ReportDependencyError("pdf", *import_issue(error, "pdf")) from error
 
 
 def _xlsx_cell(sheet, value, cell_type):
-    if isinstance(value, str):
-        value = literal(value)
-    cell = cell_type(sheet, value=value)
-    if isinstance(value, str):
-        cell.data_type = "s"
-    return cell
+    from .report_renderer import xlsx_cell
+
+    return xlsx_cell(sheet, literal(value) if isinstance(value, str) else value, cell_type)
 
 
 def export_directories(
@@ -353,14 +362,14 @@ def export_directories(
         from itertools import chain
 
         source = chain(_immediate(result["nodes"]), _immediate(result.get("mounts", ())))
-        projected = [
-            _project(node, index, identified, ownership, keys, sort)
+        projected = (
+            (node["path"], _project(node, index, identified, ownership, keys, sort))
             for index, node in enumerate(source, 1)
-        ]
-        known = [r for r in projected if _sort_value(r, sort) is not None]
-        known.sort(key=lambda row: _sort_value(row, sort), reverse=descending)
-        ordered = known + [r for r in projected if _sort_value(r, sort) is None]
-        ordered_rows = ordered.__iter__
+        )
+        selected = ordered(projected, lambda pair: _sort_value(pair[1], sort), descending, lambda pair: pair[0])
+
+        def ordered_rows():
+            return (row for _, row in selected)
     else:
         if (
             result.get("job_id") != staged.request.job_id
@@ -389,8 +398,6 @@ def export_directories(
         count = 0
         for row in ordered_rows():
             _cancel(cancelled)
-            if mode == "top" and sort != "status" and _sort_value(row, sort) is None:
-                continue
             row = dict(row)
             for column, stamp in (
                 ("mtime_age_days", "newest_mtime_ns"),

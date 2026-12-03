@@ -6,6 +6,7 @@ import hashlib
 import heapq
 import io
 import os
+import re
 import stat
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 
 from .engine import NativeFS
 from .inventory import complete_file_rows
+from .ordering import analysis_order, sort_key
 from .policy import from_dict
 
 
@@ -24,6 +26,19 @@ def stamp(ns):
         datetime.fromtimestamp(ns // 10**9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         + f".{ns % 10**9:09d}Z"
     )
+
+
+def instant_ns(value):
+    """Keep the original nanoseconds when reading the listing's ISO timestamp."""
+    from .model import timestamp_ns
+
+    if value is None or value == "":
+        return None
+    if isinstance(value, int):
+        return value
+    fraction = re.search(r"[.,](\d{7,9})", value)
+    remainder = int(fraction[1].ljust(9, "0")[6:]) if fraction else 0
+    return timestamp_ns(datetime.fromisoformat(value)) + remainder
 
 
 def retained_rows(result, policy):
@@ -135,20 +150,22 @@ def filtered(
             yield row
 
 
-def page(rows, column=0, descending=False, after=None, limit=100):
+def page(rows, column=0, descending=analysis_order("File listing")[1], after=None, limit=100):
     """Scan matching rows once, retaining at most limit + 1 sortable keys."""
     count = 0
 
     def keyed():
         nonlocal count
         for row in rows:
-            value = os.path.basename(row[0]) if column == 4 else row[column]
-            key = (value.casefold() if isinstance(value, str) else value, row[0])
+            value = os.path.basename(row[0]) if column == 4 else (
+                instant_ns(row[2]) if column == 2 else row[column]
+            )
+            key = sort_key(value, descending, row[0])
             count += 1
-            if after is None or (key < after if descending else key > after):
+            if after is None or key > after:
                 yield key, row
 
-    chosen = (heapq.nlargest if descending else heapq.nsmallest)(limit + 1, keyed())
+    chosen = heapq.nsmallest(limit + 1, keyed())
     more = len(chosen) > limit
     chosen = chosen[:limit]
     return [r for _, r in chosen], count, chosen[-1][0] if more else None

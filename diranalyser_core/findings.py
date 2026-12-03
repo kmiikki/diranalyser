@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from .inventory import spreadsheet_string
+from .ordering import ranked_records, ordered
 from .policy import check_output, from_dict
 from .reports import _publish_file
 
@@ -22,8 +23,20 @@ COMPAT_HEADINGS = (
 )
 
 
+def ranked_compatibility(data):
+    from .ordering import analysis_order
+
+    _, descending = analysis_order("Compatibility")
+    return ordered(
+        data.get("details", ()),
+        lambda r: r.get("excess"),
+        descending,
+        lambda r: (r.get("path") or "", r["rule"], r["kind"]),
+    )
+
+
 def compatibility_rows(data, named):
-    for index, row in enumerate(data.get("details", ()), 1):
+    for index, row in enumerate(ranked_compatibility(data), 1):
         yield (
             row.get("path") if named else f"Finding {index}",
             row["kind"],
@@ -77,6 +90,8 @@ def metric_rows(data, prefix=""):
 DIRECTORY_MODES = (
     "Largest directories",
     "Directory modification times",
+    "Most recently modified",
+    "Oldest modification",
     "Directory creation times",
     "Regular file count",
     "Descendant directory count",
@@ -220,11 +235,14 @@ LIFECYCLE_FIELDS = {
     "directory_birth_ns": "Own directory creation (local)",
     "newest_file_mtime_ns": "Latest file modification in subtree (local)",
     "newest_directory_mtime_ns": "Latest directory modification in subtree (local)",
+    "oldest_mtime_ns": "Oldest modification in subtree (local)",
 }
 LIFECYCLE_DEFAULT = tuple(LIFECYCLE_FIELDS)[:7]
 LIFECYCLE_MODES = (
     "Largest directories",
     "Directory modification times",
+    "Most recently modified",
+    "Oldest modification",
     "Directory creation times",
     "Regular file count",
     "Descendant directory count",
@@ -233,29 +251,16 @@ LIFECYCLE_MODES = (
 )
 
 
-def lifecycle_nodes(
-    result, mode="Directory modification times", *, first_level=True, minimum=0, limit=None
-):
+def lifecycle_nodes(result, mode="Show all directories", *, first_level=True, minimum=0, limit=None):
     """Select retained branch rows; an unknown measurement never ranks as zero."""
-    field = {
-        "Largest directories": "logical_bytes",
-        "Regular file count": "files",
-        "Descendant directory count": "directories",
-        "Directory modification times": "newest_mtime_ns",
-        "Directory creation times": "newest_birth_ns",
-    }.get(mode)
     nodes = [
         row
         for row in result["nodes"]
         if row["path"] != "."
         and (not first_level or "/" not in row["path"])
         and (not minimum or row["logical_bytes"] is not None and row["logical_bytes"] >= minimum)
-        and (mode != "Largest directories" or row["logical_bytes"] is not None)
     ]
-    if field:
-        nodes.sort(key=lambda r: (r.get(field) is None, -(r.get(field) or 0), r["path"]))
-    else:
-        nodes.sort(key=lambda r: r["path"])
+    nodes = ranked_records(nodes, mode)
     return nodes[:limit] if limit is not None else nodes
 
 
@@ -299,14 +304,6 @@ def timestamp_status(row, field):
     if missing:
         return "metadata incomplete"
     return "partial traversal" if partial else "complete"
-
-
-def timestamp_label(row, field, local_time):
-    status = timestamp_status(row, field)
-    if status == "unavailable":
-        return "N/A"
-    text = local_time(row[field])
-    return text if status == "complete" else f"{text} (observed; {status})"
 
 
 def branch_categories(result, mode, row):

@@ -11,8 +11,12 @@ from pathlib import Path
 
 if __package__:
     from . import permission_display as pd
+    from .ordering import analysis_order, category_order, ordered
+    from .report_dependencies import import_issue
 else:  # Executed directly by the isolated report worker.
     import permission_display as pd
+    from ordering import analysis_order, category_order, ordered
+    from report_dependencies import import_issue
 
 
 def formatted(value):
@@ -39,16 +43,48 @@ def direct_file_coverage(record):
     )
 
 
-def human_size(value):
+UNITS = ("SI", "IEC", "bytes", "B", "kB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "PiB")
+
+
+def size(value, system="SI"):
     if value is None:
-        return "Unavailable"
-    for unit in ("B", "kB", "MB", "GB", "TB", "PB"):
-        if abs(value) < 1000 or unit == "PB":
-            return f"{value:,} B" if unit == "B" else f"{value:,.2f} {unit}"
-        value /= 1000
+        return "N/A"
+    if system in {"bytes", "B"}:
+        return f"{value:,} B"
+    if system in UNITS[4:]:
+        exponent = "kmgtp".index(system[0].lower()) + 1
+        divisor = 1024 if "i" in system else 1000
+        return f"{value / divisor**exponent:,.2f} {system}"
+    step = 1024 if system == "IEC" else 1000
+    for unit in (
+        ("B", "KiB", "MiB", "GiB", "TiB", "PiB") if step == 1024 else ("B", "kB", "MB", "GB", "TB", "PB")
+    ):
+        if abs(value) < step or unit.endswith("PB") or unit.endswith("PiB"):
+            return f"{value:,.0f} {unit}" if unit == "B" else f"{value:,.2f} {unit}"
+        value /= step
 
 
-def local_time(value):
+def human_size(value, system="SI"):
+    return "Unavailable" if value is None else size(value, system)
+
+
+LOCAL_TIME_NOTE = "All timestamps are displayed in local time, including applicable daylight saving time."
+
+
+def report_time(value, profile):
+    return local_time(value, detail="offset" if profile == "technical" else "compact")
+
+
+def report_sizes(view):
+    return view.get("chart_unit", "SI")
+
+
+def report_categories(mode, mapping):
+    keys = category_order(mode, ((label, count, None) for label, count in mapping.items()))
+    return ordered(mapping.items(), lambda row: keys[row[0]], analysis_order(mode)[1], lambda row: row[0])
+
+
+def local_time(value, *, detail="full"):
     """Convert each aware instant using the operating system's rules for that date."""
     from datetime import datetime, timezone
 
@@ -63,12 +99,16 @@ def local_time(value):
     if value.tzinfo is None:
         raise ValueError("A timestamp must have a timezone")
     local = value.astimezone()
+    if detail == "compact":
+        return f"{local:%Y-%m-%d %H:%M:%S}"
     offset = local.strftime("%z")
     value = offset[:3] + ":" + offset[3:5] + (":" + offset[5:] if len(offset) > 5 else "")
+    if detail == "offset":
+        return f"{local:%Y-%m-%d %H:%M:%S} {value}"
     return f"{local:%Y-%m-%d %H:%M:%S %Z} (UTC{value})"
 
 
-def lookup_description(raw):
+def lookup_description(raw, *, profile=None):
     if not raw:
         return "Not requested"
     try:
@@ -83,7 +123,7 @@ def lookup_description(raw):
             elif val is not None:
                 when = key in ("time", "queried_at") or key.endswith("_utc")
                 display = (
-                    local_time(val)
+                    (report_time(val, profile) if profile else local_time(val))
                     if when
                     else pd.status_text(val)
                     if key in ("resolution", "enrichment", "status")
@@ -94,9 +134,9 @@ def lookup_description(raw):
     return " · ".join(entries(facts)) or "No lookup detail"
 
 
-def display_value(key, value):
+def display_value(key, value, *, profile=None, system="SI"):
     if isinstance(value, str) and value.startswith("{") and '"resolution"' in value:
-        return lookup_description(value)
+        return lookup_description(value, profile=profile)
     if value is not None:
         if key in ("scanner_peak_bytes", "application_peak_bytes"):
             return f"{value / (1 << 20):,.2f} MiB"
@@ -111,9 +151,9 @@ def display_value(key, value):
         if key in ("elapsed_seconds", "active_seconds", "paused_seconds"):
             return f"{value:,.6f} s"
         if key in ("average_regular_file_bytes", "logical_bytes"):
-            return human_size(value)
+            return human_size(value, system)
     if is_timestamp(key):
-        return local_time(value)
+        return report_time(value, profile) if profile else local_time(value)
     return formatted(value)
 
 
@@ -182,7 +222,7 @@ def observation_measurement(section, key, value):
     )
 
 
-def criteria_text(criteria):
+def criteria_text(criteria, profile=None):
     lines = [
         f"{criteria['preset'].title()} scan. Retained directory levels: {criteria['retention_depth']}.",
         "Traversal depth: "
@@ -196,9 +236,9 @@ def criteria_text(criteria):
     ]
     if criteria.get("cutoff"):
         objects = "files" if criteria["rule"] == "file_only" else "files and directories"
-        lines.append(f"Review {objects} modified strictly before {local_time(criteria['cutoff'])}.")
+        lines.append(f"Review {objects} modified strictly before {report_time(criteria['cutoff'], profile)}.")
     if criteria.get("earliest_review"):
-        lines.append("Earliest review: " + local_time(criteria["earliest_review"]) + ".")
+        lines.append("Earliest review: " + report_time(criteria["earliest_review"], profile) + ".")
     return " ".join(lines)
 
 
@@ -269,7 +309,7 @@ def permission_sections(view):
         ("file", "Retained matching file examples"),
     ):
         rows = [
-            (r["label"], human_size(r["logical_bytes"]), "Complete" if r["size_complete"] else "Partial")
+            (r["label"], human_size(r["logical_bytes"], report_sizes(view)), "Complete" if r["size_complete"] else "Partial")
             for r in view.get("permission_matches", [])
             if ("root" if r["label"] == "." else r["kind"]) == kind
         ]
@@ -293,7 +333,7 @@ def permission_sections(view):
                 name,
                 row["directories"],
                 row["files"],
-                human_size(row["logical_bytes"]),
+                human_size(row["logical_bytes"], report_sizes(view)),
                 ", ".join(row["objects"]),
             ]
             if technical:
@@ -321,7 +361,7 @@ def permission_sections(view):
                     pd.principal(kind, identifier, facts),
                     kind,
                     identifier,
-                    shorten(lookup_description(raw), 950),
+                    shorten(lookup_description(raw, profile=view["profile"]), 950),
                 )
             )
     if identities:
@@ -374,7 +414,7 @@ def permission_numeric_columns(columns):
     return tuple(i for i, column in enumerate(columns) if column in measurements)
 
 
-def explicit_context(view):
+def explicit_context(view, *, visual=True):
     mode = {
         "overview": "General overview",
         "current": "Current analysis",
@@ -382,27 +422,44 @@ def explicit_context(view):
         "all": "All collected analyses",
     }[view["content_mode"]]
     scope = "First-level directories" if view["analysis_scope"] == "first-level" else "Normal analysis"
-    return [
+    zone = "local" if visual else "UTC"
+
+    def instant(key):
+        return report_time(view[key], view["profile"]) if visual else view[key]
+
+    rows = [
         ("Report content", mode),
         ("Analysis scope", scope),
         ("Source", view["scope"]),
         ("Observation", view["result_id"]),
         ("Revision", view["revision"]),
-        ("Started (local)", local_time(view["started"])),
-        ("Ended (local)", local_time(view["ended"])),
+        (f"Started ({zone})", instant("started")),
+        (f"Ended ({zone})", instant("ended")),
         ("Report ID", view["report_id"]),
         ("Profile row limit per section", view["display_cap"]),
         ("Status / coverage", view["status"] + " / " + view["coverage"]),
         ("Finality", view["finality"]),
     ]
+    if view["profile"] == "technical":
+        rows += [
+            ("Report schema", view["schema_version"]),
+            ("Application version", view["application_version"]),
+            (f"Report generated ({zone})", instant("generated_at")),
+            ("Freshness", view["freshness"]),
+            ("Effective output policy", ", ".join(
+                heading(k) + (" permitted" if on else " restricted")
+                for k, on in view["policy_permissions"].items()
+            )),
+        ]
+    return rows
 
 
-def lifecycle_local_time(value):
+def lifecycle_local_time(value, profile="standard"):
     """Treat malformed saved presentation cells as unavailable."""
     if not isinstance(value, str) or not value:
         return None
     try:
-        return local_time(value)
+        return report_time(value, profile)
     except ValueError, OverflowError, OSError:
         return None
 
@@ -421,23 +478,28 @@ def explicit_sections(view, *, local_timestamps=False):
         )
         columns, rows = section["columns"], section["rows"]
         if local_timestamps:
-            timestamps = {
-                i
+            timestamps = {i for i, column in enumerate(columns) if column.endswith(" (UTC)")}
+            sizes = {i for i, column in enumerate(columns) if column in (
+                "Logical size", "Affected logical size", "Size", "Observed file bytes"
+            ) or column == "Logical bytes" and view["profile"] != "technical"}
+            columns = [
+                column.replace("(UTC)", "(local)") if i in timestamps
+                else "Logical size" if i in sizes and column == "Logical bytes"
+                else column
                 for i, column in enumerate(columns)
-                if column in ("Latest modification in subtree (UTC)", "Latest creation in subtree (UTC)")
-            }
-            if timestamps:
-                columns = [
-                    column.replace("(UTC)", "(local)") if i in timestamps else column
-                    for i, column in enumerate(columns)
+            ]
+            explanation = explanation.replace(" (UTC) ascending", " (local) ascending").replace(
+                " (UTC) descending", " (local) descending"
+            )
+            rows = [
+                [
+                    lifecycle_local_time(value, view["profile"]) if i in timestamps
+                    else human_size(value, report_sizes(view)) if i in sizes and type(value) is int
+                    else formatted(value) if type(value) in (int, float, bool) else value
+                    for i, value in enumerate(row)
                 ]
-                rows = [
-                    [
-                        lifecycle_local_time(value) if i in timestamps else value
-                        for i, value in enumerate(row)
-                    ]
-                    for row in rows
-                ]
+                for row in rows
+            ]
         yield section["name"], explanation, columns, rows
         if chart := section.get("chart"):
             yield (
@@ -487,7 +549,7 @@ def chart_data(view, kind):
             unit = "Percent of observed tree"
         return "Observed first-level branches", unit, pairs
     if view["profile"] == "performance":
-        return "File size distribution", "Observed files", list(view["file_size_counts"].items())
+        return "File size distribution", "Observed files", report_categories("File size", view["file_size_counts"])
     bins = {
         "age-count": ("age_count_bins", "Age distribution", "Observed files"),
         "age-bytes": ("age_byte_bins", "Age distribution", "Observed logical bytes"),
@@ -495,14 +557,14 @@ def chart_data(view, kind):
     }
     if kind in bins:
         field, title, unit = bins[kind]
-        return title, unit, list(view[field].items())
+        return title, unit, report_categories("File size" if kind == "file-size" else "File age", view[field])
     if kind in ("monthly", "yearly"):
         return (
             f"{kind.title()} file mtime distribution ("
             + ("local calendar" if view.get("local_period_bytes") else "UTC calendar")
             + ")",
             "Observed logical bytes",
-            sorted((view.get("local_period_bytes") or view["period_bytes"])[kind].items(), reverse=True),
+            report_categories("Modification month", (view.get("local_period_bytes") or view["period_bytes"])[kind]),
         )
     if kind == "branch-age":
         return (
@@ -534,9 +596,12 @@ def chart_data(view, kind):
     if field == "branches":
         direct_key = {"logical_bytes": "direct_bytes", "files": "direct_files"}.get(measure)
         direct = view["totals"].get(direct_key)
-        if direct is not None and view["totals"].get("direct_files"):
+        if direct is not None and view["totals"].get("direct_files") and view["profile"] != "executive":
             rows.append(("Files in current directory", direct))
-    rows.sort(key=lambda entry: -entry[1])
+    if kind in ("files", "directories"):
+        rows = ordered(rows, lambda row: row[1], True, lambda row: row[0])
+    elif field == "branches" and view["profile"] != "executive":
+        rows = ordered(rows, lambda row: row[1], analysis_order("Storage distribution")[1], lambda row: row[0])
     title = {
         "size": "Observed storage by branch",
         "files": "Regular files by branch",
@@ -680,14 +745,23 @@ def pdf_file(v, path):
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import (
         BaseDocTemplate,
+        CondPageBreak,
         Flowable,
         Frame,
         LongTable,
-        PageBreak,
         PageTemplate,
         Paragraph,
         TableStyle,
     )
+
+    profile = v["profile"]
+    system = report_sizes(v)
+
+    def shown_time(value):
+        return report_time(value, profile)
+
+    def shown_size(value):
+        return human_size(value, system)
 
     fontdir = Path(reportlab_path).parent / "fonts"
     for name, file in (("Evidence", "Vera.ttf"), ("Evidence-Bold", "VeraBd.ttf")):
@@ -724,6 +798,7 @@ def pdf_file(v, path):
         styles[style + "_numeric"] = ParagraphStyle(
             style + "_numeric", parent=styles[style], alignment=TA_RIGHT
         )
+    styles["table_title"] = ParagraphStyle("table_title", parent=styles["h"], keepWithNext=False)
 
     def p(text, style="body"):
         return Paragraph(safe(text), styles[style])
@@ -738,7 +813,7 @@ def pdf_file(v, path):
 
     class Doc(BaseDocTemplate):
         def afterFlowable(self, f):
-            if isinstance(f, Paragraph) and f.style.name in ("title", "h"):
+            if isinstance(f, Paragraph) and f.style.name in ("title", "h", "table_title"):
                 label = f.getPlainText()
                 anchor = f"section-{self.seq.nextf('bookmarks')}"
                 self.canv.bookmarkPage(anchor)
@@ -778,8 +853,23 @@ def pdf_file(v, path):
         )
     )
 
-    def table(rows, widths, numeric=(), *, numeric_fields=()):
+    def table(rows, widths, numeric=(), *, numeric_fields=(), timestamps=()):
         widths = list(widths)
+        if timestamps:
+            measured = {
+                col: max(
+                    (pdfmetrics.stringWidth(str(row[col]), "Evidence", 8) + 14 for row in rows[1:]),
+                    default=widths[col],
+                )
+                for col in timestamps
+            }
+            available = width - sum(measured.values())
+            flexible = sum(w for col, w in enumerate(widths) if col not in measured)
+            if flexible and available >= 45 * (len(widths) - len(measured)):
+                widths = [
+                    measured[col] if col in measured else w * available / flexible
+                    for col, w in enumerate(widths)
+                ]
         # Make room for a measurement when another column has room to spare.
         for col in numeric:
             need = max(
@@ -787,7 +877,7 @@ def pdf_file(v, path):
                 default=0,
             )
             if need > widths[col]:
-                donors = [i for i in range(len(widths)) if i not in numeric]
+                donors = [i for i in range(len(widths)) if i not in numeric and i not in timestamps]
                 if donors:
                     donor = max(donors, key=widths.__getitem__)
                     extra = min(need - widths[col], max(0, widths[donor] - 65))
@@ -811,8 +901,8 @@ def pdf_file(v, path):
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("LEFTPADDING", (0, 0), (-1, -1), 6),
             ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
             (
                 "ROWBACKGROUNDS",
                 (0, 1),
@@ -828,6 +918,8 @@ def pdf_file(v, path):
         p(title, "title"),
         p(f"{v['status'].upper()}   /   {v['coverage'].upper()} COVERAGE", "num"),
     ]
+    if profile in ("executive", "standard"):
+        story.append(p(LOCAL_TIME_NOTE, "small"))
     if note := mount_exclusion_note(v):
         story.append(p(note))
     if v.get("content_note"):
@@ -885,16 +977,33 @@ def pdf_file(v, path):
                 continue
             if not columns or not rows:
                 continue
-            # Repeat the first column in each horizontal band so wide selections
-            # remain legible on A4 without dropping any chosen fields.
-            bands = [[0, *range(i, min(i + 4, len(columns)))] for i in range(1, len(columns), 4)] or [
-                [0]
+            keep = [
+                i for i in range(len(columns))
+                if i == 0 or profile == "technical" or any(row[i] not in (None, "N/A", "Unavailable") for row in rows)
             ]
+            if len(keep) < len(columns):
+                story.append(p("Unavailable columns: " + ", ".join(
+                    column for i, column in enumerate(columns) if i not in keep
+                ), "small"))
+            bands = [[keep[0], *keep[i:i + 6]] for i in range(1, len(keep), 6)] or [[keep[0]]]
             for band in bands:
-                selected_rows = [[columns[i] for i in band]] + [
+                selected_rows = [[{"Descendant directories": "Subdirs"}.get(columns[i], columns[i]) for i in band]] + [
                     ["N/A" if row[i] is None else row[i] for i in band] for row in rows
                 ]
-                story.append(table(selected_rows, [width / len(band)] * len(band)))
+                weights = [
+                    1.65 if i == 0 else 1.45 if columns[i].endswith(" (local)") else 1
+                    for i in band
+                ]
+                raw = next((s["rows"] for s in v["sections"] if s["name"] == name), ())
+                numeric = tuple(
+                    j for j, i in enumerate(band)
+                    if any(type(row[i]) in (int, float) for row in raw)
+                )
+                timestamps = tuple(j for j, i in enumerate(band) if columns[i].endswith(" (local)"))
+                story.append(table(
+                    selected_rows, [width * n / sum(weights) for n in weights], numeric,
+                    timestamps=timestamps,
+                ))
     elif v["profile"] == "performance":
         primary = (
             ("elapsed_seconds", "objects"),
@@ -915,14 +1024,14 @@ def pdf_file(v, path):
             table(
                 [
                     ("Context", "Observation"),
-                    ("Interval", local_time(v["started"]) + " – " + local_time(v["ended"])),
+                    ("Interval", shown_time(v["started"]) + " – " + shown_time(v["ended"])),
                     (
                         "Execution",
                         f"{v['platform']} / {v['architecture']} · {v['scan_mode']} · {v['storage_access']} / {v['storage_protocol']} · cache {v['cache_condition']}",
                     ),
                     (
                         "Population",
-                        f"{count_label(v['regular_files'], 'regular file')} · {count_label(v['descendant_directories'], 'descendant directory', 'descendant directories')} · {human_size(v['logical_bytes'])}"
+                        f"{count_label(v['regular_files'], 'regular file')} · {count_label(v['descendant_directories'], 'descendant directory', 'descendant directories')} · {shown_size(v['logical_bytes'])}"
                         if v["regular_files"] is not None and v["descendant_directories"] is not None
                         else "Unavailable",
                     ),
@@ -941,7 +1050,7 @@ def pdf_file(v, path):
                         f"Errors {v['error_events']} · access denied {v['access_denied']} · resource limits {v['resource_limit_events']}",
                     ),
                     ("Observation", v["result_id"] + f" · revision {v['revision']}"),
-                    ("Report", v["report_id"] + " · " + local_time(v["generated_at"])),
+                    ("Report", v["report_id"] + " · " + shown_time(v["generated_at"])),
                 ],
                 [width * 0.23, width * 0.77],
             ),
@@ -972,7 +1081,7 @@ def pdf_file(v, path):
             story += [
                 p("File size distribution", "h"),
                 table(
-                    [("Bin", "Files")] + list(v["file_size_counts"].items()),
+                    [("Bin", "Files")] + report_categories("File size", v["file_size_counts"]),
                     [width * 0.6, width * 0.4],
                     (1,),
                 ),
@@ -980,16 +1089,16 @@ def pdf_file(v, path):
     else:
         story += [
             p(f"{v['finality'].capitalize()}. Scope: {shorten(v['scope'], 480)}"),
-            p(f"Observed {local_time(v['started'])} to {local_time(v['ended'])}.", "small"),
+            p(f"Observed {shown_time(v['started'])} to {shown_time(v['ended'])}.", "small"),
         ]
         totals = v["totals"]
         story += [
             p("Observed storage", "h"),
             table(
                 [
-                    ("Logical size (SI)", "Regular files", "Descendant directories"),
+                    ("Logical size", "Regular files", "Descendant directories"),
                     (
-                        human_size(totals["logical_bytes"]),
+                        shown_size(totals["logical_bytes"]),
                         formatted(totals["files"]),
                         formatted(totals["directories"]),
                     ),
@@ -999,11 +1108,11 @@ def pdf_file(v, path):
             ),
             p(
                 "Volume capacity: "
-                + human_size(v["capacity"]["total"])
+                + shown_size(v["capacity"]["total"])
                 + ". Reported used: "
-                + human_size(v["capacity"]["used"])
+                + shown_size(v["capacity"]["used"])
                 + ". Reported free: "
-                + human_size(v["capacity"]["free"])
+                + shown_size(v["capacity"]["free"])
                 + ".",
                 "small",
             ),
@@ -1012,7 +1121,7 @@ def pdf_file(v, path):
         if quota and totals["logical_bytes"] is not None:
             story.append(
                 p(
-                    f"Size / Quota: {human_size(totals['logical_bytes'])} / {human_size(quota)} ({totals['logical_bytes'] / quota:.2%}). Manual analytical target."
+                    f"Size / Quota: {shown_size(totals['logical_bytes'])} / {shown_size(quota)} ({totals['logical_bytes'] / quota:.2%}). Manual analytical target."
                 )
             )
         story.append(p("Analysis duration: " + formatted(v["elapsed_seconds"]) + " seconds."))
@@ -1050,7 +1159,7 @@ def pdf_file(v, path):
                         c.setFont("Evidence", 8)
                         c.setFillColor(colors.HexColor("#284652"))
                         c.drawString(0, base, label)
-                        c.drawRightString(self.width, base, human_size(value))
+                        c.drawRightString(self.width, base, shown_size(value))
                         c.setFillColor(colors.HexColor("#e7efed"))
                         c.rect(0, base - 7, self.width, 3, stroke=0, fill=1)
                         c.setFillColor(colors.HexColor("#247065"))
@@ -1070,7 +1179,7 @@ def pdf_file(v, path):
                 if distinct is not None:
                     ownership += f" {state.title()} distinct {'principals' if state == 'unresolved' else 'accounts'} observed: {distinct:,}."
                 if key + "_objects" in summary_metrics:
-                    ownership += f" {state.title()} owner findings: {count_label(summary_metrics[key + '_objects'], 'object')} ({human_size(summary_metrics[key + '_logical_bytes'])})."
+                    ownership += f" {state.title()} owner findings: {count_label(summary_metrics[key + '_objects'], 'object')} ({shown_size(summary_metrics[key + '_logical_bytes'])})."
             story.append(p(ownership))
             summary_metrics = {
                 k: val
@@ -1092,9 +1201,9 @@ def pdf_file(v, path):
                 else "Candidate branches: "
                 + formatted(v["candidate_count"])
                 + " · Cutoff "
-                + local_time(v["criteria"].get("cutoff"))
+                + shown_time(v["criteria"].get("cutoff"))
                 + ". Observed candidate logical bytes: "
-                + human_size(v["candidate_logical_bytes"])
+                + shown_size(v["candidate_logical_bytes"])
                 + (
                     ". Review: " + ", ".join(shorten(r["label"], 50) for r in v["candidates"][:3])
                     if v["profile"] == "executive" and v["candidates"]
@@ -1113,8 +1222,7 @@ def pdf_file(v, path):
             p("Decision context", "h"),
             p(v["limitations"]),
             p(v["next_steps"]),
-            PageBreak(),
-            p("Observation record", "title"),
+            p("Observation record", "h"),
         ]
         audit = [
             ("Report ID", v["report_id"]),
@@ -1122,9 +1230,9 @@ def pdf_file(v, path):
             ("Result revision", v["revision"]),
             ("Report schema", v["schema_version"]),
             ("Application version", v["application_version"]),
-            ("Observation started (local)", local_time(v["started"])),
-            ("Observation completed (local)", local_time(v["ended"])),
-            ("Report generated (local)", local_time(v["generated_at"])),
+            ("Observation started (local)", shown_time(v["started"])),
+            ("Observation completed (local)", shown_time(v["ended"])),
+            ("Report generated (local)", shown_time(v["generated_at"])),
             ("Policy identifier (SHA-256)", v["policy_id"]),
             ("Metric definition identifier (SHA-256)", v["metric_id"]),
             ("Observation policy profile", v.get("policy_profile", "Unknown")),
@@ -1185,10 +1293,20 @@ def pdf_file(v, path):
             (
                 "Metric definition",
                 "Regular-file logical bytes per path. Directory counts exclude the scope root. Reference: "
-                + local_time(v["criteria"].get("reference"))
+                + shown_time(v["criteria"].get("reference"))
                 + ".",
             )
         )
+        if profile == "executive":
+            audit = [row for row in audit if row[0] in (
+                "Report ID", "Result ID", "Result revision", "Report generated (local)", "Coverage", "Detail"
+            )]
+        elif profile == "standard":
+            audit = [
+                row for row in audit
+                if row[0] not in ("Policy identifier (SHA-256)", "Metric definition identifier (SHA-256)",
+                                  "Effective policy permissions", "Policy source", "Report schema")
+            ]
         if v["profile"] == "technical":
             story += [
                 p("Collection methods and reproducibility", "h"),
@@ -1240,10 +1358,10 @@ def pdf_file(v, path):
             rows = [
                 (
                     shorten(r["label"], 450),
-                    human_size(r["logical_bytes"]) if r["logical_bytes"] is not None else "N/A",
+                    shown_size(r["logical_bytes"]) if r["logical_bytes"] is not None else "N/A",
                     formatted(r["files"]) if r["files"] is not None else "N/A",
                     formatted(r["directories"]) if r["directories"] is not None else "N/A",
-                    local_time(r.get("newest_mtime_ns")),
+                    shown_time(r.get("newest_mtime_ns")),
                     r["coverage"],
                 )
                 for r in v[field]
@@ -1251,14 +1369,15 @@ def pdf_file(v, path):
             if field == "branches":
                 direct = totals["direct_files"]
                 logical = totals["direct_bytes"]
-                if direct:
+                root_row = bool(direct and profile != "executive")
+                if root_row:
                     rows.append(
                         (
                             "Files in current directory",
-                            human_size(logical),
+                            shown_size(logical),
                             formatted(direct),
                             "—",
-                            local_time(v.get("direct_mtime_ns")),
+                            shown_time(v.get("direct_mtime_ns")),
                             direct_file_coverage(v),
                         )
                     )
@@ -1275,12 +1394,12 @@ def pdf_file(v, path):
                 remaining = max(
                     0, (totals["directories"] or 0) - sum((r["directories"] or 0) + 1 for r in v[field])
                 )
-                amounts = [r["logical_bytes"] for r in v[field]] + ([logical] if direct else [])
+                amounts = [r["logical_bytes"] for r in v[field]] + ([logical] if root_row else [])
                 if other or missing or remaining:
                     rows.append(
                         (
                             "Other observed branches",
-                            human_size(other),
+                            shown_size(other),
                             formatted(missing),
                             formatted(remaining),
                             "—",
@@ -1308,17 +1427,24 @@ def pdf_file(v, path):
                     (r[0], r[1], r[4]) for r in rows
                 ]
                 story.extend(
-                    [p(title_, "h"), table(listing, [width * 0.49, width * 0.16, width * 0.35], (1,))]
+                    [p(title_, "h"), table(listing, [width * 0.49, width * 0.16, width * 0.35], (1,), timestamps=(2,))]
                 )
                 continue
             if v["profile"] == "executive" and field == "branches":
                 compact = [("Directory", "Logical size and share", "Files", "Directories")] + [
                     r[:4] for r in rows
                 ]
-                story[decision_table_index:decision_table_index] = [
+                section = [
                     p(title_, "h"),
                     table(compact, [width * f for f in (0.43, 0.25, 0.16, 0.16)], (1, 2, 3)),
                 ]
+                if direct:
+                    section.append(p(
+                        f"Files in current directory: {shown_size(logical)} · {count_label(direct, 'regular file')}"
+                        f" · {direct_file_coverage(v)} coverage · Latest modification {shown_time(v.get('direct_mtime_ns'))}.",
+                        "small",
+                    ))
+                story[decision_table_index:decision_table_index] = section
                 continue
             section = [
                 p(title_, "h"),
@@ -1326,7 +1452,7 @@ def pdf_file(v, path):
                     [
                         (
                             "Relative path",
-                            "Logical size (SI)",
+                            "Logical size",
                             "Files",
                             "Dirs",
                             "Latest mtime (local)",
@@ -1334,8 +1460,12 @@ def pdf_file(v, path):
                         )
                     ]
                     + rows,
-                    [width * f for f in (0.32, 0.15, 0.10, 0.09, 0.19, 0.15)],
+                    [width * f for f in (
+                        (0.27, 0.14, 0.09, 0.08, 0.24, 0.18)
+                        if profile == "technical" else (0.30, 0.17, 0.09, 0.08, 0.20, 0.16)
+                    )],
                     (1, 2, 3),
+                    timestamps=(4,),
                 ),
             ]
             if field == "branches" and v["profile"] == "executive":
@@ -1355,7 +1485,7 @@ def pdf_file(v, path):
                 (
                     "Modification month (logical size)",
                     {
-                        k: human_size(n)
+                        k: shown_size(n)
                         for k, n in sorted(
                             (v.get("local_period_bytes") or v["period_bytes"])["monthly"].items()
                         )
@@ -1367,26 +1497,33 @@ def pdf_file(v, path):
                         p(name, "h"),
                         table(
                             [("Band", "Logical size" if "logical size" in name else "Files")]
-                            + [(k, formatted(n)) for k, n in list(mapping.items())[:30]],
+                            + [
+                                (k, formatted(n)) for k, n in report_categories(
+                                    {"File size distribution": "File size", "File age distribution": "File age"}
+                                    .get(name, "Modification month"), mapping
+                                )[:30]
+                            ],
                             [width * 0.55, width * 0.45],
                             (1,),
                         ),
                     ]
             if v.get("directory_age_counts"):
                 counts = v["directory_age_counts"]
+                age_bands = dict(zip(v["age_count_bins"], reversed(counts[:-1])))
+                age_bands["Unknown or future"] = counts[-1]
                 story += [
                     p("Directory age (own modification time)", "h"),
                     table(
                         [("Age", "Directories")]
-                        + list(zip(v["age_count_bins"], reversed(counts[:-1])))
-                        + [("Unknown or future", counts[-1])],
+                        + [(band, formatted(count)) for band, count in report_categories("Directory age", age_bands)],
                         [width * 0.6, width * 0.4],
                         (1,),
                     ),
                 ]
             if v.get("operational_labels"):
                 story += [
-                    p("Retained object findings", "h"),
+                    CondPageBreak(78),
+                    p("Retained object findings", "table_title"),
                     table(
                         [("Measurement", "Object", "Value")]
                         + [
@@ -1462,10 +1599,14 @@ def html_file(view, path, kind):
         def escaped(value):
             return html.escape("N/A" if value is None else str(value))
 
-        def grid(cols, rows):
-            headers = "".join("<th>" + escaped(v) + "</th>" for v in cols)
+        def grid(cols, rows, numeric=()):
+            def cell(tag, i, value):
+                attributes = ' class="numeric"' if i in numeric else ""
+                return f"<{tag}{attributes}>{escaped(value)}</{tag}>"
+
+            headers = "".join(cell("th", i, v) for i, v in enumerate(cols))
             body = "".join(
-                "<tr>" + "".join("<td>" + escaped(v) + "</td>" for v in row) + "</tr>" for row in rows
+                "<tr>" + "".join(cell("td", i, v) for i, v in enumerate(row)) + "</tr>" for row in rows
             )
             return "<table><thead><tr>" + headers + "</tr></thead><tbody>" + body + "</tbody></table>"
 
@@ -1474,10 +1615,12 @@ def html_file(view, path, kind):
             '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
             "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">",
             "<title>" + title + " | Diranalyser</title>",
-            "<style>body{font:1rem/1.45 system-ui;color:#203b40;margin:2em auto;padding:0 2em;max-width:90em}h2{color:#246154}table{border-collapse:collapse;min-width:50%;margin:1em 0}th,td{text-align:left;padding:.45em .7em;vertical-align:top;overflow-wrap:anywhere}th{background:#215955;color:white}tr:nth-child(even){background:#eff5f4}.section{overflow-x:auto}</style>",
+            "<style>body{font:1rem/1.45 system-ui;color:#203b40;margin:2em auto;padding:0 2em;max-width:90em}h2{color:#246154}table{border-collapse:collapse;min-width:50%;margin:1em 0}th,td{text-align:left;padding:.45em .7em;vertical-align:top;overflow-wrap:anywhere}th{background:#215955;color:white}th.numeric,td.numeric{text-align:right}tr:nth-child(even){background:#eff5f4}.section{overflow-x:auto}</style>",
             "<h1>" + title + "</h1>",
+            "<p>" + LOCAL_TIME_NOTE + "</p>" if view["profile"] != "technical" else "",
             grid(("Observation context", "Value"), explicit_context(view)),
         ]
+        raw_tables = {s["name"]: s["rows"] for s in view["sections"]}
         charts = {s["chart"]["title"] + " chart": s["chart"] for s in view["sections"] if s.get("chart")}
         for name, note, cols, rows in explicit_sections(view, local_timestamps=True):
             page.append(
@@ -1504,7 +1647,11 @@ def html_file(view, path, kind):
                     )
                 page.append("</tbody></table>")
             elif cols:
-                page.append(grid(cols, rows))
+                numeric = {
+                    i for i in range(len(cols))
+                    if any(type(r[i]) in (int, float) for r in raw_tables.get(name, ()))
+                }
+                page.append(grid(cols, rows, numeric))
             page.append("</div>")
         path.write_text("".join(page) + "</html>", encoding="utf-8")
         return
@@ -1551,6 +1698,7 @@ table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:.9rem}th{
 {% if mount_note %}<p>{{ mount_note }}</p>{% endif %}
 {% if limitations %}<p>{{ limitations }}</p><p>{{ next_steps }}</p>{% endif %}
 <h2>{{ chart_title }}</h2>{% if has_data %}<button id="order" type="button">Reverse chart order</button><div id="chart" role="img" aria-label="{{ chart_title }}"></div>{% else %}<p>No applicable observations.</p>{% endif %}
+{% if time_note %}<p>{{ time_note }}</p>{% endif %}
 {% if criteria %}<h2>Scan criteria</h2><p>{{ criteria }}</p>{% endif %}
 {% if directories %}<table><caption>Directories and direct files</caption><tr><th>Relative path</th><th class="numeric">Size</th><th class="numeric">Files</th><th class="numeric">Directories</th><th>Latest modification (local)</th><th>Coverage</th></tr>
 {% for row in directories %}<tr><td>{{ row.label }}</td><td class="numeric">{{ human_size(row.logical_bytes) }}</td><td class="numeric">{{ formatted(row.files) }}</td><td class="numeric">{{ formatted(row.directories) }}</td><td>{{ local_time(row.newest_mtime_ns) }}</td><td>{{ row.coverage }}</td></tr>{% endfor %}</table>{% endif %}
@@ -1606,17 +1754,18 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
         chart_title=title,
         has_data=bool(data),
         height=130 + 31 * min(len(data), 30),
-        criteria=criteria_text(view["criteria"]) if "criteria" in view else "",
+        criteria=criteria_text(view["criteria"], view["profile"]) if "criteria" in view else "",
         directories=directories,
-        human_size=human_size,
+        human_size=lambda value: human_size(value, report_sizes(view)),
         formatted=formatted,
-        local_time=local_time,
+        local_time=lambda value: report_time(value, view["profile"]),
+        time_note=LOCAL_TIME_NOTE if view["profile"] in ("executive", "standard") else "",
         permissions=(
             (title, columns, records, permission_numeric_columns(columns))
             for title, columns, records in permission_sections(view)
         ),
         rows=(
-            (section, heading(k), display_value(k, val), observation_measurement(section, k, val))
+            (section, heading(k), display_value(k, val, profile=view["profile"], system=report_sizes(view)), observation_measurement(section, k, val))
             for section, k, val in items(
                 {
                     k: v
@@ -1638,6 +1787,16 @@ document.getElementById('order').addEventListener('click',()=>{reversed=!reverse
     path.write_text(page, encoding="utf-8")
 
 
+def xlsx_cell(sheet, value, cell_type):
+    # Excel's numeric cells retain at most 15 significant decimal digits.
+    if type(value) is int and abs(value) >= 10**15:
+        value = str(value)
+    cell = cell_type(sheet, value=value)
+    if isinstance(value, str):
+        cell.data_type = "s"
+    return cell
+
+
 def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
     def safe(value):
         if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
@@ -1650,7 +1809,7 @@ def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
             yield from items(view)
             return
         yield ("Observation context", "Value")
-        yield from explicit_context(view)
+        yield from explicit_context(view, visual=False)
         for name, note, cols, rows in explicit_sections(view):
             yield ()
             yield (name, note)
@@ -1673,13 +1832,7 @@ def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
         sheet.column_dimensions["B"].width = 32
         sheet.column_dimensions["C"].width = 70
         for row in records():
-            cells = []
-            for value in row:
-                cell = WriteOnlyCell(sheet, value=value)
-                if isinstance(value, str):
-                    cell.data_type = "s"
-                cells.append(cell)
-            sheet.append(cells)
+            sheet.append([xlsx_cell(sheet, value, WriteOnlyCell) for value in row])
         book.save(path)
 
 
@@ -1700,6 +1853,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except ModuleNotFoundError as error:
-        print(f"Missing renderer dependency: {error.name}", file=sys.stderr)
+    except ImportError as error:
+        state, module = import_issue(error, sys.argv[1])
+        print(f"Renderer dependency {state}: {module}", file=sys.stderr)
         sys.exit(1)

@@ -1,30 +1,30 @@
 {
   "schema_version": "diranalyser.report/1",
-  "application_version": "0.9.1",
+  "application_version": "0.9.10",
   "profile": "executive",
-  "report_id": "921c6e00-3b32-4e88-bdb8-0a78160a1aa9",
-  "result_id": "ef784da8-48dc-4d56-b9db-a74e46cded63",
+  "report_id": "9aed462e-e9b6-4b80-b2bc-f5b03bba1468",
+  "result_id": "d3e4ecc0-9d77-41d2-bbcb-a5939ebe9dd8",
   "revision": 1,
-  "elapsed_seconds": 0.018086972006130964,
-  "generated_at": "2026-11-29T11:16:20+00:00",
-  "started": "2026-11-29T11:16:20+00:00",
-  "ended": "2026-11-29T11:16:20+00:00",
+  "elapsed_seconds": 0.02195449099963298,
+  "generated_at": "2026-12-03T03:32:46+00:00",
+  "started": "2026-12-03T03:32:46+00:00",
+  "ended": "2026-12-03T03:32:46+00:00",
   "age_seconds_at_export": 0,
   "identified": true,
-  "scope": "/tmp/synthetic-survey-kptui256/Synthetic provider survey",
+  "scope": "/tmp/synthetic-survey-uzhnbbct/Synthetic provider survey",
   "policy_id": "f77f684b662a5737b166cf558a03255267402f949e262ad08f5e4cf1f4e6b2b9",
   "history_permitted": true,
-  "scope_definition_id": "0b35fc276331c99a6329acd8099c20e92ec48ee61d7f575d6cf42e2922f9eecf",
-  "metric_id": "1bf615d3a11771b44e352cd06b288ef15878e2b97a6dec154d528b3db2003ae4",
+  "scope_definition_id": "a62cdd2d14c1532fe02394c2aae1dcad06af03166542be35a941e895a79aa82c",
+  "metric_id": "84a80b1e5fe3b83366d340df8742254d8dc51bab4211dd6d70334988381819cd",
   "status": "completed",
   "coverage": "complete",
   "freshness": "sealed",
   "criteria": {
-    "cutoff": "2021-11-29T11:16:20+00:00",
-    "reference": "2026-11-29T11:16:20+00:00",
+    "cutoff": "2021-12-03T03:32:46+00:00",
+    "reference": "2026-12-03T03:32:46+00:00",
     "departure": null,
     "earliest_review": null,
-    "cutoff_ns": 1638184580525212000,
+    "cutoff_ns": 1638502366578988000,
     "waiting_months": null,
     "eligible": null,
     "rule": "files_and_directories",
@@ -60,7 +60,7 @@
     "direct_files": 1,
     "direct_bytes": 22,
     "allocated_bytes": 4096,
-    "newest_mtime_ns": 1795950980474238598
+    "newest_mtime_ns": 1796268766522835190
   },
   "capacity": {
     "total": 1000000000,
@@ -74,7 +74,7 @@
       "logical_bytes": 630000,
       "files": 14,
       "directories": 0,
-      "newest_mtime_ns": 1795950980474209824,
+      "newest_mtime_ns": 1796268766522801666,
       "coverage": "complete"
     },
     {
@@ -82,7 +82,7 @@
       "logical_bytes": 602000,
       "files": 14,
       "directories": 0,
-      "newest_mtime_ns": 1795950980474200997,
+      "newest_mtime_ns": 1796268766522788892,
       "coverage": "complete"
     },
     {
@@ -126,8 +126,8 @@
     "< 1 months": 1,
     "1 to < 3 months": 0,
     "3 to < 12 months": 0,
-    "12 to < 24 months": 3,
-    "24 to < 60 months": 25,
+    "12 to < 24 months": 0,
+    "24 to < 60 months": 28,
     "60 to < 120 months": 14,
     ">= 120 months": 0,
     "unknown or future": 0
@@ -136,8 +136,8 @@
     "< 1 months": 22,
     "1 to < 3 months": 0,
     "3 to < 12 months": 0,
-    "12 to < 24 months": 144000,
-    "24 to < 60 months": 1088000,
+    "12 to < 24 months": 0,
+    "24 to < 60 months": 1232000,
     "60 to < 120 months": 574000,
     ">= 120 months": 0,
     "unknown or future": 0
@@ -173,7 +173,7 @@
   "next_steps": "Review the largest observed branches with their data owners. Confirm retention, dependencies and backup requirements before making a decision. No execution is authorized.",
   "period_bytes": {
     "monthly": {
-      "2026-11": 22,
+      "2026-12": 22,
       "2024-06": 192000,
       "2024-03": 168000,
       "2024-12": 144000,
@@ -195,7 +195,7 @@
   },
   "local_period_bytes": {
     "monthly": {
-      "2026-11": 22,
+      "2026-12": 22,
       "2024-06": 192000,
       "2024-03": 168000,
       "2024-12": 144000,
@@ -220,8 +220,8 @@
       0,
       0,
       0,
-      144000,
-      486000,
+      0,
+      630000,
       0,
       0,
       0
@@ -313,19 +313,19 @@
   "principal_summaries": [],
   "identity_evidence": [],
   "protected_scopes": [
-    "/tmp/synthetic-survey-kptui256/Synthetic provider survey"
+    "/tmp/synthetic-survey-uzhnbbct/Synthetic provider survey"
   ],
   "reasons": {},
   "exclusions": {},
   "finality": "final for observed scope",
   "performance_metrics": {
     "paused_seconds": 0.0,
-    "active_seconds": 0.018086972006130964,
-    "objects_per_second": 2543.267053457446,
-    "elapsed_seconds_per_object": 0.0003931950436115427,
-    "scanner_peak_bytes": 33284096,
-    "files_per_second": 2377.401810840656,
-    "directories_per_second": 165.86524261678994
+    "active_seconds": 0.02195449099963298,
+    "objects_per_second": 2095.243292170563,
+    "elapsed_seconds_per_object": 0.0004772715434702822,
+    "scanner_peak_bytes": 34410496,
+    "files_per_second": 1958.5969905072654,
+    "directories_per_second": 136.64630166329758
   },
   "policy_profile": "Personal",
   "policy_source": "built-in",
@@ -350,7 +350,8 @@
     "rate_limit": 0,
     "candidate_limit": 100
   },
-  "direct_mtime_ns": 1795950980474238598,
+  "direct_mtime_ns": 1796268766522835190,
+  "direct_file_coverage": "complete",
   "compatibility_profile": "custom",
   "compatibility_rules": {
     "max_component": 42

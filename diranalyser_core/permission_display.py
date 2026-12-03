@@ -131,7 +131,7 @@ def valid_columns(selections):
 
 
 def permission_rows(perm, platform, view, query, format_size, local_time):
-    """Yield native drill-down key, displayed cells and exact byte sorting key."""
+    """Yield the native drill-down key, displayed cells and raw values for formatted fields."""
     if view in ("Owners", "Groups"):
         role = "owner" if view == "Owners" else "group"
         for row in perm.get("ownership", {}).get(role, []):
@@ -148,7 +148,7 @@ def permission_rows(perm, platform, view, query, format_size, local_time):
                 query in name.casefold()
                 or query in principal("user" if role == "owner" else "group", identifier).casefold()
             ):
-                yield identifier, cells, row["logical_bytes"]
+                yield identifier, cells, {"Logical size": row["logical_bytes"]}
     elif view == "Permissions":
         for row in perm.get("details", []):
             desc = row["descriptor"]
@@ -167,7 +167,14 @@ def permission_rows(perm, platform, view, query, format_size, local_time):
             if platform != "windows":
                 cells += (mode_octal(desc.get("mode")),)
             amount = row.get("logical_bytes")
-            yield row["path"], (*cells, format_size(amount)), amount
+            raw = {"Logical size": amount}
+            if owner is None:
+                raw["Owner"] = None
+            if group is None:
+                raw["Group"] = None
+            if platform != "windows":
+                raw["Permissions"] = raw["Octal mode"] = desc.get("mode")
+            yield row["path"], (*cells, format_size(amount)), raw
     else:
         for i, row in enumerate(perm.get("accounts", [])):
             if view == "Unresolved identities" and not any(
@@ -189,7 +196,7 @@ def permission_rows(perm, platform, view, query, format_size, local_time):
                     local_time(row.get("time")),
                     row["id"],
                 ),
-                None,
+                {"Lookup time (local)": row.get("time")},
             )
 
 
@@ -337,5 +344,5 @@ def branch_ownership_rows(perm, role, query):
     rows = []
     for (branch, identifier), (name, directories, files, amount) in groups.items():
         label = "Files in current directory" if branch == "." else branch
-        rows.append(((branch, identifier), (label, name, directories, files, amount, identifier), None))
+        rows.append(((branch, identifier), (label, name, directories, files, amount, identifier), {}))
     return rows

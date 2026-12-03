@@ -1,18 +1,20 @@
 """Portable command line and shared request construction."""
 
 import argparse
+import importlib
 import importlib.metadata
 import importlib.util
 import json
 import os
 import platform
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 from . import __version__
 
-UNITS = ("SI", "IEC", "bytes", "B", "kB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "PiB")
+from .report_renderer import UNITS, size
 
 APP_DIR = Path(__file__).resolve().parent.parent
 
@@ -244,23 +246,60 @@ def qt_binding():
     return next((name for name in order if importlib.util.find_spec(name)), None)
 
 
+def _check_import(module):
+    if module != "matplotlib.figure":
+        importlib.import_module(module)
+        return
+    with tempfile.TemporaryDirectory(prefix="diranalyser-doctor-") as config:
+        previous = os.environ.get("MPLCONFIGDIR")
+        os.environ["MPLCONFIGDIR"] = config
+        try:
+            importlib.import_module(module)
+        finally:
+            if previous is None:
+                os.environ.pop("MPLCONFIGDIR", None)
+            else:
+                os.environ["MPLCONFIGDIR"] = previous
+
+
 def doctor(destination=None):
     packages = {}
-    for name in (
-        "PySide6",
-        "PyQt5",
-        "matplotlib",
-        "reportlab",
-        "pypdf",
-        "plotly",
-        "Jinja2",
-        "openpyxl",
-        "ldap3",
-    ):
+    imports = {}
+    binding = qt_binding()
+    for name, module in {
+        "PySide6": "PySide6.QtWidgets",
+        "PyQt5": "PyQt5.QtWidgets",
+        "matplotlib": "matplotlib.figure",
+        "reportlab": "reportlab.pdfgen.canvas",
+        "pypdf": "pypdf",
+        "plotly": "plotly.offline",
+        "Jinja2": "jinja2",
+        "openpyxl": "openpyxl",
+        "ldap3": "ldap3",
+        "pillow": "PIL.Image",
+        "psutil": "psutil",
+        "gssapi": "gssapi",
+    }.items():
         try:
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             packages[name] = "not installed"
+            imports[name] = "not installed"
+            continue
+        # Importing both Qt bindings in one process is unsafe on some platforms.
+        if name in ("PySide6", "PyQt5") and name != binding:
+            imports[name] = "not checked (inactive Qt binding)"
+            continue
+        try:
+            _check_import(module)
+        except ModuleNotFoundError as error:
+            imports[name] = f"missing module {error.name}"
+        except (ImportError, OSError) as error:
+            imports[name] = f"import failed ({type(error).__name__})"
+        except Exception as error:
+            imports[name] = f"initialization failed ({type(error).__name__})"
+        else:
+            imports[name] = "available"
     from .features import capabilities
 
     return {
@@ -269,8 +308,9 @@ def doctor(destination=None):
         "platform": platform.system(),
         "architecture": platform.machine(),
         "packages": packages,
+        "package_imports": imports,
         "providers": capabilities(),
-        "gui": qt_binding() or "unavailable",
+        "gui": binding if imports.get(binding) == "available" else "unavailable",
         "display": "available or offscreen" if desktop() else "headless",
         "retention_default": "session only",
         "report_scratch": "private temporary staging beside authorized output",
@@ -516,24 +556,6 @@ def display_unit(settings):
         if settings.values["size_unit"] == "auto"
         else settings.values["size_unit"]
     )
-
-
-def size(value, system="SI"):
-    if value is None:
-        return "N/A"
-    if system in {"bytes", "B"}:
-        return f"{value:,} B"
-    if system in UNITS[4:]:
-        exponent = "kmgtp".index(system[0].lower()) + 1
-        divisor = 1024 if "i" in system else 1000
-        return f"{value / divisor**exponent:,.2f} {system}"
-    step = 1024 if system == "IEC" else 1000
-    for unit in (
-        ("B", "KiB", "MiB", "GiB", "TiB", "PiB") if step == 1024 else ("B", "kB", "MB", "GB", "TB", "PB")
-    ):
-        if abs(value) < step or unit.endswith("PB") or unit.endswith("PiB"):
-            return f"{value:,.0f} {unit}" if unit == "B" else f"{value:,.2f} {unit}"
-        value /= step
 
 
 def wait_job(request, quiet=True, *, branch_consumer=None):

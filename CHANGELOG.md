@@ -1,5 +1,18 @@
 # Release notes
 
+## 0.9.10 — Findings order, report presentation and optional environment
+
+- Findings selects the analysis-specific sort automatically. Exact size, time and length values determine ranking before the display cap, with deterministic ties and unavailable values last. Current-analysis exports preserve the operator's ordering. Selected and overview reports use the analysis defaults.
+- Executive storage ranks the first-level directories independently of direct root files. Standard and Executive tables show compact local time. Technical reports retain the UTC offset and provenance detail. Machine-readable evidence retains exact measurements. PDF dependency errors identify the missing package or failed import.
+- Compact charts add spacing and adapt to the available height. Desktop tables show compact timestamps with full local timestamps in tooltips, align numeric values and preserve size-unit choices.
+- The standalone Managed and Minimal environment installer shares one package definition and delegates package transactions to Micromamba. The portable application, the environment and the installer can be used and removed independently.
+
+### Component removal log
+
+- Replaced the Findings widget's display-only comparison and dedicated permission page comparator with shared raw-value ordering before Top N and pagination.
+- Removed the separate hard-coded SI formatter and desktop timestamp suffix formatter. Visual report profiles and desktop tooltips now share the existing instant conversion.
+- Removed root-file buckets from Executive directory rankings. Direct-file coverage is reported in the independent root-file summary.
+
 ## 0.9.9 — Windows and SMB acceptance corrections
 
 - Track direct file coverage separately from recursive directory coverage in Storage, Findings and reports.

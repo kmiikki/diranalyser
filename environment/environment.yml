@@ -1,0 +1,13 @@
+name: diranalyser
+# Optional packages: ldap3 python-gssapi psutil
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.14=*_cp314
+  - pyside6>=6.8
+  - matplotlib-base
+  - plotly
+  - reportlab
+  - jinja2
+  - openpyxl

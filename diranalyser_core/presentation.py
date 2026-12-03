@@ -3,6 +3,7 @@
 from pathlib import PurePosixPath
 
 from .cli import printable, size
+from .ordering import ranked_records
 from .report_renderer import count_label, direct_file_coverage
 
 MOUNT_COVERAGE = "Mount boundary – not scanned"
@@ -132,13 +133,13 @@ def batch_findings(
     named = identified and permits("identifiers") and permits("identified_reports")
     named_files = named and permits("file_findings")
     summary = result["summary"]
-    nodes = sorted(
+    nodes = ranked_records(
         (
             n
             for n in result["nodes"]
             if n["path"] != "." and "/" not in n["path"] and n["logical_bytes"] is not None
         ),
-        key=lambda n: -n["logical_bytes"],
+        "Storage distribution",
     )
     total = summary["logical_bytes"]
     if nodes:
@@ -175,7 +176,7 @@ def batch_findings(
             continue
         if enabled:
             lines.append(label)
-            for idx, row in enumerate(records):
+            for idx, row in enumerate(ranked_records(records, "Largest files" if label == "Largest files" else "Inactivity")):
                 name = (
                     printable(row["path"])
                     if (named_files if label == "Largest files" else named)

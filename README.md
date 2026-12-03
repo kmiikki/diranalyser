@@ -6,7 +6,7 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.9 is a development build. The first GitHub release is planned after practical platform acceptance.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.10 is a development build. The first GitHub release is planned after practical platform acceptance.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -44,12 +44,12 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 ## Getting started
 
 1. Clone the repository or extract the [source ZIP](#downloads) into a writable directory.
-2. Activate an existing Python 3.14 or later environment. Run `python diranalyser.py doctor` to check installed capabilities.
+2. Activate an existing Python 3.14 or later environment such as `science` or `lab314`, or use the optional [standalone Diranalyser Environment installer](https://github.com/kmiikki/diranalyser/tree/main/environment). Run `python diranalyser.py doctor` to check installed and importable capabilities.
 3. On Windows run `.\diranalyser.cmd` from PowerShell. On Linux run `./diranalyser.py`. You can also open the desktop with `python diranalyser.py`, or use the interactive or batch CLI below. Start with a small directory you are authorized to inspect.
 
 ## Graphical user interface
 
-Choose a directory and select **Scan**. Use **Storage** for branch sizes, capacity and charts, **Findings** for selected analyses and **Reports** to export the current observation. In Findings, **First-level directories** groups recursive statistics by immediate child. **Export current analysis…** uses the displayed analysis. **Export all first-level directories…** creates a directory-only summary. Double-click a directory row or bar to open it. **Parent** moves up. Use **Help** or **F1** to open the [operating guide](docs/guide.md) offline.
+Choose a directory and select **Scan**. Use **Storage** for branch sizes, capacity and charts, **Findings** for selected analyses and **Reports** to export the current observation. In Findings, **First-level directories** groups recursive statistics by immediate child. Each analysis starts in its documented order. Select a column heading to change it. **Export current analysis…** keeps the displayed order and filters. **Export all first-level directories…** creates a directory-only summary. Double-click a directory row or bar to open it. **Parent** moves up. Use **Help** or **F1** to open the [operating guide](docs/guide.md) offline.
 
 ## Command-line interface
 
@@ -72,13 +72,13 @@ For batch reports, listing formats and integrity verification, see [Batch CLI](d
 | Desktop | PySide6 6.8 or later is the primary Qt binding. The desktop can also use an existing compatible PyQt5 installation. |
 | Reports and optional providers | Optional Python libraries are listed in [pyproject.toml](pyproject.toml). Use `doctor` to check availability in the active environment. AD/LDAP enrichment requires approved connectivity and separately configured authentication. |
 
-The source-only ZIP relies on the Python runtime and libraries in your environment.
+The source-only ZIP relies on the Python runtime and libraries in your chosen environment. The optional installer and application are distributed independently. Updating or removing either leaves the other available.
 
 ## Platform support and testing status
 
 | Platform or environment | Testing status |
 | --- | --- |
-| Linux x86-64 | The v0.9.6 Ubuntu CI run recorded **130 PASS, 2 SKIPPED**. ZIP build and verification passed. The extracted v0.9.6 ZIP passed the Linux desktop smoke test for startup, Quick Scan, Help and About. |
+| Linux x86-64 | Version 0.9.10 recorded **174 PASS, 2 SKIPPED** locally. Offscreen desktop tests and the independent environment lifecycle passed on Ubuntu 26.04. |
 | Windows and NTFS | Physical v0.9.7 testing established local Windows and UNC scanning, native descriptors and ordinary OS account lookup. Physical v0.9.8 testing identified the display and direct coverage corrections in v0.9.9. See the acceptance record for the site retest. |
 | Raspberry Pi OS (ARM64) | The portable architecture supports a compatible Python environment. Physical Raspberry Pi validation is open. |
 | Institutional storage | Server-aware UNIX SID resolution, real LDAP enrichment and enforced quotas require separate site validation. |
@@ -111,7 +111,7 @@ Get the current source from [main](https://github.com/kmiikki/diranalyser/tree/m
 
 ## How to cite
 
-Kim Miikki. *Diranalyser*, development version 0.9.9 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
+Kim Miikki. *Diranalyser*, development version 0.9.10 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
 See the [machine-readable citation](CITATION.cff). Include the Git commit when citing a development build.
 

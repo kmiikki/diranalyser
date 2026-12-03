@@ -4,7 +4,7 @@ from html import escape
 from pathlib import Path
 
 
-def directory_pdf(path, keys, labels, rows, info):
+def directory_pdf(path, keys, labels, rows, info, preferences):
     from reportlab import __file__ as reportlab_path
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_LEFT, TA_RIGHT
@@ -15,7 +15,11 @@ def directory_pdf(path, keys, labels, rows, info):
     from reportlab.pdfgen.canvas import Canvas
     from reportlab.platypus import Paragraph
 
-    from .report_renderer import local_time
+    from .report_renderer import LOCAL_TIME_NOTE, report_time, size as format_size
+
+    system = preferences.get("size_unit", "auto")
+    if system == "auto":
+        system = preferences.get("size_system", "SI")
 
     for name, font in (("BranchTable", "Vera.ttf"), ("BranchTable-Bold", "VeraBd.ttf")):
         pdfmetrics.registerFont(TTFont(name, str(Path(reportlab_path).parent / "fonts" / font)))
@@ -60,14 +64,14 @@ def directory_pdf(path, keys, labels, rows, info):
     def draw_line(values, widths, y, kinds, background):
         cells = [paragraph(value, k) for value, k in zip(values, kinds)]
         heights = [cell.wrap(w - 12, height)[1] for cell, w in zip(cells, widths)]
-        line = max(heights) + 10
+        line = max(heights) + 8
         if y - line < 40:
             return None
         canvas.setFillColor(background)
         canvas.rect(margin, y - line, available, line, fill=1, stroke=0)
         x = margin
         for cell, w, h in zip(cells, widths, heights):
-            cell.drawOn(canvas, x + 6, y - 5 - h)
+            cell.drawOn(canvas, x + 6, y - 4 - h)
             x += w
         return y - line
 
@@ -107,11 +111,11 @@ def directory_pdf(path, keys, labels, rows, info):
                 y = captions("Source scope: " + info["scope"], y, "meta")
                 y = captions(
                     "Observation interval: "
-                    + local_time(info["started"])
+                    + report_time(info["started"], "standard")
                     + " to "
-                    + local_time(info["ended"])
+                    + report_time(info["ended"], "standard")
                     + ".   Fixed age reference: "
-                    + local_time(info["age_reference"]),
+                    + report_time(info["age_reference"], "standard"),
                     y,
                     "meta",
                 )
@@ -123,7 +127,7 @@ def directory_pdf(path, keys, labels, rows, info):
                 y = captions(
                     "Root enumeration: "
                     + info["root_enumeration"]
-                    + ".   N/A means unavailable. Partial rows contain observed values. All timestamps use system-local time with the UTC offset.",
+                    + ".   N/A means unavailable. Partial rows contain observed values. " + LOCAL_TIME_NOTE,
                     y,
                     "meta",
                 )
@@ -134,6 +138,7 @@ def directory_pdf(path, keys, labels, rows, info):
             canvas.drawString(margin, 20, "DIRANALYSER  /  Observed recursive branch summaries")
             canvas.drawRightString(width - margin, 20, f"Page {canvas.getPageNumber()}")
             compact = {
+                "logical_bytes": "Logical size",
                 "mtime_age_days": "Modified age (days)",
                 "birth_age_days": "Creation age (days)",
                 "newest_mtime_ns": "Latest subtree modification",
@@ -151,7 +156,9 @@ def directory_pdf(path, keys, labels, rows, info):
                 if val is None:
                     val = "N/A"
                 elif key.endswith("_ns"):
-                    val = local_time(val)
+                    val = report_time(val, "standard")
+                elif key == "logical_bytes":
+                    val = format_size(val, system)
                 elif isinstance(val, float):
                     val = f"{val:,.3f}"
                 elif isinstance(val, int):

@@ -230,23 +230,10 @@ class ObservationActions:
 
     def finding_settings(self):
         mode = self.find_view.currentText()
-        header = self.find_table.horizontalHeader()
-        section = header.sortIndicatorSection()
-        heading = (
-            self.find_table.horizontalHeaderItem(section)
-            if 0 <= section < self.find_table.columnCount()
-            else None
-        )
-        from .gui import Qt
-
         parts = [f"Size units: {self.unit.currentText()}"]
-        if heading:
-            order = (
-                "descending"
-                if header.sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
-                else "ascending"
-            )
-            parts.append(f"Sort: {heading.text()} {order}")
+        if self.effective_find_order:
+            heading, descending = self.effective_find_order
+            parts.append(f"Sort: {heading} {'descending' if descending else 'ascending'}")
         if mode.startswith(("Largest", "Longest")):
             parts.append(f"Top {self.rank_limit.value()}")
         if not self.find_min.isHidden() and self.find_min.text():
@@ -295,23 +282,24 @@ class ObservationActions:
             raise ValueError(
                 "Choose General overview for technical JSON or the separate file listing export"
             )
-        header = self.find_table.horizontalHeader()
-        order, section = header.sortIndicatorOrder(), header.sortIndicatorSection()
-        old_page, old_group = self.permission_page, self.directory_group
+        old_context, old_order = self.find_context, self.find_order
+        old_page, old_group, old_distribution = (
+            self.permission_page, self.directory_group, self.dist_order.currentIndex(),
+        )
         rerender = self.named_display() and not self.named_report()
         if rerender:
             self._export_pseudonymise = True
         changed = False
         with C.QSignalBlocker(self.find_view):
             try:
-                # The current table is already sorted and filtered by the user.
-                for name in sorted(names, key=lambda n: n != current):
-                    if name != self.find_view.currentText() or rerender:
+                # Only Current analysis carries the user's explicit sort and page.
+                for name in names:
+                    if mode != "current" or rerender:
                         self.find_view.setCurrentText(name)
+                        if mode != "current":
+                            self.find_context = None
                         self.show_findings()
                         changed = True
-                        if name == current and section >= 0:
-                            self.find_table.sortItems(section, order)
                     table = self.find_table
                     columns = [i for i in range(table.columnCount()) if not table.isColumnHidden(i)]
                     required = []
@@ -352,22 +340,22 @@ class ObservationActions:
                         )
                     ):
                         required.append("file_findings")
+                    headings = [table.horizontalHeaderItem(i).text() for i in columns]
+                    settings = self.finding_settings()
+                    settings = settings.replace(" (local) ascending", " (UTC) ascending").replace(
+                        " (local) descending", " (UTC) descending"
+                    )
                     spec["sections"].append(
                         {
                             "name": name,
-                            "columns": [table.horizontalHeaderItem(i).text() for i in columns],
-                            "available_rows": table.rowCount(),
+                            "columns": [title.replace(" (local)", " (UTC)") for title in headings],
+                            "available_rows": len(self.find_evidence),
                             "rows": [
-                                [
-                                    table.item(r, i).data(C.Qt.ItemDataRole.DisplayRole)
-                                    if table.item(r, i) is not None
-                                    else None
-                                    for i in columns
-                                ]
-                                for r in range(min(profile_limit, table.rowCount()))
+                                [row[i] for i in columns]
+                                for row in self.find_evidence[:profile_limit]
                             ],
-                            "note": self.find_note.text(),
-                            "settings": self.finding_settings(),
+                            "note": self.analysis_note,
+                            "settings": settings,
                             "result_id": result["result_id"],
                             "revision": result["revision"],
                             "identified": self.named_report(),
@@ -400,10 +388,11 @@ class ObservationActions:
                 self._export_pseudonymise = False
                 if changed:
                     self.find_view.setCurrentText(current)
+                    self.find_context, self.find_order = old_context, old_order
                     self.permission_page, self.directory_group = old_page, old_group
+                    with C.QSignalBlocker(self.dist_order):
+                        self.dist_order.setCurrentIndex(old_distribution)
                     self.show_findings()
-                    if section >= 0:
-                        self.find_table.sortItems(section, order)
         return spec
 
     def preview_sections(self):
@@ -447,6 +436,9 @@ class ObservationActions:
             self.fmt.currentText(),
             self.exp_profile.currentData(),
         )
+        from .reports import PROFILE_DESCRIPTIONS
+
+        self.profile_description.setText(PROFILE_DESCRIPTIONS[profile])
         self.choose_sections.setEnabled(mode == "selected")
         result = self.selected_result()
         bundle = self.all_reports.isChecked() or fmt == "evidence"
@@ -567,6 +559,7 @@ class ObservationActions:
 
     def directory_export(self):
         from .gui import W, button, combo, label
+        from .ordering import analysis_order
         from .branch_export import (
             COLUMNS,
             DEFAULT_COLUMNS,
@@ -593,8 +586,17 @@ class ObservationActions:
         order = W.QComboBox()
         for key, title in COLUMNS.items():
             order.addItem(title, key)
+        default, default_descending = analysis_order("Largest directories")
+        if self.effective_find_order and self.analysis_scope.currentData() == "first-level":
+            heading, descending_first = self.effective_find_order
+            choices = {title: key for key, title in COLUMNS.items()}
+            choices.update({"Directory": "name", "Logical size": "logical_bytes"})
+            if heading in choices:
+                default, default_descending = choices[heading], descending_first
+        order.setCurrentIndex(order.findData(default))
         form.addRow("Sort by", order)
         descending = W.QCheckBox("Descending")
+        descending.setChecked(default_descending)
         form.addRow("", descending)
         limit = W.QSpinBox()
         limit.setRange(1, 1000000)

@@ -17,12 +17,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .output import publish_file as _publish_file
+from .ordering import analysis_order, ordered, ranked_records
 from .policy import check_output
+from .report_dependencies import ReportDependencyError
 from . import report_content
 from .report_content import selection_preview
 
 SCHEMA = "diranalyser.report/1"
 PROFILES = ("executive", "standard", "technical", "performance")
+PROFILE_DESCRIPTIONS = {
+    "executive": "Decision brief with storage, key findings and coverage. Up to 5 rows per analysis.",
+    "standard": "Operational report with storage, selected findings, charts and coverage. Up to 50 rows per analysis.",
+    "technical": "Audit detail with collection parameters, evidence identifiers and provenance. Up to 250 rows per analysis.",
+    "performance": "Aggregate execution timing, counts, rates and memory observations. Source labels and analytical sections are excluded.",
+}
 FORMATS = ("evidence", "pdf", "html", "json", "csv", "xlsx", "png", "svg", "chart-pdf")
 CHARTS = (
     "size",
@@ -279,10 +287,8 @@ def _features(result):
     return flags
 
 
-def _rows(items, limit, identified, prefix):
-    ordered = sorted(
-        items, key=lambda row: (row.get("logical_bytes") is None, -(row.get("logical_bytes") or 0))
-    )
+def _rows(items, limit, identified, prefix, analysis):
+    ordered = ranked_records(items, analysis)
     rows = []
     for ix, row in enumerate(ordered[:limit], 1):
         record = {"label": _label(row["path"], ix, identified, prefix)}
@@ -535,7 +541,7 @@ def report_view(
             else result.get("quota_bytes", quota.get("limit_bytes")),
             integer=True,
         ),
-        "branches": _rows(branch_nodes, limit, identified, "Branch"),
+        "branches": _rows(branch_nodes, limit, identified, "Branch", "Storage distribution"),
         "branch_rows_available": len(branch_nodes),
         "display_cap": limit,
         "retained_detail": {
@@ -553,7 +559,7 @@ def report_view(
             )
             and isinstance(v, (int, bool))
         },
-        "candidates": _rows(result.get("candidates", []), limit, identified, "Candidate"),
+        "candidates": _rows(result.get("candidates", []), limit, identified, "Candidate", "Inactivity"),
         "candidate_count": _number(result.get("candidate_count"), integer=True)
         if features["age"]
         else None,
@@ -565,6 +571,7 @@ def report_view(
             limit,
             identified,
             "File",
+            "Largest files",
         )
         if profile != "executive" and current.get("file_findings") and source.get("file_findings")
         else [],
@@ -588,9 +595,7 @@ def report_view(
     }
     view["branch_age_bytes"] = []
     if age_counts:
-        for node in sorted(
-            branch_nodes, key=lambda row: (row["logical_bytes"] is None, -(row["logical_bytes"] or 0))
-        )[:limit]:
+        for node in ranked_records(branch_nodes, "Storage distribution")[:limit]:
             bins = node.get("age_oldest_first")
             if not bins:
                 break
@@ -712,7 +717,11 @@ def report_view(
 
     if detail_allowed and profile != "executive":
         for role, entries in permissions.get("ownership", {}).items():
-            for row in sorted(entries, key=lambda r: -r["logical_bytes"])[:8]:
+            owners = ordered(
+                entries, lambda r: r["logical_bytes"], analysis_order("Permissions and identity")[1],
+                lambda r: str(r["id"]),
+            )
+            for row in owners[:8]:
                 identity = row["identity"] if lookup_allowed else {}
                 account = identity.get("account", {}) if enrichment_allowed else {}
                 facts = {
@@ -895,9 +904,12 @@ def report_view(
         and current.get("file_findings")
         and source.get("file_findings")
     ):
+        from .findings import ranked_compatibility
+
         ranking = result.get("extensions", {}).get("path_statistics", {})
         for kind, entries in ranking.get("groups", {}).items():
-            for row in entries[:8]:
+            paths = ranked_records(entries, "Longest paths", value=lambda r: r["length"])
+            for row in paths[:8]:
                 view["operational_labels"].append(
                     [
                         f"Longest {kind} ({ranking['basis']}, {ranking['unit']})",
@@ -911,11 +923,15 @@ def report_view(
                     view["operational_labels"].append(
                         ["Longest " + kind + " path (code points)", _literal(path), length]
                     )
-        for ext, count in histogram.get("types", {}).items():
+        file_types = ordered(
+            histogram.get("types", {}).items(), lambda pair: pair[1], analysis_order("File type")[1],
+            lambda pair: pair[0],
+        )
+        for ext, count in file_types:
             view["operational_labels"].append(
                 ["File type (regular files)", _literal(ext) or "(no extension)", count]
             )
-        for row in comp.get("details", [])[:20]:
+        for row in ranked_compatibility(comp)[:20]:
             view["operational_labels"].append(
                 ["Compatibility: " + row["rule"], _literal(row.get("path", "Unknown")), row.get("value")]
             )
@@ -970,12 +986,11 @@ def _run_renderer(view, fmt, chart, stage, check):
             except subprocess.TimeoutExpired:
                 payload = None
         if proc.returncode:
-            msg = error.decode("ascii", "ignore").strip()
-            if msg.startswith("Missing renderer dependency: ") and re.fullmatch(
-                r"Missing renderer dependency: [A-Za-z0-9_.]+", msg
-            ):
-                raise RuntimeError(msg)
-            raise RuntimeError("Report rendering failed. Check renderer availability and output space.")
+            message = error.decode("ascii", "ignore").strip().splitlines()
+            issue = re.fullmatch(r"Renderer dependency (missing|import): ([A-Za-z0-9_.]+)", message[-1]) if message else None
+            if issue:
+                raise ReportDependencyError(fmt, *issue.groups())
+            raise RuntimeError(f"{fmt.upper()} rendering failed. Check output space and run python diranalyser.py doctor.")
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -1025,8 +1040,11 @@ def _write_view(
         dir=dest.parent, prefix=".diranalyser-report-partial-"
     ) as stage_name:
         stage = Path(stage_name)
+        preferences = csv_options or {}
+        unit = preferences.get("size_unit", "auto")
+        visual = dict(view, chart_unit=preferences.get("size_system", "SI") if unit == "auto" else unit)
         if fmt == "evidence":
-            tmp_pdf = _run_renderer(view, "pdf", chart, stage, check)
+            tmp_pdf = _run_renderer(visual, "pdf", chart, stage, check)
             pdf = stage / "executive.pdf"
             tmp_pdf.rename(pdf)
             summary = stage / "summary.json"
@@ -1073,14 +1091,7 @@ def _write_view(
                 staged = stage / "summary.csv"
                 tabular_file(view, fmt, staged, delimiter, encoding)
             else:
-                render_view = view
-                if fmt in ("png", "svg", "chart-pdf", "html"):
-                    preferences = csv_options or {}
-                    unit = preferences.get("size_unit", "auto")
-                    render_view = dict(
-                        view, chart_unit=preferences.get("size_system", "SI") if unit == "auto" else unit
-                    )
-                staged = _run_renderer(render_view, fmt, chart, stage, check)
+                staged = _run_renderer(visual if fmt != "xlsx" else view, fmt, chart, stage, check)
             staged.chmod(0o600)
             _cancel(check)
             _publish_file(staged, dest)

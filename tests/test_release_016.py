@@ -319,7 +319,7 @@ class PermissionRelease(unittest.TestCase):
             self.assertEqual(win.find_table.rowCount(), 2)
             win.permission_next.click()
             self.assertEqual(win.find_table.item(0, 0).text(), "d298")
-            win.sort_permission_page(0)
+            win.find_table.horizontalHeader().sectionClicked.emit(0)
             self.assertEqual(win.find_table.item(0, 0).text(), "d000")
             win.settings_action("save")
             app.processEvents()
@@ -417,7 +417,7 @@ class PermissionRelease(unittest.TestCase):
                         win.find_table.horizontalHeaderItem(i).text()
                         for i in range(win.find_table.columnCount())
                     ]
-                    win.sort_permission_page(headers.index("Logical size"))
+                    win.find_table.horizontalHeader().sectionClicked.emit(headers.index("Logical size"))
                     self.assertEqual(visible_paths(), sorted(paths, key=lambda p: (sizes[p], p))[:7])
                     win.acl_scope.setCurrentText("directories")
                     self.assertIn("Selection changed", win.find_note.text())

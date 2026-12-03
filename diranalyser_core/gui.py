@@ -33,12 +33,13 @@ else:
     BINDING, BINDING_VERSION = "PyQt5", C.PYQT_VERSION_STR
 
 from .output import filename, friendly_error, output_directory, publication_risk, validate_directory
-from .report_renderer import count_label, direct_file_coverage, local_time, lookup_description
+from .report_renderer import count_label, direct_file_coverage, formatted, local_time, lookup_description
 from . import permission_display as pd
 from .permission_selection import ACCOUNT_STATES, LIMITS, MODES, SCOPES, SELECTORS, selection_lines
 from .chart_axis import linear_axis, logarithmic_axis, size_axis, tick_text
 from .cli import UNITS, size
 from .model import ScanRequest, source_path
+from .ordering import analysis_column, analysis_order, ordered
 from .policy import literal, load_policy
 from .presentation import storage_rows
 from .output import report_extension
@@ -50,6 +51,11 @@ Qt = C.Qt
 READ = Qt.ItemDataRole.DisplayRole
 ROLE = Qt.ItemDataRole.UserRole
 PLAIN = Qt.TextFormat.PlainText
+RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+
+
+def table_time(value):
+    return local_time(value, detail="compact") if value is not None and value != "" else "N/A"
 
 
 class TableWidths:
@@ -73,7 +79,8 @@ class TableWidths:
             if widths is None:
                 table.resizeColumnsToContents()
                 widths = {
-                    j: table.columnWidth(j) + 12
+                    j: min(table.columnWidth(j) + 12, 208)
+                    if headings[j].endswith(" (local)") else table.columnWidth(j) + 12
                     for j in range(1, len(headings))
                     if not table.isColumnHidden(j)
                 }
@@ -108,26 +115,6 @@ def combo(items):
     widget = W.QComboBox()
     widget.addItems(items)
     return widget
-
-
-class SizeItem(W.QTableWidgetItem):
-    def __init__(self, amount):
-        super().__init__()
-        self.amount = amount
-
-    def __lt__(self, other):
-        if isinstance(other, SizeItem):
-            if self.amount is None or other.amount is None:
-                if self.amount is other.amount:
-                    return False
-                table = self.tableWidget()
-                descending = (
-                    table
-                    and table.horizontalHeader().sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
-                )
-                return self.amount is None if descending else other.amount is None
-            return self.amount < other.amount
-        return super().__lt__(other)
 
 
 class Coordinator(C.QThread):
@@ -229,7 +216,14 @@ class TableModel(C.QAbstractTableModel):
         row = self.rows[index.row()]
         if role == ROLE:
             return row["key"]
+        if role == Qt.ItemDataRole.TextAlignmentRole and 1 <= index.column() <= 3:
+            return RIGHT.value if hasattr(RIGHT, "value") else int(RIGHT)
         if role == Qt.ItemDataRole.ToolTipRole:
+            field = self.fields[index.column()]
+            if field.endswith("_ns"):
+                from .findings import timestamp_status
+
+                return local_time(row.get(field)) + " · " + timestamp_status(row, field)
             detail = (
                 row["coverage"]
                 if row.get("bytes") is None
@@ -245,14 +239,7 @@ class TableModel(C.QAbstractTableModel):
             if index.column() >= 5:
                 if row["key"] == "\0files" and index.column() == 6:
                     return "N/A"
-                stamp = local_time(val)
-                return (
-                    stamp + " (partial)"
-                    if row["coverage"] != "complete"
-                    or self.fields[index.column()] == "newest_birth_ns"
-                    and row.get("objects_without_birth_time")
-                    else stamp
-                )
+                return table_time(val)
             if index.column() == 1:
                 return size(val, self.system)
             return f"{val:,}" if isinstance(val, int) else val
@@ -265,12 +252,7 @@ class TableModel(C.QAbstractTableModel):
 
     def ordered(self, rows):
         field = self.fields[self.column]
-        known = sorted(
-            (r for r in rows if r.get(field) is not None),
-            key=lambda r: r[field],
-            reverse=self.descending,
-        )
-        return known + [r for r in rows if r.get(field) is None]
+        return ordered(rows, lambda r: r.get(field), self.descending, lambda r: r["key"] or "")
 
     def replace(self, rows):
         self.beginResetModel()
@@ -430,7 +412,7 @@ class DirectoryChart(W.QWidget):
                 margin,
                 line / 2,
                 max(1, width - 2 * margin),
-                min(bounds.height() - 3 * line, len(ranked) * 46),
+                min(bounds.height() - 3 * line, len(ranked) * (line + 22)),
             )
         else:
             left = min(max(70, int(bounds.width() * 0.24)), 170)
@@ -449,7 +431,7 @@ class DirectoryChart(W.QWidget):
 
     def compact_page(self, rows, line):
         height = self.height() - 3 * line
-        page_size = max(1, int(height // (line + 10)))
+        page_size = max(1, int(height // (line + 17)))
         scroll = self.compact_scroll
         scroll.setPageStep(page_size)
         scroll.setRange(0, max(0, len(rows) - page_size))
@@ -613,7 +595,7 @@ class DirectoryChart(W.QWidget):
     def draw_compact_bar(p, plot, top, step, line, ratio, color, name, value):
         font = p.fontMetrics()
         value_width = font.horizontalAdvance(value) + 2
-        name_width = max(1, plot.width() - value_width - 8)
+        name_width = max(1, plot.width() - value_width - 14)
         p.drawText(
             C.QRectF(plot.left(), top, name_width, line),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -624,8 +606,8 @@ class DirectoryChart(W.QWidget):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             value,
         )
-        thickness = min(10, max(1, step - line - 2))
-        p.fillRect(C.QRectF(plot.left(), top + line, plot.width() * ratio, thickness), color)
+        thickness = min(9, max(1, step - line - 9))
+        p.fillRect(C.QRectF(plot.left(), top + line + 4, plot.width() * ratio, thickness), color)
 
     def row_at(self, event):
         return next(
@@ -1077,7 +1059,9 @@ class FileDialog(W.QDialog):
             )
         if window.named_report() and window.policy.file_listing:
             self.actions.addWidget(button("Export selected", lambda: self.export(True)))
-            self.actions.addWidget(button("Export filtered", lambda: self.export(False)))
+            full = button("Export filtered", lambda: self.export(False))
+            full.setToolTip("Stream all matching rows in original listing or observation order.")
+            self.actions.addWidget(full)
         self.actions.addWidget(button("Back", self.reject))
         if live:
             key = window.session.node(window.current)["object_key"]
@@ -1210,14 +1194,16 @@ class FileDialog(W.QDialog):
                 (
                     os.path.basename(name),
                     name,
-                    str(n),
+                    f"{n:,}",
                     size(n, self.window.unit.currentText()),
-                    local_time(modified),
+                    table_time(modified),
                     ext,
                 )
             ):
                 cell = W.QTableWidgetItem(literal(v))
-                cell.setToolTip("<p>" + html.escape(literal(name)) + "</p>")
+                if col in (2, 3):
+                    cell.setTextAlignment(RIGHT)
+                cell.setToolTip("<p>" + html.escape(local_time(modified) if col == 4 else literal(name)) + "</p>")
                 self.table.setItem(index, col, cell)
         self.table.resizeColumnsToContents()
         self.table.setColumnWidth(1, min(350, self.table.columnWidth(1)))
@@ -1266,7 +1252,8 @@ class FileDialog(W.QDialog):
         ):
             self.note.setText("Export disabled by policy.")
             return
-        picked = [self.shown[i.row()] for i in self.table.selectionModel().selectedRows()]
+        selected_indices = sorted(index.row() for index in self.table.selectionModel().selectedRows())
+        picked = [self.shown[i] for i in selected_indices]
         if selected and not picked:
             self.note.setText("Select one or more file rows.")
             return
@@ -1598,7 +1585,6 @@ class Window(ObservationActions, W.QMainWindow):
         )
         self.permission_filters = {}
         self.permission_page = 0
-        self.permission_order = ("Logical size", True)
         self.permission_dataset = None
         self.permission_options_button = button(
             "Permission filters and limits…", self.configure_permissions
@@ -1635,7 +1621,7 @@ class Window(ObservationActions, W.QMainWindow):
         self.compat_profile.currentTextChanged.connect(self.show_findings)
         self.dist_period = combo(["Month", "Year"])
         self.dist_metric = combo(["Object count", "Logical bytes"])
-        self.dist_order = combo(["Category order", "Largest value first"])
+        self.dist_order = combo(["Analysis default", "Largest value first", "Category order"])
         self.dist_scale = combo(["Linear", "Log"])
         self.permission_view = combo(
             ["Permissions", "Summary", "Owners", "Groups", "Account status", "Unresolved identities"]
@@ -1644,11 +1630,11 @@ class Window(ObservationActions, W.QMainWindow):
         for control in (
             self.dist_period,
             self.dist_metric,
-            self.dist_order,
             self.dist_scale,
             self.permission_view,
         ):
             control.currentTextChanged.connect(self.show_findings)
+        self.dist_order.currentIndexChanged.connect(self.sort_distribution)
         self.min_length.valueChanged.connect(self.show_findings)
         for widget in (
             self.compat_profile,
@@ -1716,7 +1702,11 @@ class Window(ObservationActions, W.QMainWindow):
         self.analysis_details_toggle.toggled.connect(self.toggle_analysis_details)
         findbox.addWidget(self.analysis_details)
         self.find_table = W.QTableWidget()
-        self.find_table.horizontalHeader().sectionClicked.connect(self.sort_permission_page)
+        self.find_context = self.find_order = self.effective_find_order = None
+        self.find_evidence = []
+        header = self.find_table.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.sectionClicked.connect(self.sort_findings)
         self.find_table.horizontalHeader().setResizeContentsPrecision(-1)
         self.find_widths = TableWidths(self.find_table)
         self.find_table.setAlternatingRowColors(True)
@@ -1774,6 +1764,9 @@ class Window(ObservationActions, W.QMainWindow):
         content_bar.addWidget(self.choose_sections)
         form.addRow("Report content", content_bar)
         form.addRow("Report profile", self.exp_profile)
+        self.profile_description = label()
+        self.profile_description.setWordWrap(True)
+        form.addRow("", self.profile_description)
         form.addRow("Output format", self.fmt)
         from .reports import CHARTS
 
@@ -2221,12 +2214,16 @@ class Window(ObservationActions, W.QMainWindow):
         self.permission_page = 0 if reset else max(0, self.permission_page + step)
         self.show_findings()
 
-    def sort_permission_page(self, column):
-        if self.column_scope and self.column_scope[1] == "Permissions":
-            name = self.find_table.horizontalHeaderItem(column).text()
-            previous, desc = self.permission_order
-            self.permission_order = (name, not desc if previous == name else name == "Logical size")
-            self.change_permission_page(reset=True)
+    def sort_findings(self, column):
+        heading = self.find_table.horizontalHeaderItem(column)
+        if heading is None:
+            return
+        name = heading.text()
+        current, descending = self.effective_find_order or (None, False)
+        self.find_order = (name, not descending if name == current else False)
+        self.permission_page = 0
+        self.show_findings()
+        self.update_export_preview()
 
     def provider_settings(self):
         dialog = W.QDialog(self)
@@ -3297,14 +3294,51 @@ class Window(ObservationActions, W.QMainWindow):
             dialog.setText("\n".join(values))
             dialog.exec()
 
+    def distribution_order(self, field, descending, by_bytes):
+        choice = self.dist_order.currentIndex()
+        if choice == 1:
+            return ("logical_bytes" if by_bytes else "count"), True
+        if choice == 2:
+            return "category", False
+        return field, descending
+
+    def sort_distribution(self, *_):
+        self.find_order = None
+        self.show_findings()
+
+    def finding_column(self, headings, field, descending):
+        if self.find_order is not None and self.find_order[0] in headings:
+            return headings.index(self.find_order[0]), self.find_order[1]
+        if field == "category":
+            return headings.index("Category") if "Category" in headings else 0, descending
+        if field == "count":
+            return next((
+                j for j, title in enumerate(headings) if j and title in ("Count", "Files", "Directories")
+            ), None), descending
+        return analysis_column(headings, field), descending
+
     def show_findings(self, *_):
         from .findings import DISTRIBUTIONS, PATH_MODES, categories, exact_bytes, group_filter
 
         from .findings import LIFECYCLE_FIELDS, LIFECYCLE_DEFAULT, LIFECYCLE_MODES, lifecycle_nodes
-        from .findings import branch_categories, branch_inactivity, timestamp_label
+        from .findings import branch_categories, branch_inactivity, timestamp_status
+        from .fileview import instant_ns, stamp
+        from .ordering import category_order
 
         first_level = self.analysis_scope.currentData() == "first-level"
         mode = self.find_view.currentText()
+        permission_view = self.permission_view.currentText() if mode == "Permissions and identity" else None
+        activity_object = self.age_object.currentIndex() if mode == "Inactivity" else None
+        context = (mode, first_level, permission_view, activity_object)
+        if context != self.find_context:
+            self.find_context, self.find_order, self.permission_page = context, None, 0
+            with C.QSignalBlocker(self.dist_order):
+                self.dist_order.setCurrentIndex(0)
+        self.effective_find_order = None
+        self.find_evidence = []
+        self.analysis_note = ""
+        variant = "branches" if first_level and mode == "Compatibility" else permission_view
+        field, descending = analysis_order(mode, variant)
         lifecycle = (
             mode in LIFECYCLE_MODES
             or mode == "Inactivity"
@@ -3451,8 +3485,12 @@ class Window(ObservationActions, W.QMainWindow):
             self.details.setPlainText(json.dumps(view, ensure_ascii=True, indent=2))
             return
         self.details.clear()
-        sort_bytes = []
         raw_keys = {}
+        timestamp_details = {}
+        hidden_values = []
+        distribution_rows = {}
+        page_permissions = False
+        table_limit = None
         grouped_branches = False
         headings = ("Metric", "Value")
         rows = []
@@ -3472,6 +3510,10 @@ class Window(ObservationActions, W.QMainWindow):
             missing = False
             nodes = lifecycle_nodes(result)
             summary = result["summary"]
+            by_bytes = bool(self.dist_metric.currentIndex()) and mode != "Directory age"
+            field, descending = self.distribution_order(field, descending, by_bytes)
+            category_keys = category_order(mode, categories(result, mode, True))
+            table_limit = 2000
             if summary["direct_files"]:
                 nodes.insert(
                     0,
@@ -3485,51 +3527,53 @@ class Window(ObservationActions, W.QMainWindow):
                         },
                     },
                 )
-            for i, n in enumerate(nodes, 1):
-                name = (
-                    "Files in current directory"
-                    if n["path"] == "\0files"
-                    else n["path"]
-                    if named
-                    else f"Directory {i}"
-                )
-                bins = (
-                    branch_categories(result, mode, n)
-                    if supports_bins and (mode != "File type" or named and self.policy.file_findings)
-                    else []
-                )
-                retained = n.get(
-                    {
-                        "File size": "size_bins",
-                        "File age": "age_oldest_first",
-                        "File type": "type_counts",
-                    }.get(mode)
-                )
-                if not bins:
-                    missing |= retained is None
-                    bins = [
-                        (
-                            "No observed files"
-                            if n["files"] == 0 and n["coverage"] == "complete"
-                            else "Detailed view available within branch"
-                            if not supports_bins
-                            else "N/A",
-                            None,
-                            None,
-                        )
-                    ]
-                if self.dist_order.currentIndex():
-                    bins.sort(key=lambda row: -(row[2 if self.dist_metric.currentIndex() else 1] or 0))
-                for category, count, amount in bins:
-                    keys.append(n["path"])
-                    rows.append(
-                        (name, category, count, size(amount, self.unit.currentText()), n["coverage"])
+            from heapq import nsmallest
+            from .ordering import sort_key
+
+            col, resolved_descending = self.finding_column(headings, field, descending)
+            population = 0
+
+            def branch_rows():
+                nonlocal missing, population
+                for i, n in enumerate(nodes, 1):
+                    path = n["path"]
+                    name = (
+                        "Files in current directory" if path == "\0files"
+                        else path if named else f"Directory {i}"
                     )
-                    raw_keys[len(rows) - 1, 3] = amount
-                    if len(rows) == 2000:
-                        break
-                if len(rows) == 2000:
-                    break
+                    bins = (
+                        branch_categories(result, mode, n)
+                        if supports_bins and (mode != "File type" or named and self.policy.file_findings)
+                        else []
+                    )
+                    if not bins:
+                        missing |= n.get({
+                            "File size": "size_bins",
+                            "File age": "age_oldest_first",
+                            "File type": "type_counts",
+                        }.get(mode)) is None
+                        bins = [(
+                            "No observed files" if n["files"] == 0 and n["coverage"] == "complete"
+                            else "Detailed view available within branch" if not supports_bins else "N/A",
+                            None, None,
+                        )]
+                    for category, count, amount in bins:
+                        population += 1
+                        category_key = category_keys.get(category, category) if count is not None else None
+                        raw = path, category_key, count, amount, n["coverage"]
+                        yield raw, name, category
+
+            candidates = nsmallest(
+                table_limit, branch_rows(),
+                key=lambda row: sort_key(row[0][col], resolved_descending, (row[0][0], row[2])),
+            )
+            for i, (raw, name, category) in enumerate(candidates):
+                path, category_key, count, amount, coverage = raw
+                keys.append(path)
+                rows.append((name, category, count, size(amount, self.unit.currentText()), coverage))
+                raw_keys[i, 0] = path
+                raw_keys[i, 1] = category_key
+                raw_keys[i, 3] = amount
             self.find_note.setText(
                 "Retained recursive branch distributions · double-click a branch for directory detail."
                 + (
@@ -3537,7 +3581,7 @@ class Window(ObservationActions, W.QMainWindow):
                     if missing
                     else ""
                 )
-                + (" · Display limited to 2,000 category rows." if len(rows) == 2000 else "")
+                + (" · Display limited to 2,000 category rows." if population > table_limit else "")
                 + (
                     f" · {count_label(result['summary']['direct_files'], 'root-level regular file')} shown separately."
                     if result["summary"]["direct_files"]
@@ -3552,8 +3596,8 @@ class Window(ObservationActions, W.QMainWindow):
             available_bytes = bool(data) and all(r[2] is not None for r in data)
             self.dist_metric.setEnabled(available_bytes)
             by_bytes = self.dist_metric.currentIndex() == 1 and available_bytes
-            if self.dist_order.currentIndex():
-                data = sorted(data, key=lambda row: -row[2 if by_bytes else 1])
+            field, descending = self.distribution_order(field, descending, by_bytes)
+            category_keys = category_order(distribution, data)
             headings = (
                 distribution
                 + (
@@ -3570,10 +3614,14 @@ class Window(ObservationActions, W.QMainWindow):
             )
             rows = [(key, count, size(amount, self.unit.currentText())) for key, count, amount in data]
             keys = [key for key, *_ in data]
+            for i, (key, _, amount) in enumerate(data):
+                raw_keys[i, 0] = category_keys[key]
+                raw_keys[i, 2] = amount
             self.find_chart.rows = [
                 dict(key=key, label=key, files=count, bytes=amount, coverage=result["coverage"])
                 for key, count, amount in data
             ]
+            distribution_rows = {row["key"]: row for row in self.find_chart.rows}
             self.find_chart.chart_metric = "Files"
             if mode.startswith("Directory"):
                 self.find_chart.chart_metric = "Directories"
@@ -3595,13 +3643,21 @@ class Window(ObservationActions, W.QMainWindow):
             )
         elif lifecycle:
             fields = self.lifecycle_fields or LIFECYCLE_DEFAULT
+            if mode == "Oldest modification" and field not in fields:
+                fields = tuple(field if f == "newest_mtime_ns" else f for f in fields)
+                if field not in fields:
+                    fields = (*fields, field)
+            if mode == "Inactivity" and result.get("criteria", {}).get("rule") == "file_only":
+                field = "newest_file_mtime_ns"
+                if field not in fields:
+                    fields = (*fields, field)
             headings = tuple(LIFECYCLE_FIELDS[f] for f in fields)
+            table_limit = 2000
             nodes = lifecycle_nodes(
                 result,
                 mode,
                 first_level=first_level or mode == "Storage distribution",
                 minimum=minimum,
-                limit=self.rank_limit.value() if mode == "Largest directories" else None,
             )
             if self.directory_group:
                 m, k = self.directory_group
@@ -3617,17 +3673,20 @@ class Window(ObservationActions, W.QMainWindow):
                 ]
             if mode == "Inactivity":
                 headings += ("Lifecycle assessment",)
-            for i, n in enumerate(nodes[:2000]):
+            for i, n in enumerate(nodes):
                 keys.append(n["path"])
+                hidden_values.append(n.get(field))
                 values = []
-                for j, field in enumerate(fields):
-                    value = n.get(field)
-                    if field == "path":
-                        value = value if named else f"Directory {i + 1}"
-                    elif field.endswith("_ns"):
+                for j, column_field in enumerate(fields):
+                    value = n.get(column_field)
+                    if column_field == "path":
                         raw_keys[i, j] = value
-                        value = timestamp_label(n, field, local_time)
-                    elif field == "logical_bytes":
+                        value = value if named else f"Directory {i + 1}"
+                    elif column_field.endswith("_ns"):
+                        raw_keys[i, j] = value
+                        timestamp_details[i, j] = timestamp_status(n, column_field)
+                        value = table_time(value)
+                    elif column_field == "logical_bytes":
                         raw_keys[i, j] = value
                         value = size(value, self.unit.currentText())
                     values.append(value)
@@ -3643,9 +3702,8 @@ class Window(ObservationActions, W.QMainWindow):
                     for i, bucket in enumerate(buckets, 1):
                         if bucket["key"] not in (None, "\0files"):
                             bucket["label"] = f"Directory {i}"
-                buckets = buckets[:2000]
-                self.find_chart.rows = sorted(
-                    buckets, key=lambda row: (row["bytes"] is None, -(row["bytes"] or 0))
+                self.find_chart.rows = ordered(
+                    buckets, lambda row: row["bytes"], descending, lambda row: row["key"] or ""
                 )[:100]
                 self.find_chart.setMinimumHeight(max(190, len(self.find_chart.rows) * 25))
                 rows = [
@@ -3653,7 +3711,7 @@ class Window(ObservationActions, W.QMainWindow):
                         b["label"],
                         size(b["bytes"], self.unit.currentText()),
                         b["files"],
-                        local_time(b.get("directory_mtime_ns")),
+                        table_time(b.get("directory_mtime_ns")),
                         b["coverage"],
                     )
                     for b in buckets
@@ -3665,7 +3723,11 @@ class Window(ObservationActions, W.QMainWindow):
                     "Own modification time (local)",
                     "Coverage",
                 )
-                raw_keys = {(i, 1): b["bytes"] for i, b in enumerate(buckets)}
+                raw_keys = {
+                    (i, j): b.get(k)
+                    for i, b in enumerate(buckets)
+                    for j, k in ((1, "bytes"), (3, "directory_mtime_ns"))
+                }
                 keys = [b["key"] for b in buckets]
                 self.find_chart.chart_metric = "Logical size"
                 self.find_chart.scale = self.dist_scale.currentText()
@@ -3673,7 +3735,7 @@ class Window(ObservationActions, W.QMainWindow):
                 self.find_chart.setVisible(True)
                 self.find_chart.update()
             self.find_note.setText(
-                f"{len(rows):,} shown · {count_label(len(nodes), 'eligible retained directory', 'eligible retained directories')} · "
+                f"{count_label(len(nodes), 'eligible retained directory', 'eligible retained directories')} · "
                 + (
                     "Observed ranking · "
                     if result["coverage"] != "complete" or result["detail"].get("first_level_omitted")
@@ -3735,7 +3797,7 @@ class Window(ObservationActions, W.QMainWindow):
                         view,
                         self.permission_filter.text().casefold(),
                         lambda n: size(n, self.unit.currentText()),
-                        local_time,
+                        table_time,
                     )
                 )
                 if first_level and view in ("Owners", "Groups"):
@@ -3756,7 +3818,6 @@ class Window(ObservationActions, W.QMainWindow):
                     dataset = result["result_id"]
                     if self.permission_dataset != dataset:
                         self.permission_dataset, self.permission_page = dataset, 0
-                        self.permission_order = ("Logical size", True)
                         with C.QSignalBlocker(self.permission_kind):
                             self.permission_kind.setCurrentText("All")
                     kind = (
@@ -3768,8 +3829,7 @@ class Window(ObservationActions, W.QMainWindow):
                     )
                     self.permission_kind.setVisible(scope == "all")
                     self.permission_root.setVisible(any(path == "." for path, _, _ in displayed))
-                    title, desc = self.permission_order
-                    j = headings.index(title) if title in headings else headings.index("Logical size")
+                    page_permissions = True
                     displayed = [
                         row
                         for row in displayed
@@ -3777,38 +3837,14 @@ class Window(ObservationActions, W.QMainWindow):
                         and row[0] != "."
                         and (kind is None or row[1][1].lower() == kind)
                     ]
-                    if headings[j] == "Logical size":
-                        direction = -1 if desc else 1
-                        displayed.sort(
-                            key=lambda row: (row[2] is None, direction * (row[2] or 0), row[0])
-                        )
-                    else:
-                        displayed.sort(
-                            key=lambda row: (row[1][j] is not None, str(row[1][j]).casefold()),
-                            reverse=desc,
-                        )
-                    total = len(displayed)
-                    count = self.settings.values["permission_page_size"]
-                    self.permission_page = min(self.permission_page, max(0, (total - 1) // count))
-                    offset = self.permission_page * count
-                    displayed = displayed[offset : offset + count]
-                    self.permission_page_label.setText(
-                        f"Showing {offset + 1:,}–{offset + len(displayed):,} of {count_label(total, 'eligible row')}"
-                        if displayed
-                        else "0 eligible rows shown"
-                    )
-                    self.permission_prev.setEnabled(offset > 0)
-                    self.permission_next.setEnabled(offset + count < total)
-                    for control in (
-                        self.permission_prev,
-                        self.permission_next,
-                        self.permission_page_label,
-                    ):
-                        control.show()
-                for key, cells, amount in displayed:
+                for key, cells, raw in displayed:
+                    i = len(rows)
                     keys.append(key)
                     rows.append(cells)
-                    sort_bytes.append(amount)
+                    for heading, value in raw.items():
+                        raw_keys[i, headings.index(heading)] = (
+                            instant_ns(value) if heading.endswith(" (local)") else value
+                        )
             if perm and "selection" in perm:
                 selection = perm["selection"]
                 notes = selection_lines(selection, named=named)
@@ -3831,12 +3867,6 @@ class Window(ObservationActions, W.QMainWindow):
                     f"{count_label(totals['matching'], 'confirmed match', 'confirmed matches')} · {totals['retained']:,} retained",
                     notes[0] + " · " + notes[1],
                 ]
-                if view == "Permissions" and named:
-                    column, descending = self.permission_order
-                    if self.permission_order != ("Logical size", True):
-                        summary[1] += (
-                            f" · Page order: {column} ({'descending' if descending else 'ascending'})"
-                        )
                 omitted = totals["omitted_limit"] + totals["omitted_bytes"] + totals["omitted_policy"]
                 if omitted:
                     summary.append(
@@ -3979,7 +4009,7 @@ class Window(ObservationActions, W.QMainWindow):
                 for kind, entries in stats["groups"].items():
                     if selected_kind and kind != selected_kind:
                         continue
-                    for entry in entries[: self.rank_limit.value()]:
+                    for entry in entries:
                         if entry["length"] < self.min_length.value():
                             continue
                         key = entry["path"]
@@ -3991,6 +4021,7 @@ class Window(ObservationActions, W.QMainWindow):
                             else key
                         )
                         keys.append(key if named and key else None)
+                        raw_keys[len(rows), 0] = path if key else None
                         rows.append(
                             (
                                 path if named and key else "Restricted item",
@@ -4009,7 +4040,7 @@ class Window(ObservationActions, W.QMainWindow):
                 elif requested_ranking["limit"] > stats["limit"]:
                     next_step = " · Select Analyse to collect a larger ranking"
                 self.find_note.setText(
-                    f"Top {self.rank_limit.value()} requested · {len(rows)} shown · collected Top {stats['limit']} per kind · {stats['basis']} · {stats['unit']}"
+                    f"Collected Top {stats['limit']} per kind · {stats['basis']} · {stats['unit']}"
                     + (" · Byte budget reached" if any(stats["byte_capped"].values()) else "")
                     + next_step
                 )
@@ -4042,8 +4073,10 @@ class Window(ObservationActions, W.QMainWindow):
                 for path, amount, modified, _ in inspected["rows"]:
                     if amount >= minimum:
                         keys.append(str(Path(path).relative_to(result["root"])))
+                        raw_keys[len(rows), 2] = amount
+                        raw_keys[len(rows), 3] = instant_ns(modified)
                         rows.append(
-                            (path, amount, size(amount, self.unit.currentText()), local_time(modified))
+                            (path, amount, size(amount, self.unit.currentText()), table_time(modified))
                         )
                 self.find_note.setText(
                     f"{count_label(len(rows), 'matching retained file')} · {inspected['matches']} before size filtering · cutoff {local_time(result['criteria']['cutoff'])} · retention 1,000 rows / 1 MiB"
@@ -4052,28 +4085,24 @@ class Window(ObservationActions, W.QMainWindow):
                 self.find_note.setText(
                     "Select Analyse to inspect files matching the chosen cutoff and minimum size. Scan collects bounded matching metadata in this traversal when permitted."
                 )
-        elif mode in ("Largest files", "Inactivity"):
+        elif mode in ("Largest files", "Inactivity") and not (first_level and mode == "Largest files"):
             largest = mode == "Largest files"
             key = "largest_files" if largest else "candidates"
             headings = ("Relative path", "Logical bytes", "Size", "Latest modification (local)")
             if result["features"]["largest_files" if largest else "inactivity"]:
-                rows = [
-                    (
-                        row["path"] if named else f"Item {i}",
-                        row["logical_bytes"],
-                        size(row["logical_bytes"], self.unit.currentText()),
-                        local_time(row.get("mtime_ns", row.get("newest_mtime_ns"))),
-                    )
-                    for i, row in enumerate(
-                        result[key][: self.rank_limit.value()] if largest else result[key], 1
-                    )
-                    if row["logical_bytes"] >= minimum
-                ]
-                keys = [
-                    row["path"]
-                    for row in (result[key][: self.rank_limit.value()] if largest else result[key])
-                    if row["logical_bytes"] >= minimum
-                ]
+                for idx, row in enumerate(result[key], 1):
+                    amount = row["logical_bytes"]
+                    if amount < minimum:
+                        continue
+                    modified = row.get("mtime_ns", row.get("newest_mtime_ns"))
+                    raw_keys[len(rows), 2] = amount
+                    raw_keys[len(rows), 3] = modified
+                    raw_keys[len(rows), 0] = row["path"]
+                    keys.append(row["path"])
+                    rows.append((
+                        row["path"] if named else f"Item {idx}", amount,
+                        size(amount, self.unit.currentText()), table_time(modified),
+                    ))
                 self.find_note.setText(
                     f"{count_label(len(rows), 'matching retained observation')} · minimum {count_label(minimum, 'byte')} · "
                     + (
@@ -4131,9 +4160,8 @@ class Window(ObservationActions, W.QMainWindow):
             direct = result["summary"]
             if direct.get("largest_direct_file"):
                 records.append({**direct, "largest_file": direct["largest_direct_file"]})
-            records.sort(key=lambda r: -r["largest_file"]["logical_bytes"])
-            rows, keys = [], []
-            for i, record in enumerate(records[: self.rank_limit.value()], 1):
+            rows, keys, raw_keys = [], [], {}
+            for i, record in enumerate(records, 1):
                 file = record["largest_file"]
                 if file["logical_bytes"] < minimum:
                     continue
@@ -4141,13 +4169,16 @@ class Window(ObservationActions, W.QMainWindow):
                 name = "Root-level files" if branch == "." else branch if named else f"Branch {i}"
                 show_file = named and self.policy.file_findings and file["path"]
                 keys.append(file["path"] if show_file else None)
+                raw_keys[len(rows), 0] = branch
+                raw_keys[len(rows), 1] = file["path"]
                 raw_keys[len(rows), 2] = file["logical_bytes"]
+                raw_keys[len(rows), 3] = file.get("mtime_ns")
                 rows.append(
                     (
                         name,
                         file["path"] if show_file else "Restricted file",
                         size(file["logical_bytes"], self.unit.currentText()),
-                        local_time(file.get("mtime_ns")),
+                        table_time(file.get("mtime_ns")),
                         record["coverage"],
                     )
                 )
@@ -4178,7 +4209,6 @@ class Window(ObservationActions, W.QMainWindow):
                     else "Restricted branch"
                 )
                 grouped.append((group_name, row, key))
-            grouped.sort(key=lambda item: item[0].casefold())
             rows = [(*row, branch) for branch, row, _ in grouped]
             keys = [key for _, _, key in grouped]
             headings = (*headings, "First-level branch")
@@ -4186,12 +4216,14 @@ class Window(ObservationActions, W.QMainWindow):
             grouped_branches = True
             headings = ("Directory", "Observed affected objects", "Affected logical size", "Coverage")
             rows, keys = [], []
-            for i, node in enumerate(lifecycle_nodes(result)[:2000], 1):
+            table_limit = 2000
+            for i, node in enumerate(lifecycle_nodes(result), 1):
                 branch = node["path"]
                 affected = comp["affected_branches"].get(branch, {})
                 count = node.get("compatibility_affected_objects", affected.get("objects"))
                 amount = node.get("compatibility_affected_bytes", affected.get("bytes"))
                 keys.append(branch)
+                raw_keys[len(rows), 2] = amount
                 rows.append(
                     (
                         branch if named else f"Branch {i}",
@@ -4203,6 +4235,7 @@ class Window(ObservationActions, W.QMainWindow):
             root_files = comp["affected_branches"].get(".")
             if root_files:
                 keys.append(None)
+                raw_keys[len(rows), 2] = root_files["bytes"]
                 rows.append(
                     (
                         "Root-level files",
@@ -4214,6 +4247,50 @@ class Window(ObservationActions, W.QMainWindow):
             self.find_note.setText(
                 "Affected objects by observed branch · up to 2,000 retained branch summaries."
             )
+        col, descending = self.finding_column(headings, field, descending)
+        heading = headings[col] if col is not None else LIFECYCLE_FIELDS.get(field)
+        self.effective_find_order = (heading, descending) if heading else None
+        indices = list(range(len(rows)))
+        if col is not None or hidden_values:
+            def sort_value(i):
+                if col is None:
+                    return hidden_values[i]
+                return raw_keys.get((i, col), rows[i][col])
+
+            indices = ordered(
+                indices, sort_value, descending,
+                lambda i: (str(keys[i]) if i < len(keys) and keys[i] is not None else "", i),
+            )
+        if rank_mode:
+            limit = self.rank_limit.value()
+            if mode == "Longest paths":
+                counts = {}
+                def within_kind(i):
+                    kind = rows[i][1]
+                    counts[kind] = counts.get(kind, 0) + 1
+                    return counts[kind] <= limit
+                indices = [i for i in indices if within_kind(i)]
+            else:
+                indices = indices[:limit]
+            self.find_note.setText(f"{len(indices):,} shown · " + self.find_note.text())
+        if table_limit is not None:
+            indices = indices[:table_limit]
+        if distribution_rows:
+            self.find_chart.rows = [distribution_rows[keys[i]] for i in indices]
+        if page_permissions:
+            total = len(indices)
+            count = self.settings.values["permission_page_size"]
+            self.permission_page = min(self.permission_page, max(0, (total - 1) // count))
+            offset = self.permission_page * count
+            indices = indices[offset : offset + count]
+            self.permission_page_label.setText(
+                f"Showing {offset + 1:,}–{offset + len(indices):,} of {count_label(total, 'eligible row')}"
+                if indices else "0 eligible rows shown"
+            )
+            self.permission_prev.setEnabled(offset > 0)
+            self.permission_next.setEnabled(offset + count < total)
+            for control in (self.permission_prev, self.permission_next, self.permission_page_label):
+                control.show()
         self.branch_group_table = grouped_branches
         scope = result["root"] if named else "Selected scope"
         note = self.find_note.text()
@@ -4225,11 +4302,8 @@ class Window(ObservationActions, W.QMainWindow):
             )
         ):
             note = "No matches · " + note
-        self.find_note.setText(
-            f"{literal(scope)} · {local_time(result['ended'])} · {result['coverage']} · {result['freshness']} · "
-            + self.analysis_scope.currentText()
-            + " · "
-            + note
+        self.analysis_note = (
+            note
             + (
                 " · Immediate branch-root descriptors; effective access unknown."
                 if first_level
@@ -4252,6 +4326,12 @@ class Window(ObservationActions, W.QMainWindow):
                 else ""
             )
             + (" · Observed ranking" if result["coverage"] != "complete" and rank_mode else "")
+        )
+        self.find_note.setText(
+            f"{literal(scope)} · {local_time(result['ended'])} · {result['coverage']} · {result['freshness']} · "
+            + self.analysis_scope.currentText()
+            + " · "
+            + self.analysis_note
             + (
                 f" · {count_label(len(self.analysis_selection), 'additional analysis', 'additional analyses')} selected"
                 if self.analysis_selection
@@ -4260,52 +4340,53 @@ class Window(ObservationActions, W.QMainWindow):
         )
         table = self.find_table
         self.find_widths.headings = ()
-        table.setSortingEnabled(False)
         table.clear()
         table.setColumnCount(len(headings))
         table.setHorizontalHeaderLabels(headings)
-        table.setRowCount(len(rows))
-        for i, values in enumerate(rows):
-            for j, value in enumerate(values):
-                item = (
-                    SizeItem(raw_keys[i, j])
-                    if (i, j) in raw_keys
-                    else SizeItem(sort_bytes[i])
-                    if (j == 3 and not self.column_scope or headings[j] == "Logical size")
-                    and sort_bytes
-                    and sort_bytes[i] is not None
-                    else W.QTableWidgetItem()
-                )
-                item.setData(
-                    READ,
-                    value
-                    if type(value) in (int, float) and abs(value) < 2**63
-                    else literal(value)
-                    if value is not None
-                    else "N/A",
-                )
+        table.setRowCount(len(indices))
+        numeric = {
+            j for j in range(len(headings))
+            if not headings[j].endswith(" (local)")
+            and any(type(raw_keys.get((i, j), rows[i][j])) in (int, float) for i in indices)
+            and all(raw_keys.get((i, j), rows[i][j]) is None
+                    or type(raw_keys.get((i, j), rows[i][j])) in (int, float) for i in indices)
+        }
+        for r, i in enumerate(indices):
+            evidence = []
+            for j, value in enumerate(rows[i]):
+                raw = raw_keys.get((i, j), value)
+                timed = headings[j].endswith(" (local)")
+                text = "N/A" if value is None else formatted(value) if type(value) in (int, float) else literal(value)
+                item = W.QTableWidgetItem(text)
                 if j == 0:
                     item.setData(ROLE, keys[i] if i < len(keys) else str(value))
-                if j == 0 or self.column_scope:
-                    item.setToolTip("<p>" + html.escape(literal(value)) + "</p>")
-                table.setItem(i, j, item)
+                if j in numeric or type(raw) in (int, float) and not timed:
+                    item.setTextAlignment(RIGHT)
+                detail = text
+                if timed and (i, j) in raw_keys:
+                    detail = local_time(raw)
+                    if status := timestamp_details.get((i, j)):
+                        detail += " · " + status
+                if timed or j == 0 or self.column_scope or (i, j) in raw_keys:
+                    item.setToolTip("<p>" + html.escape(detail) + "</p>")
+                table.setItem(r, j, item)
+                evidence.append(
+                    (stamp(raw) or None) if timed and (i, j) in raw_keys
+                    else raw if type(raw) in (int, float, bool) or raw is None else text
+                )
+            self.find_evidence.append(evidence)
         for j in range(len(headings)):
             table.setColumnHidden(j, False)
+            table.horizontalHeaderItem(j).setToolTip(headings[j])
         if self.column_scope:
             self.apply_permission_columns(table, self.column_scope)
         self.find_widths.apply(headings)
-        if self.column_scope and self.column_scope[1] == "Permissions":
-            title, desc = self.permission_order
-            header = table.horizontalHeader()
-            header.setSectionsClickable(True)
-            header.setSortIndicator(
-                headings.index(title) if title in headings else -1,
-                Qt.SortOrder.DescendingOrder if desc else Qt.SortOrder.AscendingOrder,
-            )
-            header.setSortIndicatorShown(True)
-        else:
-            table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
-            table.setSortingEnabled(True)
+        header = table.horizontalHeader()
+        header.setSortIndicator(
+            -1 if col is None else col,
+            Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder,
+        )
+        header.setSortIndicatorShown(col is not None)
 
     def apply_permission_columns(self, table, scope):
         columns, defaults = pd.layout(*scope)
