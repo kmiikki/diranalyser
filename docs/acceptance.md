@@ -2,6 +2,8 @@
 
 Diranalyser 0.9.10 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
+The Storage selection follow-up passed three focused Qt tests. The synthetic scan regression covers first scan and rescan, focus, sorting, redraw, and manual table and bar selection in both chart orientations. It also checks that Findings clears its selection on a new scan. Offscreen captures confirmed the unselected post-scan display in both views.
+
 ## 0.9.10 reporting, usability and environment
 
 | Requirement | Evidence |

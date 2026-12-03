@@ -1434,7 +1434,7 @@ class Window(ObservationActions, W.QMainWindow):
         self.storage_widths = TableWidths(self.table)
         self.storage_widths.headings = self.model.headings
         self.table.doubleClicked.connect(lambda idx: self.navigate(idx.data(ROLE)))
-        self.table.selectionModel().currentChanged.connect(self.table_selection)
+        self.table.selectionModel().selectionChanged.connect(self.table_selection)
         self.table.installEventFilter(self)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.context)
@@ -2474,6 +2474,8 @@ class Window(ObservationActions, W.QMainWindow):
             self.attempt_failed(exc)
 
     def run(self, req):
+        if not self.pending_inspection:
+            self.clear_scan_selection()
         self.job = Coordinator(req)
         self.job.completed.connect(self.completed)
         self.job.progress.connect(self.progress)
@@ -2549,6 +2551,7 @@ class Window(ObservationActions, W.QMainWindow):
             self.pending_navigation = None
             if target and target.integrate(result):
                 if not self.closing:
+                    self.clear_scan_selection()
                     self.finish_navigation(key, move)
                     self.notice(
                         f"Branch detail collected · {result['coverage']} coverage · "
@@ -2613,6 +2616,7 @@ class Window(ObservationActions, W.QMainWindow):
                 self.scan_outputs.get("listing") if self.scan_outputs.get("listing") in outputs else None
             )
             self.scan_outputs.clear()
+            self.clear_scan_selection()
             self.redraw()
             omitted = result["detail"]["first_level_omitted"]
             self.notice(
@@ -4454,16 +4458,22 @@ class Window(ObservationActions, W.QMainWindow):
             )
         self.chart.update()
 
-    def table_selection(self, index, *_):
-        self.chart.key = index.data(ROLE)
+    def clear_scan_selection(self):
+        self.table.selectionModel().clear()
+        self.find_table.selectionModel().clear()
+        self.chart.key = self.chart.compact_selection = None
+        self.chart.update()
+
+    def table_selection(self, *_):
+        # A current index may be assigned by focus alone.
+        selected = self.table.selectionModel().selectedRows()
+        self.chart.key = selected[0].data(ROLE) if selected else None
         self.chart.update()
 
     def select_key(self, key):
         for i, row in enumerate(self.model.rows):
             if row["key"] == key:
                 self.table.selectRow(i)
-                self.chart.key = key
-                self.chart.update()
                 break
 
     def open_directory(self, path):

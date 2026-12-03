@@ -605,6 +605,81 @@ class GuiTests(unittest.TestCase):
         chart.grab()
         self.assertFalse(chart.hit)
 
+    def test_scan_clears_storage_and_findings_selection(self):
+        from PySide6 import QtCore, QtTest
+
+        from diranalyser_core.gui import ROLE, Window
+        from diranalyser_core.policy import Policy
+        from diranalyser_core.settings import Settings
+
+        td = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(td, "Synthetic storage")
+        for name in ("Archive", "Samples"):
+            branch = root / name
+            branch.mkdir(parents=True)
+            (branch / "item").write_bytes(name.encode())
+        win = Window(Policy(), Settings(td), str(root))
+        win.show()
+        self.addCleanup(win.close)
+        win.start_root()
+        self.pump(lambda: win.job is None)
+        qt = QtCore.Qt
+        selection = win.table.selectionModel()
+
+        def assert_clear():
+            self.assertFalse(selection.hasSelection())
+            self.assertIsNone(win.chart.key)
+
+        for orientation in ("Horizontal", "Vertical"):
+            with self.subTest(orientation=orientation):
+                win.orient.setCurrentText(orientation)
+                assert_clear()
+                win.table.setFocus(qt.FocusReason.TabFocusReason)
+                selection.setCurrentIndex(
+                    win.model.index(0, 0), QtCore.QItemSelectionModel.SelectionFlag.NoUpdate
+                )
+                win.redraw()
+                win.table.sortByColumn(0, qt.SortOrder.AscendingOrder)
+                assert_clear()
+
+                index = win.model.index(0, 0)
+                QtTest.QTest.mouseClick(
+                    win.table.viewport(), qt.MouseButton.LeftButton,
+                    pos=win.table.visualRect(index).center(),
+                )
+                self.assertEqual(win.chart.key, index.data(ROLE))
+                win.table.sortByColumn(0, qt.SortOrder.DescendingOrder)
+                self.assertEqual(win.chart.key, selection.selectedRows()[0].data(ROLE))
+                win.redraw()
+                self.assertEqual(win.chart.key, selection.selectedRows()[0].data(ROLE))
+
+                win.chart.grab()
+                bar, row = next((r, v) for r, v in win.chart.hit if v["key"] != win.chart.key)
+                QtTest.QTest.mouseClick(win.chart, qt.MouseButton.LeftButton, pos=bar.center())
+                self.assertEqual(selection.selectedRows()[0].data(ROLE), row["key"])
+                win.refresh()
+                assert_clear()
+                win.select_key(row["key"])
+                self.assertEqual(win.chart.key, row["key"])
+                self.pump(lambda: win.job is None)
+                assert_clear()
+
+        win.tabs.setCurrentIndex(1)
+        win.find_view.setCurrentText("Storage distribution")
+        win.find_table.selectRow(0)
+        self.assertTrue(win.find_table.selectionModel().hasSelection())
+        win.start_root()
+        self.assertFalse(win.find_table.selectionModel().hasSelection())
+        self.pump(lambda: win.job is None)
+        self.assertFalse(win.find_table.selectionModel().hasSelection())
+        win.find_table.setFocus(qt.FocusReason.TabFocusReason)
+        self.app.processEvents()
+        self.assertFalse(win.find_table.selectionModel().hasSelection())
+        win.find_table.horizontalHeader().sectionClicked.emit(1)
+        self.assertFalse(win.find_table.selectionModel().hasSelection())
+        self.assertIsNone(win.find_chart.key)
+        assert_clear()
+
     def test_navigation_chart_focus_and_screenshot(self):
         from PySide6 import QtCore, QtTest
 
