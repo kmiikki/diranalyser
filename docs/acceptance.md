@@ -1,8 +1,30 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.10.0 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 1.0.0 is the current Beta development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
 The Storage selection follow-up passed three focused Qt tests. The synthetic scan regression covers first scan and rescan, focus, sorting, redraw, and manual table and bar selection in both chart orientations. It also checks that Findings clears its selection on a new scan. Offscreen captures confirmed the unselected post-scan display in both views.
+
+## 1.0.0 Cross-platform SHA-256
+
+| Environment | Automated evidence | Open acceptance |
+| --- | --- | --- |
+| Linux x86-64 | Native local descriptor verification, forced `statx` metadata, file replacement, content mismatch and cache reuse. Quick and Fast tests reject source data reads. | Physical device and target desktop workflow. |
+| Windows local disk | Native Windows CI exercises synthetic files using 128-bit file IDs, Windows change time and sharing, hard links, Unicode and extended paths. The source archive smoke verifies checksums through `diranalyser.cmd`. | Physical Windows 11 acceptance. |
+| Windows SMB/UNC, Linux SMB/CIFS and Linux NFS | Simulated transient and interrupted reads, access denial, missing capabilities, changed file identity, cancellation, partial coverage and one bounded retry. Mount-option and provider rules have automated checks. | Native share and server behavior using separately authorized fixtures. |
+| Raspberry Pi OS ARM64 | The Linux verifier uses the same standard library and kernel interfaces. | Physical device and version-specific filesystem support. |
+
+The local Python 3.14.10 suite ran 203 tests. It passed 197 and skipped six Windows-only cases. The native Windows fixtures require the platform adapter and verify results through the shared comparison path. Network simulations exercise failure handling and capability rules without making a real share connection.
+
+### Physical checksum acceptance checklist
+
+1. **Local Linux.** Verify equal bytes under different names and equal lengths with different bytes. Check an empty file, a hard link, Unicode and a file large enough to observe streaming progress.
+2. **Local Windows.** Repeat on NTFS through the extracted `diranalyser.cmd` and the desktop. Include an extended path, a hard link and a file held open by a writer. Confirm the sharing failure stays unverified.
+3. **Windows SMB/UNC.** Use an approved SMB 2 or 3 share with stable file IDs and change time. Verify synthetic candidates and test a share or file with an unavailable capability. Check that the output explains the provider outcome.
+4. **Linux SMB/CIFS and NFS.** Use approved mounts that meet the [provider requirements](guide.md#checksum-provider-compatibility). Verify candidates, interrupt access during a read and confirm retained success and explicit incomplete coverage. Check an incompatible mount stays unverified.
+5. **Fast and Strict.** Compare files and directories with SHA-256 off, toggle Strict, and check that content reads begin only after an explicit SHA-256 request or **Verify selected match**.
+6. **Changed files and cancellation.** Modify or replace a candidate during verification where the provider allows it. Check for rejection or a native sharing conflict. Cancel a long verification and reopen the previous usable observation.
+7. **Directory similarity.** Compare non-overlapping branches at different depths with one equal-length file of different content. Confirm the score, difference detail and SHA-256 verification status.
+8. **Reports and Help.** Export full CSV and PDF and include a comparison section in an evidence bundle. Verify redaction, coverage, provider and verification interval. Open F1 and view the current comparison screenshots from both archive types.
 
 ## 0.10.0 Duplicates and Similarity
 
@@ -314,7 +336,7 @@ For manual acceptance, check local date/offset and directory names on the target
 | ADD-04 / P1 | Aggregate Performance Summary from existing counters | Zero/partial and privacy tests; physical I/O throughput is unknown |
 | ADD-05 / P0 and P2 | Default link/reparse/placeholder boundaries, provider uncertainty | Mock placeholders and native Linux links; full sync topology deferred |
 | ADD-06 | Repository instructions, docs, tests, deterministic package verification | Follow the reproducible handover procedure below |
-| DUP / P2 | Unified file and subtree matching, independent similarity thresholds, session-only verified digests, dedicated tab and complete CSV/PDF export | Synthetic core, native local Linux verification and desktop tests. Native Windows and approved remote metadata acceptance remain open. Checksum availability is gated to supported local Linux filesystems |
+| DUP / P2 | Unified file and subtree matching, independent similarity thresholds, session-only verified digests, dedicated tab and complete CSV/PDF export | Synthetic core, native Linux and Windows checks, simulated network failures and desktop tests. Physical local and approved remote verification remain open. |
 | ADV, PDF-A / P2 | Backlog for external dependencies/usage evidence, costs, full storage topology and PDF/A | Deferred. No classification relies on these capabilities |
 
 ## First acceptance corrections
@@ -385,6 +407,7 @@ The baseline run did not test offline browser interaction. HTML parser tests ver
 | Startup, CLI, synthetic scans and portable source | PASS locally | NOT TESTED | NOT TESTED | NOT TESTED |
 | GUI navigation and responsiveness | PASS offscreen | NOT TESTED | NOT TESTED | NOT TESTED |
 | Headless reports and synthetic decision evidence | PASS PDF/HTML generation and offline Chromium chart interaction | NOT TESTED | NOT TESTED | NOT TESTED |
+| SHA-256 file and recursive comparison in v1.0.0 | Native local tests | Native hosted CI on a local disk | Physical check open | Provider-specific support with simulated failure tests. Physical share checks open. |
 | Network, share ACL and authentication | NOT TESTED on network | NOT TESTED | NOT TESTED | NOT TESTED |
 | Alternate authentication / direct SMB | NOT SUPPORTED | NOT SUPPORTED | NOT SUPPORTED | NOT SUPPORTED |
 | Active Directory against a real directory | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED |

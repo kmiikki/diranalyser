@@ -55,6 +55,8 @@ From **Duplicates & Similarity**, choose **Use in Reports** for **Current compar
 
 For all retained matching groups, use **Export results…** in the comparison tab or `scan --duplicates files --comparison-output PATH.csv`. The output is independent of page size, Top N and ordinary report limits. It carries the method, observation reference, criteria, coverage, verification status and group order. CSV records both scores and UTC observation/verification intervals. PDF uses local time and repeats headings across pages. Add **Include differences** or `--comparison-details` to append directory difference rows by group. Partial evidence produces an explicitly partial export only when selected in the desktop or with `--partial-comparison` in the CLI.
 
+Comparison reports record the verification provider family and separate counts for unavailable, failed, changed, cancelled, pending or resource-limited checks when applicable. Raw file IDs and digests stay in session memory. A report contains the verified results available from its declared interval. Producing or regenerating it performs no file-content reads.
+
 The offline `report` command regenerates the profile retained in the saved Executive/Standard/Technical JSON and creates a new report ID. Permissions of the current and original views constrain the output. Identified saved views retain their labels when current policy and preferences permit. Use `--pseudonymise` for redacted regeneration. For redacted input declare the original source with `--source-root` so the application can protect the output boundary. To produce a Performance Summary, select that profile when the scan is explicitly requested.
 
 ## Local verification

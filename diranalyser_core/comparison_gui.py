@@ -256,8 +256,10 @@ class ComparisonTab(W.QWidget):
         elif self.comparison and self.comparison.get("hash_supported") is False:
             hash_tip = self.comparison.get("hash_limitation") or hash_tip
         self.indicators["sha256"].setToolTip(hash_tip)
-        self.mode.setText("Content verification" if self.indicators["sha256"].isChecked() else
-                          "Fast mode · metadata only")
+        mode = "Content verification" if self.indicators["sha256"].isChecked() else "Fast mode · metadata only"
+        if not hash_allowed:
+            mode += " · SHA-256 restricted by policy" if not policy.content_reads else " · SHA-256 unavailable"
+        self.mode.setText(mode)
         self.analyse_button.setEnabled(not busy and policy.aggregates and policy.identifiers
                                        and policy.file_findings)
         total = len(self.comparison["matches"]) if self.comparison else 0

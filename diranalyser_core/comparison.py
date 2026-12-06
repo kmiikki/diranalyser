@@ -289,17 +289,58 @@ def file_indexes(criteria, paths, roots):
     return sorted({i for root in roots for i in range(*span(paths, root))})
 
 
-def hash_candidates(criteria, files, indexes):
+def hash_candidates(criteria, files, indexes, directories, roots, paths):
+    eligible = set()
+    if criteria.kind == "directories":
+        for root in roots:
+            if root in directories and directories[root][1]:
+                start, end = span(paths, root)
+                if end - start >= criteria.minimum_files:
+                    eligible.add(root)
+
+    def branch(path):
+        parent = path.rpartition("/")[0]
+        while parent and parent not in eligible:
+            parent = parent.rpartition("/")[0]
+        return parent
+
+    def disjoint_roots(members):
+        names = {root for _, root in members}
+        ordered = sorted(names)
+        disjoint = set()
+        for root in ordered:
+            start, end = span(ordered, root)
+            comparable = 1 + end - start
+            ancestor = root.rpartition("/")[0]
+            while ancestor:
+                comparable += ancestor in names
+                ancestor = ancestor.rpartition("/")[0]
+            if comparable < len(names):
+                disjoint.add(root)
+        return disjoint
+
     buckets = defaultdict(list)
     for index in indexes:
         row = files[index]
+        root = branch(row[0]) if criteria.kind == "directories" else ""
+        if criteria.kind == "directories" and not root:
+            continue
         key = (row[1],) + tuple(
             file_values(row, row[0])[k] for k in criteria.indicators
             if k != "sha256" and (k != "path" or criteria.kind == "files")
         )
         if None not in key:
-            buckets[key].append(index)
-    return {i for members in buckets.values() if len(members) > 1 for i in members}
+            buckets[key].append((index, root))
+    candidates = set()
+    for members in buckets.values():
+        if len(members) < 2:
+            continue
+        if criteria.kind == "files":
+            candidates.update(i for i, _ in members)
+        else:
+            disjoint = disjoint_roots(members)
+            candidates.update(i for i, root in members if root in disjoint)
+    return candidates
 
 
 def analyze(evidence, criteria, *, hasher=None, verify_members=None, checkpoint=lambda: None,
@@ -499,7 +540,7 @@ def analyze(evidence, criteria, *, hasher=None, verify_members=None, checkpoint=
         checkpoint()
         if criteria.hash:
             started = utc_now().isoformat()
-            candidates = hash_candidates(criteria, files, indexes)
+            candidates = hash_candidates(criteria, files, indexes, by_path, roots, paths)
             info["hash_candidates"] = len(candidates)
             unknown_hashes.update(candidates)
             if hasattr(hasher, "prepare"):

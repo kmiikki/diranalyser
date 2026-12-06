@@ -6,7 +6,7 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, compare file and directory copies, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only scanner. **Version 0.10.0 is a development build. The first GitHub release is planned after practical platform acceptance.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, compare file and directory copies, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only scanner. **Version 1.0.0 is a Beta development build. The first official GitHub Release requires physical Linux and Windows acceptance and maintainer authorization.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -52,7 +52,7 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 
 Choose a directory and select **Scan**. Use **Storage** for branch sizes, capacity and charts, **Findings** for selected analyses and **Reports** to export the current observation. In Findings, **First-level directories** groups recursive statistics by immediate child. Each analysis starts in its documented order. Select a column heading to change it. **Export current analysis…** keeps the displayed order and filters. **Export all first-level directories…** creates a directory-only summary. Double-click a directory row or bar to open it. **Parent** moves up. Use **Help** or **F1** to open the [operating guide](docs/guide.md) offline.
 
-Open **Duplicates & Similarity** to group regular files or compare complete, non-overlapping directory branches across depths. Fast mode uses metadata by default. Change the comparison indicators, inspect differences and use **Export results…** for complete CSV or PDF. Use **Use in Reports** to include the analysis in an ordinary report. SHA-256 verification requires explicit selection and a supported local Linux filesystem. See [comparison controls and coverage](docs/guide.md#duplicates--similarity).
+Open **Duplicates & Similarity** to group regular files or compare complete, non-overlapping directory branches across depths. Fast mode uses metadata by default. Change the comparison indicators, inspect differences and use **Export results…** for complete CSV or PDF. Use **Use in Reports** to include the analysis in an ordinary report. Explicit SHA-256 verification is available on supported local Linux and Windows filesystems and compatible SMB and NFS mounts. [Comparison controls and coverage](docs/guide.md#duplicates--similarity) · [Checksum provider requirements](docs/guide.md#checksum-provider-compatibility)
 
 ## Command-line interface
 
@@ -82,9 +82,10 @@ The source-only ZIP relies on the Python runtime and libraries in your chosen en
 
 | Platform or environment | Testing status |
 | --- | --- |
-| Linux x86-64 | See the [v0.10.0 acceptance record](docs/acceptance.md#0100-duplicates-and-similarity) for comparison, desktop and package evidence. The independent environment lifecycle passed on Ubuntu 26.04 for v0.9.10. |
-| Windows and NTFS | Physical v0.9.7 testing established local Windows and UNC scanning, native descriptors and ordinary OS account lookup. Physical v0.9.8 testing identified the display and direct coverage corrections in v0.9.9. See the acceptance record for the site retest. |
-| Raspberry Pi OS (ARM64) | The portable architecture supports a compatible Python environment. Physical Raspberry Pi validation is open. |
+| Linux x86-64 | Local SHA-256 uses descriptor-anchored file access. See the [v1.0.0 acceptance record](docs/acceptance.md#100-cross-platform-sha-256) for test evidence. |
+| Windows and NTFS | Native handle-based SHA-256 supports local verification. Earlier physical Windows acceptance covered metadata and native ACL collection. Physical v1.0.0 verification remains open. |
+| Raspberry Pi OS (ARM64) | The Linux verifier works through the same standard-library, kernel and filesystem interfaces. Physical Raspberry Pi validation is open. |
+| Windows SMB/UNC, Linux SMB/CIFS and Linux NFS | SHA-256 is available when the provider exposes the required identity, namespace and change evidence. Physical v1.0.0 share verification remains open. [Provider requirements](docs/guide.md#checksum-provider-compatibility) |
 | Institutional storage | Server-aware UNIX SID resolution, real LDAP enrichment and enforced quotas require separate site validation. |
 
 Offline HTML reports were exercised locally on Linux in Chromium using synthetic data. The complete platform and provider evidence is in the [acceptance record](docs/acceptance.md#platform-acceptance).
@@ -116,7 +117,7 @@ Get the current source from [main](https://github.com/kmiikki/diranalyser/tree/m
 
 ## How to cite
 
-Kim Miikki. *Diranalyser*, development version 0.10.0 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
+Kim Miikki. *Diranalyser*, development version 1.0.0 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
 See the [machine-readable citation](CITATION.cff). Include the Git commit when citing a development build.
 

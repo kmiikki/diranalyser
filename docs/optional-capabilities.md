@@ -4,7 +4,7 @@ A quick scan collects directory aggregates. Select optional features in the same
 
 ## Duplicate comparison and checksums
 
-**Duplicates & Similarity** compares regular-file metadata and recursive branch contents from an explicitly collected scope. The Fast mode uses existing walk metadata. SHA-256 requests a separate content read for eligible candidates, with a policy switch named `content_reads`. The built-in administration policy permits explicit reads where supported. Required policy can disable them, and legacy policy files without the field leave them disabled. The verifier currently requires a supported local Linux filesystem and usable native file and mount identity. Windows and network comparisons use metadata. See the [operating guide](guide.md#duplicates--similarity).
+**Duplicates & Similarity** compares regular-file metadata and recursive branch contents from an explicitly collected scope. Fast mode uses existing walk metadata. SHA-256 requests content reads for eligible candidates, with a policy switch named `content_reads`. The built-in administration policy permits explicit reads where supported. Required policy can disable them, and legacy policy files without the field leave them disabled. Local Windows and Linux filesystems and compatible SMB and NFS mounts are checked by their native adapters. [Checksum provider requirements](guide.md#checksum-provider-compatibility)
 
 ## Migration preflight
 

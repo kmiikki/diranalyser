@@ -258,6 +258,16 @@ def windows_source_smoke(install, fixture, cwd, env):
     observation = json.loads(command("scan", str(fixture), "--quiet", "--json"))
     if observation["totals"]["directories"] != 1 or observation["coverage"] != "complete":
         raise ValueError("Windows launcher did not scan the supplied source")
+    verification_source = fixture.parent / "Windows SHA-256 fixture"
+    for branch in ("First", "Second"):
+        candidate = verification_source / branch / "sample"
+        candidate.parent.mkdir(parents=True)
+        candidate.write_bytes(b"Synthetic checksum fixture\n")
+    verified = json.loads(command("scan", str(verification_source), "--duplicates", "files",
+                                  "--sha256", "--strict", "--quiet", "--json"))
+    (section,) = verified["sections"]
+    if len(section["rows"]) != 2 or any(row[3] != "Checksum-verified match" for row in section["rows"]):
+        raise ValueError("Windows launcher did not verify candidate checksums")
     if not any(importlib.util.find_spec(m) for m in ("PySide6", "PyQt5")):
         return
     with tempfile.TemporaryDirectory(dir=cwd, prefix="gui-smoke-") as hook:

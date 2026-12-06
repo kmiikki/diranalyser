@@ -44,10 +44,14 @@ def provider_kind(filesystem, options):
     if filesystem in SMB_TYPES and "serverino" in options and not (
         {"noserverino", "cache=loose", "cache=singleclient", "vers=1.0", "vers=1"} & options
     ):
-        if options & {"cache=strict", "cache=none"}:
+        fresh_names = "actimeo=0" in options or {"acdirmax=0", "acregmax=0"} <= options
+        if fresh_names and options & {"cache=strict", "cache=none"}:
             return "Linux SMB/CIFS", True
-    if filesystem in NFS_TYPES and "nocto" not in options:
+        raise Unavailable("SMB requires strict or disabled data caching and disabled attribute caching")
+    if filesystem in NFS_TYPES and "lookupcache=none" in options and "nocto" not in options:
         return "Linux NFS", True
+    if filesystem in NFS_TYPES:
+        raise Unavailable("NFS requires server-validated lookups and close-to-open consistency")
     raise Unavailable("The mount does not expose a supported identity and cache configuration")
 
 
@@ -140,12 +144,12 @@ class LinuxSource:
     def current(self, fd):
         if mount_id(fd) != self.mount:
             raise Changed
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise Changed
         if self.network:
             version = fresh_version(fd)
         else:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise Changed
             version = Version((info.st_dev, info.st_ino), info.st_size, ns(info, "st_mtime_ns"),
                               ns(info, "st_ctime_ns"), ns(info, "st_birthtime_ns"))
         if self.smb:

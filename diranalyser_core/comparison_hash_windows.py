@@ -94,6 +94,14 @@ def timestamp(ticks):
     return (ticks - TICKS_TO_UNIX) * 100 if ticks > 0 else None
 
 
+def require_smb_protocol(raw):
+    version, length, protocol, major = unpack_from("<HHIH", raw)
+    if not version or length < 64 or protocol != 0x20000 or major < 2:
+        raise Unavailable("The remote handle does not establish SMB 2 or SMB 3 capabilities")
+    if unpack_from("<I", raw, 60)[0] & 3:
+        raise Unavailable("DFS referrals cannot establish a stable checksum scope")
+
+
 class WindowsSource:
     def __init__(self, root, evidence):
         self.api = bindings()
@@ -129,15 +137,10 @@ class WindowsSource:
 
     def file_version(self, handle):
         identity, basic, standard = self.disk_identity(handle, False)
-        if not basic.change or not basic.write or standard.size < 0:
+        if basic.change <= 0 or basic.write <= 0 or standard.size < 0:
             raise Unavailable("The Windows provider did not return file change information")
         if self.network:
-            raw = self.get_info(handle, 13, C.create_string_buffer(256))
-            version, length, protocol, major = unpack_from("<HHIH", raw)
-            if not version or length < 64 or protocol != 0x20000 or major < 2:
-                raise Unavailable("The remote handle does not establish SMB 2 or SMB 3 capabilities")
-            if unpack_from("<I", raw, 60)[0] & 3:
-                raise Unavailable("DFS referrals cannot establish a stable checksum scope")
+            require_smb_protocol(self.get_info(handle, 13, C.create_string_buffer(256)))
         return Version(identity, standard.size, timestamp(basic.write), timestamp(basic.change),
                        timestamp(basic.creation))
 
@@ -145,6 +148,8 @@ class WindowsSource:
         if part in ("", ".", "..") or any(char in part for char in "\\/:\0"):
             raise Unavailable("Invalid native path component")
         raw = part.encode("utf-16-le", errors="surrogatepass")
+        if len(raw) > 65532:
+            raise Unavailable("The path component exceeds the native string limit")
         buffer = C.create_string_buffer(raw, len(raw) + 2)
         name = UnicodeString(len(raw), len(raw) + 2, C.cast(buffer, P))
         # OBJ_DONT_REPARSE plus a single component and FILE_OPEN_REPARSE_POINT
@@ -223,7 +228,7 @@ class WindowsCandidate:
                 if error == 38:  # ERROR_HANDLE_EOF
                     return b""
                 raise C.WinError(error)
-            return buffer.raw[:count.value]
+            return C.string_at(buffer, count.value)
         return read
 
     def recheck(self):

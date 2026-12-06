@@ -1,5 +1,12 @@
 # Release notes
 
+## 1.0.0 — Cross-platform SHA-256 verification
+
+- Added Windows native file handles for local checksum verification and capability-checked support for Windows SMB/UNC, Linux SMB/CIFS and NFS. Local Linux verification remains available.
+- Added measured bytes, rate and elapsed time, candidate estimates and separate outcomes for changed, failed, unavailable, cancelled and limited verification. Retained metadata-only Fast and Quick defaults.
+- Reused one bounded SHA-256 reader, session cache and comparison engine across providers. Updated offline Help, the compatibility matrix and the portable packages.
+- Started the 1.x Beta development series. Official releases require physical acceptance and separate maintainer authorization.
+
 ## 0.10.0 — Duplicates & Similarity
 
 - Added a dedicated comparison tab and batch command options for regular files and recursive directory branches across depths.
@@ -82,7 +89,7 @@
 - Open the bundled operating guide offline from Help or F1.
 - Distribute Diranalyser under the MIT License and include the notice for fonts embedded in example PDFs.
 
-Versions 0.1.0–0.1.8 were development builds. The 0.9.x line covers beta corrections. The first stable release, 1.0.0, requires separate maintainer acceptance.
+Versions 0.1.0–0.1.8 were development builds. The 0.9.x line covers beta corrections. The first official release will use a version accepted after physical testing and explicitly authorized by the maintainer.
 
 ## 0.1.8 — local mount boundary correction
 

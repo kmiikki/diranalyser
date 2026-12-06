@@ -1,6 +1,6 @@
 # Operating guide
 
-Diranalyser 0.10.0 measures logical storage use, counts entries and compares files and directory branches. Ordinary scanning and Fast comparison read source metadata. Use it only on authorized directories.
+Diranalyser 1.0.0 is a Beta development build that measures logical storage use, counts entries and compares files and directory branches. Ordinary scanning and Fast comparison read source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Scan coverage and error details](#scan-coverage-and-error-details)
@@ -90,11 +90,25 @@ Directory comparison defaults to at least 90% by **File count**. **Limit differi
 
 ![Directory comparisons ordered with an exact group first and 90-percent pairs below it, with a modified file in Difference details](examples/comparison-directories.png)
 
-**Strict** shows exact groups under the selected indicators. **SHA-256** or **Verify selected match** requests file-content access when policy permits. Verification is currently available only on supported local Linux filesystems with usable native identity and mount information. Windows and network sources support metadata comparison. Checksum-verified equality describes the file bytes. A metadata match with unequal checksums becomes a verification issue. A changed, unreadable or unverifiable file can make a pairing insufficient. Checksum reading can update access timestamps. Use **Error details…** for traversal diagnostics and inspect the comparison status for missing fields, checksum availability and resource limits.
+**Strict** shows exact groups under the selected indicators and keeps the current SHA-256 setting. **SHA-256** or **Verify selected match** requests file-content access when policy permits. The worker checks the source capability before reading. The checkbox starts off on every platform, and navigation, Quick scans, Fast comparison and report generation use metadata or retained evidence. Checksum-verified equality describes file bytes, while differing digests or known lengths establish a content mismatch. Changed, failed, unavailable and cancelled verification have separate outcomes. Either member of an insufficient pair can still have useful metadata. Use **Error details…** for traversal diagnostics and the comparison status for checksum outcomes and resource limits.
 
 ![Strict directory comparison with SHA-256 selected and a checksum-verified exact group](examples/comparison-strict.png)
 
 Exact groups come first, with their full paths in alphabetical order. Similar directory matches are pairs in descending similarity order. Check coverage before interpreting results. A fully observed pair can remain useful when the overall search was partial. **Export results…** writes complete ordered CSV or PDF independently of Top N and report profiles. For partial data the button labels the export as partial. **Include differences** adds directory detail rows. **Use in Reports** selects **Current comparison**. **Selected analyses** can also include the section alongside Findings. See [comparison reporting](reports.md#comparison-results).
+
+### Checksum provider compatibility
+
+| Source | Verification requirements |
+| --- | --- |
+| Local Linux and Raspberry Pi OS | On supported filesystems such as ext4, XFS, Btrfs, tmpfs, F2FS and ZFS, the verifier uses descriptor-relative access, mount ID, native identity and modification/change timestamps. |
+| Local Windows | On NTFS and other disk providers that expose a reliable file ID and usable change time, the verifier uses handle-relative opens and compares file ID, volume, size and timestamps. It opens the reading handle with read sharing only. A writer or delete-capable open can produce a sharing failure. |
+| Windows SMB/UNC | SMB 2 or 3 handles must expose remote protocol, file ID, change time and the required sharing and path-binding operations. DFS referrals, other remote protocols and objects with missing capabilities stay unverified. |
+| Linux SMB/CIFS | The mounted client must expose `serverino`, `cache=strict` or `cache=none`, and zero attribute-cache time (`actimeo=0` or zero `acdirmax` and `acregmax`). SMB 1, offline or reparse objects, missing DOS attributes and missing synchronized file metadata are excluded from verification. |
+| Linux NFS | The mounted client must expose `lookupcache=none` and keep close-to-open consistency enabled. File identity, size and timestamps must be available from a synchronized metadata query. |
+
+The application uses existing approved mounts and UNC access. Mount options and credentials remain managed outside Diranalyser. File checks use the live provider and do not establish snapshot isolation. Windows directory enumeration can lack a per-file native ID. In that case the verifier checks the observed length and timestamps and binds native identity from the start of verification. Changes made before verification that preserve the observed metadata can remain undetectable. Some providers can update access times or recall bytes without exposing an offline marker.
+
+Progress shows processed and remaining candidates, bytes actually read, an estimated total before skips, cache hits or retries, average read rate, elapsed time and unverified outcomes. Verification runs one streaming reader. **Cancel** stops between chunks. An unresponsive provider can delay a native call and require the existing worker termination path. The earlier usable observation remains available. Session-only cache entries are reused only after validating identity and file version again.
 
 ## Batch CLI
 
@@ -108,6 +122,7 @@ python diranalyser.py scan ./fixture --list-all-files --output-directory ../appr
 python diranalyser.py scan ./fixture --personal --inventory ../approved/items.sqlite
 python diranalyser.py scan ./fixture --format svg --chart size --output ../approved/storage.svg
 python diranalyser.py scan ./fixture --duplicates directories --similarity 0 --difference-limit 1 --comparison-output ../approved/comparison.csv
+python diranalyser.py scan ./fixture --duplicates files --match-by "" --sha256 --comparison-output ../approved/verified.csv
 python diranalyser.py scan ./fixture --personal --identified --format json --output ../approved/first.json
 python diranalyser.py inspect ../approved/first.json --personal
 python diranalyser.py compare ../approved/first.json ../approved/second.json --personal
