@@ -1,149 +1,251 @@
-"""Read-only, descriptor-anchored file verification for supported sources."""
+"""Shared bounded SHA-256 streaming and session-cache validation."""
 
+from collections import Counter
 from contextlib import ExitStack
+from dataclasses import dataclass
+import errno
 from hashlib import sha256
 import os
-from pathlib import Path
-import stat
 import sys
 import time
 
-from .engine import NativeFS, ns
-from .policy import mount_view
+from .engine import Cancelled
 
 MAX_BYTES = 4 << 30
 MAX_SECONDS = 120
 CHUNK = 1 << 20
-LOCAL_TYPES = {"ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "overlay", "zfs"}
+CACHE_LIMIT = 8192
+TRANSIENT = frozenset(
+    getattr(errno, name) for name in (
+        "EAGAIN", "ECONNABORTED", "ECONNRESET", "EHOSTUNREACH", "ENETDOWN",
+        "ENETUNREACH", "ENOTCONN", "ETIMEDOUT",
+    ) if hasattr(errno, name)
+)
+WIN_TRANSIENT = {53, 59, 64, 121, 1231, 1236}
+WIN_MISSING = {2, 3}
+SUPPORTED_PLATFORMS = ("linux", "win32")
 
 
 def supported():
-    return sys.platform.startswith("linux") and NativeFS.anchored and hasattr(os, "O_PATH")
+    return sys.platform.startswith(SUPPORTED_PLATFORMS)
 
 
-def version(st):
-    return st.st_size, ns(st, "st_mtime_ns"), st.st_dev, st.st_ino, ns(st, "st_ctime_ns")
+class Unavailable(Exception):
+    pass
+
+
+class Changed(Exception):
+    pass
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+class InterruptedRead(Exception):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Version:
+    identity: tuple
+    size: int
+    modified: int
+    changed: int
+    created: int | None = None
+
+    def cache_key(self):
+        return [*self.identity, self.size, self.modified, self.changed, self.created]
+
+
+def backend_for(request, evidence):
+    if sys.platform == "win32":
+        from .comparison_hash_windows import WindowsSource
+
+        return WindowsSource(request.root, evidence)
+    if sys.platform.startswith("linux"):
+        from .comparison_hash_linux import LinuxSource
+
+        return LinuxSource(request.root, evidence)
+    raise Unavailable("This platform has no checksum adapter")
 
 
 class Verifier:
     def __init__(self, request, evidence, checkpoint, progress):
-        self.root = Path(request.root)
         self.checkpoint = checkpoint
         self.progress = progress
-        self.deadline = time.monotonic() + MAX_SECONDS
-        self.bytes = self.files = 0
+        self.started = time.monotonic()
+        self.deadline = self.started + MAX_SECONDS
+        self.bytes = self.files = self.total = self.expected_bytes = 0
         self.next_progress = 0.0
         self.cache = evidence["digests"]
+        self.cache_entries = {}
         self.digests = {}
-        self.directories = {row[0]: tuple(row[2:]) for row in evidence["directories"]}
-        self.boundaries = set()
-        self.available = False
-        if supported() and evidence["access"] == "local":
+        self.statuses = {}
+        self.identity = {}
+        self.errors = Counter()
+        self.backend = None
+        self.provider = "Unavailable"
+        self.unavailable = ""
+        self.source_outcome = "unavailable"
+        if request.policy.content_reads and supported():
             try:
-                mount, boundaries = mount_view([self.root], descendants=True)
-                self.available = bool(mount[0] and mount[0][2] in LOCAL_TYPES)
-                self.boundaries = boundaries
-            except (OSError, ValueError):
-                pass
+                self.backend = backend_for(request, evidence)
+                self.provider = self.backend.provider
+            except Unavailable as exc:
+                self.unavailable = str(exc)
+            except Changed:
+                self.unavailable = "The source directory changed before verification"
+                self.source_outcome = "changed"
+            except OSError:
+                self.unavailable = "Source metadata could not be opened for verification"
+                self.source_outcome = "failed"
+            except (ValueError, OverflowError):
+                self.unavailable = "Source capabilities could not be established"
+        else:
+            self.unavailable = "Content reads are restricted or unsupported"
 
-    @staticmethod
-    def open_directory(stack, name, parent=None):
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-        stack.callback(os.close, fd)
-        return fd
+    @property
+    def available(self):
+        return self.backend is not None
 
-    @staticmethod
-    def mount_id(fd):
-        with open(f"/proc/self/fdinfo/{fd}", "rb") as stream:
-            for line in stream:
-                if line.startswith(b"mnt_id:"):
-                    return int(line.split()[1])
-        raise OSError("Mount identity unavailable")
-
-    def parent(self, stack, filename):
-        fd = self.open_directory(stack, self.root.anchor)
-        for part in self.root.parts[1:]:
-            fd = self.open_directory(stack, part, fd)
-        root = os.fstat(fd)
-        if self.directories.get(".") != (root.st_dev, root.st_ino) or not root.st_ino:
-            raise OSError("Comparison source changed")
-        mount = self.mount_id(fd)
-        rel = []
-        for part in filename.split("/")[:-1]:
-            rel.append(part)
-            path = "/".join(rel)
-            if path in self.boundaries:
-                raise OSError("File crosses a mount boundary")
-            fd = self.open_directory(stack, part, fd)
-            item = os.fstat(fd)
-            if (item.st_dev != root.st_dev or self.mount_id(fd) != mount
-                    or self.directories.get(path) != (item.st_dev, item.st_ino)):
-                raise OSError("Comparison directory changed")
-        return fd, mount
+    def prepare(self, candidates, files):
+        self.total = len(candidates)
+        self.expected_bytes = sum(files[index][1] for index in candidates)
+        self.update(force=True)
 
     def __call__(self, index, row):
-        filename, size, modified, _, dev, ino, changed = row
-        if (not self.available or not ino or modified is None or changed is None
-                or time.monotonic() >= self.deadline
-                or any(part in ("", ".", "..") for part in filename.split("/"))):
-            return None
-        expected = size, modified, dev, ino, changed
-        name = filename.rsplit("/", 1)[-1]
-        try:
-            with ExitStack() as stack:
-                parent, mount = self.parent(stack, filename)
-                # O_PATH validates the object without opening a replaced device for I/O.
-                probe = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
-                stack.callback(os.close, probe)
-                before = os.fstat(probe)
-                if (not stat.S_ISREG(before.st_mode) or version(before) != expected
-                        or self.mount_id(probe) != mount):
-                    return None
-                checksum = self.digests.get(expected) or self.cache.get(str(index))
-                if checksum is None:
-                    if size > MAX_BYTES - self.bytes:
-                        return None
-                    fd = os.open(f"/proc/self/fd/{probe}", os.O_RDONLY | os.O_NONBLOCK)
-                    stack.callback(os.close, fd)
-                    if version(os.fstat(fd)) != expected:
-                        return None
-                    checksum = self.read(fd, size)
-                    if checksum is None:
-                        return None
-                if version(os.fstat(probe)) != expected:
-                    return None
-                with ExitStack() as fresh:
-                    live_parent, live_mount = self.parent(fresh, filename)
-                    live = os.stat(name, dir_fd=live_parent, follow_symlinks=False)
-                    if not stat.S_ISREG(live.st_mode) or version(live) != expected or live_mount != mount:
-                        return None
-                self.files += 1
-                self.digests[expected] = checksum
-                self.update()
-                return checksum
-        except (OSError, ValueError, OverflowError):
-            return None
+        outcome = self.source_outcome
+        original = None
+        for attempt in range(2):
+            try:
+                self.checkpoint()
+                self.check_budget()
+                if self.backend is None:
+                    break
+                if any(part in ("", ".", "..") for part in row[0].split("/")):
+                    raise Unavailable("Invalid relative file path")
+                with ExitStack() as stack:
+                    candidate = self.backend.open(stack, row)
+                    before = candidate.before
+                    if original is not None and before != original:
+                        raise Changed
+                    original = before
+                    digest = self.cached(index, before)
+                    if digest is None:
+                        if before.size > MAX_BYTES - self.bytes:
+                            raise BudgetExceeded
+                        digest = self.read(candidate.reader(stack), before.size)
+                    candidate.recheck()
+                self.remember(index, original, digest)
+                outcome = "verified"
+                return self.finish(index, outcome, digest)
+            except Cancelled:
+                self.finish(index, "cancelled")
+                raise
+            except Unavailable:
+                outcome = "unavailable"
+                break
+            except Changed:
+                outcome = "changed"
+                break
+            except BudgetExceeded:
+                outcome = "limited"
+                break
+            except (OSError, InterruptedRead) as exc:
+                if isinstance(exc, OSError) and (
+                    exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, getattr(errno, "ESTALE", -1)}
+                    or getattr(exc, "winerror", None) in WIN_MISSING
+                ):
+                    outcome = "changed"
+                    break
+                outcome = "failed"
+                transient = isinstance(exc, OSError) and (
+                    exc.errno in TRANSIENT or getattr(exc, "winerror", None) in WIN_TRANSIENT
+                )
+                if attempt or self.backend is None or not self.backend.network or not transient:
+                    break
+                # Discard partial bytes and retry once on a freshly validated handle.
+            except (ValueError, OverflowError):
+                outcome = "unavailable"
+                break
+        return self.finish(index, outcome)
 
-    def read(self, fd, size):
+    def finish(self, index, outcome, digest=None):
+        self.statuses[str(index)] = outcome
+        self.files += 1
+        if outcome != "verified":
+            self.errors[outcome] += 1
+        self.update(force=self.files == self.total)
+        return digest
+
+    def cached(self, index, version):
+        entry = self.cache.get(str(index))
+        if version in self.digests:
+            return self.digests[version]
+        if isinstance(entry, dict) and entry["version"] == version.cache_key():
+            return entry["digest"]
+        return None
+
+    def remember(self, index, version, digest):
+        self.identity[str(index)] = version.identity
+        self.digests[version] = digest
+        self.cache_entries[str(index)] = {"version": version.cache_key(), "digest": digest}
+        if len(self.digests) > CACHE_LIMIT:
+            self.digests.pop(next(iter(self.digests)))
+        if len(self.cache_entries) > CACHE_LIMIT:
+            self.cache_entries.pop(next(iter(self.cache_entries)))
+
+    def check_budget(self):
+        if time.monotonic() >= self.deadline:
+            raise BudgetExceeded
+
+    def read(self, reader, size):
         digest, received = sha256(), 0
         while True:
             self.checkpoint()
-            if time.monotonic() >= self.deadline:
-                return None
-            chunk = os.read(fd, min(CHUNK, size - received + 1))
+            self.check_budget()
+            # Request one extra byte only if the global budget permits it.
+            remaining = MAX_BYTES - self.bytes
+            if remaining == 0:
+                if received != size:
+                    raise BudgetExceeded
+                break
+            chunk = reader(min(CHUNK, size - received + 1, remaining))
             if not chunk:
                 break
             self.bytes += len(chunk)
             received += len(chunk)
             if received > size:
-                return None
+                raise Changed
             digest.update(chunk)
             self.update()
-        return digest.hexdigest() if received == size else None
+        if received != size:
+            raise InterruptedRead
+        return digest.hexdigest()
 
-    def update(self):
+    def update(self, *, force=False):
         now = time.monotonic()
-        if now >= self.next_progress:
-            self.progress(dict(comparison_phase="Verifying SHA-256", comparison_files=self.files,
-                               comparison_bytes=self.bytes))
+        if force or now >= self.next_progress:
+            elapsed = now - self.started
+            self.progress(dict(
+                comparison_phase="Verifying SHA-256", comparison_files=self.files,
+                comparison_candidates=self.total, comparison_bytes=self.bytes,
+                comparison_expected_bytes=self.expected_bytes, comparison_seconds=elapsed,
+                comparison_rate=self.bytes / elapsed if elapsed else 0,
+                comparison_errors=sum(self.errors.values()),
+            ))
             self.next_progress = now + 0.25
+
+
+def progress_text(progress):
+    if "comparison_bytes" not in progress:
+        return f"{progress['comparison_phase']} · {progress['comparison_work']:,} work units"
+    return (
+        f"{progress['comparison_phase']} · {progress['comparison_files']:,} processed · "
+        f"{max(0, progress['comparison_candidates'] - progress['comparison_files']):,} remaining · "
+        f"{progress['comparison_bytes']:,} B read · "
+        f"{progress['comparison_expected_bytes']:,} B estimated before cache/retries · "
+        f"{progress['comparison_rate']:,.0f} B/s · {progress['comparison_seconds']:.1f} s · "
+        f"{progress['comparison_errors']:,} unverified"
+    )

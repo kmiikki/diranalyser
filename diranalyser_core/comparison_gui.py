@@ -248,9 +248,14 @@ class ComparisonTab(W.QWidget):
         policy = w.policy
         hash_allowed = policy.content_reads and supported()
         self.indicators["sha256"].setEnabled(hash_allowed)
+        hash_tip = "Request candidate content reads. The worker checks source capabilities before reading."
         if not hash_allowed:
             self.indicators["sha256"].setChecked(False)
-            self.indicators["sha256"].setToolTip("Content verification is unavailable under this policy or on this platform.")
+            hash_tip = ("Content verification is restricted by policy." if not policy.content_reads else
+                        "Content verification is unavailable on this platform.")
+        elif self.comparison and self.comparison.get("hash_supported") is False:
+            hash_tip = self.comparison.get("hash_limitation") or hash_tip
+        self.indicators["sha256"].setToolTip(hash_tip)
         self.mode.setText("Content verification" if self.indicators["sha256"].isChecked() else
                           "Fast mode · metadata only")
         self.analyse_button.setEnabled(not busy and policy.aggregates and policy.identifiers
@@ -264,7 +269,6 @@ class ComparisonTab(W.QWidget):
         item = self.selected()
         self.verify_button.setEnabled(bool(
             not busy and hash_allowed and item and self.observation["status"] == "completed"
-            and self.comparison["evidence"]["access"] == "local"
             and not self.comparison["verification_interval"] and w.named_display()
             and item["type"] in ("exact", "similar")
         ))

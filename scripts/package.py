@@ -43,6 +43,8 @@ MODULES = (
     "comparison_export",
     "comparison_gui",
     "comparison_hash",
+    "comparison_hash_linux",
+    "comparison_hash_windows",
     "engine",
     "features",
     "findings",

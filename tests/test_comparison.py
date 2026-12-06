@@ -180,7 +180,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result["coverage"]["hash_unavailable"], 2)
         self.assertEqual(result["matches"], [])
 
-    @unittest.skipUnless(comparison_hash.supported(), "Descriptor-based Linux verification required")
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Descriptor-based Linux verification required")
     def test_content_mismatch_renamed_copy_alias_and_live_change(self):
         self.files({"a/sample": b"abc", "b/sample": b"xyz", "c/different": b"abc", "unique": b"extra"})
         os.link(self.root / "a/sample", self.root / "alias")

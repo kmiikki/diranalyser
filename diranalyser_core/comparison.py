@@ -374,7 +374,9 @@ def analyze(evidence, criteria, *, hasher=None, verify_members=None, checkpoint=
                 facts = [file_values(files[i], paths[i]) for i in members]
                 findings[-1]["variants"] = [key for key in INDICATORS if key in facts[0]
                                             and len({fact[key] for fact in facts}) > 1]
-                identity = [(files[i][4], files[i][5]) for i in members if files[i][5]]
+                native = getattr(hasher, "identity", {})
+                identity = [native.get(str(i), (files[i][4], files[i][5])) for i in members
+                            if str(i) in native or files[i][5]]
                 findings[-1]["known_aliases"] = len(identity) - len(set(identity))
         for members in metadata.values():
             sizes = {files[i][1] for i in members}
@@ -499,12 +501,15 @@ def analyze(evidence, criteria, *, hasher=None, verify_members=None, checkpoint=
             started = utc_now().isoformat()
             candidates = hash_candidates(criteria, files, indexes)
             info["hash_candidates"] = len(candidates)
+            unknown_hashes.update(candidates)
+            if hasattr(hasher, "prepare"):
+                hasher.prepare(candidates, files)
             for index in sorted(candidates):
                 work.step()
                 checksum = hasher(index, files[index]) if hasher is not None else None
                 if checksum is None:
-                    unknown_hashes.add(index)
                     continue
+                unknown_hashes.discard(index)
                 verified[index] = checksum
                 digest_keys[index] = checksum
             info["verified"] = len(verified)
@@ -623,9 +628,17 @@ def analyze_request(request, evidence, checkpoint, progress, selection=None):
     result = analyze(evidence, criteria, hasher=hasher, verify_members=selection,
                      checkpoint=checkpoint, progress=progress)
     result["hash_supported"] = hasher.available if hasher is not None else None
-    if result["digests"]:
-        # Evidence and previous projection are sealed as separate objects.
-        result["evidence"] = dict(evidence, digests={**evidence["digests"], **result["digests"]})
+    if hasher is not None:
+        from .comparison_hash import CACHE_LIMIT
+
+        result["hash_provider"] = hasher.provider
+        result["hash_limitation"] = hasher.unavailable
+        result["hash_statuses"] = hasher.statuses
+        result["coverage"]["verification_outcomes"] = dict(hasher.errors)
+        result["coverage"]["verification_pending"] = result["coverage"]["hash_candidates"] - hasher.files
+        retained = {key: value for key, value in evidence["digests"].items() if key not in hasher.statuses}
+        retained.update(hasher.cache_entries)
+        result["evidence"] = dict(evidence, digests=dict(list(retained.items())[-CACHE_LIMIT:]))
     return result
 
 

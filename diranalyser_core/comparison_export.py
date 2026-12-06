@@ -22,6 +22,10 @@ STATUSES = {
     "Same metadata, different content",
 }
 TYPES = {"exact": "Exact", "similar": "Similar pair", "conflict": "Verification issue"}
+VERIFICATION_OUTCOMES = {
+    "unavailable": "verification unavailable", "failed": "verification failed",
+    "changed": "file changed", "cancelled": "verification cancelled", "limited": "verification limited",
+}
 
 
 def summary(comparison):
@@ -42,8 +46,18 @@ def summary(comparison):
         text += " · Cancelled"
     if comparison["hash_supported"] is False:
         text += " · SHA-256 unavailable for this source"
+        limitation = comparison.get("hash_limitation")
+        if limitation:
+            text += " · " + limitation
     if comparison["verification_interval"]:
+        if comparison.get("hash_supported"):
+            text += " · SHA-256 provider " + comparison["hash_provider"]
         text += f" · {c['verified']:,} of {c['hash_candidates']:,} candidates verified"
+        for outcome, label in VERIFICATION_OUTCOMES.items():
+            if count := c.get("verification_outcomes", {}).get(outcome, 0):
+                text += f" · {count:,} {label}"
+        if pending := c.get("verification_pending", 0):
+            text += f" · {pending:,} verification pending"
         if comparison["selected_verification"]:
             text += " · Selected match only"
     return text
@@ -139,6 +153,9 @@ def anonymous_section(section):
         r"(?:Complete|Partial) comparison|[0-9,]+ of [0-9,]+ (?:analysed|candidates verified)|"
         r"[0-9,]+ insufficient evidence|Incomplete traversal|Comparison or result limit reached|"
         r"Metadata retention limit reached|Cancelled|SHA-256 unavailable for this source|Selected match only|"
+        r"SHA-256 provider (?:Local Linux|Linux NFS|Linux SMB/CIFS|Local Windows|Windows SMB/UNC)|"
+        r"[0-9,]+ (?:verification unavailable|verification failed|file changed|verification cancelled|"
+        r"verification limited|verification pending)|"
         r"Verification UTC [0-9T:.+Z-]{20,35} / [0-9T:.+Z-]{20,35}", part
     )]
     return dict(section, columns=columns, rows=rows, settings=" · ".join(settings),

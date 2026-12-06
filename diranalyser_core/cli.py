@@ -173,7 +173,7 @@ def parser():
     comparison.add_argument("--match-by", metavar="KEY,KEY",
                             help="name, size, modified, created, path (files default to name,size; directories to size,path)")
     comparison.add_argument("--sha256", action="store_true",
-                            help="Explicitly read candidate file contents where policy and the local filesystem allow")
+                            help="Explicitly read candidates on supported Linux, Windows and network sources when policy allows")
     comparison.add_argument("--strict", action="store_true", help="Show only exact comparison groups")
     comparison.add_argument("--similarity", type=int, default=90, metavar="0..100",
                             help="Minimum directory similarity percent (default 90; 0 disables the threshold)")
@@ -612,11 +612,15 @@ def wait_job(request, quiet=True, *, branch_consumer=None):
             progress = job.progress
             if not quiet and progress and progress != prev:
                 phase = progress.get("comparison_phase")
+                if phase:
+                    from .comparison_hash import progress_text
+
+                    message = progress_text(progress)
+                else:
+                    message = (f"{job.state}  {count_label(progress.get('files', 0), 'file')}  "
+                               f"{count_label(progress.get('directories', 0), 'directory', 'directories')}")
                 print(
-                    (f"{phase} · {progress['comparison_bytes']:,} bytes read" if "comparison_bytes" in progress
-                     else f"{phase} · {progress['comparison_work']:,} work units" if phase else
-                     f"{job.state}  {count_label(progress.get('files', 0), 'file')}  "
-                     f"{count_label(progress.get('directories', 0), 'directory', 'directories')}"),
+                    message,
                     file=sys.stderr,
                     flush=True,
                 )

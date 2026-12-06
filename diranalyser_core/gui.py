@@ -2508,11 +2508,9 @@ class Window(ObservationActions, W.QMainWindow):
             return
         phase = progress.get("comparison_phase")
         if phase:
-            if "comparison_bytes" in progress:
-                phase += f" · {progress['comparison_files']:,} files · {progress['comparison_bytes']:,} bytes read"
-            else:
-                phase += f" · {progress['comparison_work']:,} work units"
-            self.notice(f"{state} · {phase}")
+            from .comparison_hash import progress_text
+
+            self.notice(f"{state} · {progress_text(progress)}")
         else:
             self.notice(
                 f"{state} · {count_label(progress.get('files', 0), 'file')} · "
