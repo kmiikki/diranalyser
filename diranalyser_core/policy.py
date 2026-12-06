@@ -19,6 +19,7 @@ class Policy:
     identity: bool = False
     acl: bool = True
     file_findings: bool = True
+    content_reads: bool = False
 
     identified_reports: bool = True
     file_listing: bool = False
@@ -48,6 +49,7 @@ class Policy:
             file_listing=True,
             persistent_paths=True,
             exact_csv=True,
+            content_reads=True,
         )
 
     @classmethod

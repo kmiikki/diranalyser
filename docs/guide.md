@@ -1,11 +1,12 @@
 # Operating guide
 
-Diranalyser 0.9.9 measures logical storage usage, counts file and directory entries, and collects optional evidence for human review. It reads source metadata. Use it only on authorized directories.
+Diranalyser 0.10.0 measures logical storage use, counts entries and compares files and directory branches. Ordinary scanning and Fast comparison read source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Scan coverage and error details](#scan-coverage-and-error-details)
 - [Branch lifecycle and complete directory exports](#branch-lifecycle-and-complete-directory-exports)
 - [Desktop](#desktop)
+- [Duplicates & Similarity](#duplicates--similarity)
 - [Batch CLI](#batch-cli)
 - [File listing and report export](#file-listing-and-report-export)
 - [Findings and dates](#findings-and-dates)
@@ -77,6 +78,24 @@ In Compact, the largest positive value in the selected Top N sets the right edge
 
 Storage and Findings size numerical columns to fit their values. Drag a column header divider to change its width for the session. Scroll horizontally to see additional columns.
 
+## Duplicates & Similarity
+
+Choose a source and open **Duplicates & Similarity**. Select **Files** or **Directories**, choose the scope and click **Analyse comparison**. Normal directory comparison includes branches at different depths and skips ancestor/descendant pairs. **First-level directories** uses the complete subtree of each immediate branch. In Files mode this scope pools files under those branches. **Selected branches** allows up to 32 non-overlapping directory names from the active observation. To analyse within one deeper branch, open it in Storage first. Criteria changes use compatible retained evidence when available. Use **Refresh** or **F5** on the comparison tab to collect a fresh observation after known changes.
+
+Files start with **File name** and **Logical size**. Directories start with **Relative path** and **Logical size**. Names and relative paths are case-sensitive. Modification and creation indicators require observed native values. For file comparisons the relative path is rooted at the source. For directory comparisons it is rooted at each candidate branch. Metadata-only Fast mode is on and SHA-256 is off. Expand a group to view its member paths. File groups can show metadata variants or known aliases. An alias does not establish a separate physical copy.
+
+![Fast file comparison with expanded metadata match groups](examples/comparison-files.png)
+
+Directory comparison defaults to at least 90% by **File count**. **Limit differing files** is off and its default value is one. Enable either threshold independently or enable both to require both. The default minimum is one regular file per nonempty directory. **Include empty directories** is off. Enable **Logical bytes** to score by the share of both subtrees' logical bytes in matched file pairs. Scores are tested before rounding. Repeated files match one to one. A remaining file at the same path counts once as modified. A paired move counts once when relative path is selected and can match at no cost when path is clear. Each unpaired file counts once as missing or additional. With relative path selected, empty directory layout also affects exactness and appears separately in **Difference details**.
+
+![Directory comparisons ordered with an exact group first and 90-percent pairs below it, with a modified file in Difference details](examples/comparison-directories.png)
+
+**Strict** shows exact groups under the selected indicators. **SHA-256** or **Verify selected match** requests file-content access when policy permits. Verification is currently available only on supported local Linux filesystems with usable native identity and mount information. Windows and network sources support metadata comparison. Checksum-verified equality describes the file bytes. A metadata match with unequal checksums becomes a verification issue. A changed, unreadable or unverifiable file can make a pairing insufficient. Checksum reading can update access timestamps. Use **Error details…** for traversal diagnostics and inspect the comparison status for missing fields, checksum availability and resource limits.
+
+![Strict directory comparison with SHA-256 selected and a checksum-verified exact group](examples/comparison-strict.png)
+
+Exact groups come first, with their full paths in alphabetical order. Similar directory matches are pairs in descending similarity order. Check coverage before interpreting results. A fully observed pair can remain useful when the overall search was partial. **Export results…** writes complete ordered CSV or PDF independently of Top N and report profiles. For partial data the button labels the export as partial. **Include differences** adds directory detail rows. **Use in Reports** selects **Current comparison**. **Selected analyses** can also include the section alongside Findings. See [comparison reporting](reports.md#comparison-results).
+
 ## Batch CLI
 
 ```sh
@@ -88,6 +107,7 @@ python diranalyser.py scan ./fixture --acl --acl-scope directories --quota-bytes
 python diranalyser.py scan ./fixture --list-all-files --output-directory ../approved
 python diranalyser.py scan ./fixture --personal --inventory ../approved/items.sqlite
 python diranalyser.py scan ./fixture --format svg --chart size --output ../approved/storage.svg
+python diranalyser.py scan ./fixture --duplicates directories --similarity 0 --difference-limit 1 --comparison-output ../approved/comparison.csv
 python diranalyser.py scan ./fixture --personal --identified --format json --output ../approved/first.json
 python diranalyser.py inspect ../approved/first.json --personal
 python diranalyser.py compare ../approved/first.json ../approved/second.json --personal

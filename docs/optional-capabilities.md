@@ -2,6 +2,10 @@
 
 A quick scan collects directory aggregates. Select optional features in the same job to reuse the observed metadata. All examples below assume synthetic inputs and an approved local output directory. Native and simulated verification status is recorded in the acceptance matrix.
 
+## Duplicate comparison and checksums
+
+**Duplicates & Similarity** compares regular-file metadata and recursive branch contents from an explicitly collected scope. The Fast mode uses existing walk metadata. SHA-256 requests a separate content read for eligible candidates, with a policy switch named `content_reads`. The built-in administration policy permits explicit reads where supported. Required policy can disable them, and legacy policy files without the field leave them disabled. The verifier currently requires a supported local Linux filesystem and usable native file and mount identity. Windows and network comparisons use metadata. See the [operating guide](guide.md#duplicates--similarity).
+
 ## Migration preflight
 
 Use `--compatibility PROFILE` and optionally `--projected-root ROOT`. The simulation preserves original names. A Windows target accepts drive or UNC syntax on Linux. Use `--media-capacity-bytes` to compare logical file bytes with a known medium budget. Real free space, mastering overhead, destination contents, synchronization, effective rights and successful transfer require independent evidence.

@@ -18,7 +18,7 @@ _TRANSFER_LIMITS = {"recovery": 512 << 10, "branch": 1 << 20, "seal": _MAX_RESUL
 _admission = threading.Lock()
 
 
-def _worker(request, channel, command, fs, result_id, stream_branches=False):
+def _worker(request, channel, command, fs, result_id, stream_branches=False, replay=None):
     sequence = 0
 
     def event(kind, data):
@@ -85,16 +85,19 @@ def _worker(request, channel, command, fs, result_id, stream_branches=False):
     try:
         reference = utc_now()
         event("started", reference.isoformat())
-        result = scan(
-            request,
-            checkpoint,
-            lambda value: event("progress", value),
-            fs,
-            reference=reference,
-            result_id=result_id,
-            recover=lambda value: transfer("recovery", value),
-            branch_consumer=(lambda value: transfer("branch", value)) if stream_branches else None,
-        )
+        def progress(value):
+            event("progress", value)
+
+        if replay is None:
+            result = scan(
+                request, checkpoint, progress, fs, reference=reference, result_id=result_id,
+                recover=lambda value: transfer("recovery", value),
+                branch_consumer=(lambda value: transfer("branch", value)) if stream_branches else None,
+            )
+        else:
+            from .comparison import replay_observation
+
+            result = replay_observation(request, replay[0], result_id, checkpoint, progress, replay[1])
         result["paused_seconds"] = paused_seconds
         try:
             import sys
@@ -222,13 +225,14 @@ def _failed(request, state, code, recovery, reference, elapsed, exc, result_id):
 class ScanJob:
     """poll() and control methods never wait for filesystem or worker termination."""
 
-    def __init__(self, request, *, fs=None, cancel_grace=1.0, branch_consumer=None):
+    def __init__(self, request, *, fs=None, cancel_grace=1.0, branch_consumer=None, replay=None):
         self.request, self.fs, self.grace = deepcopy(request), fs, cancel_grace
         self.state, self.progress = "created", {}
         self.result = None
-        self._observation_id = str(uuid4())
+        self._observation_id = replay[0]["result_id"] if replay is not None else str(uuid4())
         self._recovery = None
         self._branch_consumer = branch_consumer
+        self._replay = replay
         self._ctx = mp.get_context("spawn")
         self._command = 0
         self._cancel_time = None
@@ -299,6 +303,7 @@ class ScanJob:
                     self.fs,
                     self._observation_id,
                     self._branch_consumer is not None,
+                    self._replay,
                 ),
                 name="Diranalyser scan",
                 daemon=True,
@@ -319,6 +324,9 @@ class ScanJob:
                     result["summary"]["coverage"] = "partial"
                     result["nodes"][0]["coverage"] = "partial"
                     result["reasons"]["CANCELLED"] = 1
+                    comparison = result.get("extensions", {}).get("comparison")
+                    if comparison is not None:
+                        comparison["coverage"].update(complete=False, cancelled=True)
                 self._publishing = True
                 if handle is not None:
                     self.state = "finalizing"

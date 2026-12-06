@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.10.0 — Duplicates & Similarity
+
+- Added a dedicated comparison tab and batch command options for regular files and recursive directory branches across depths.
+- Added metadata-only Fast mode, independently enabled directory thresholds, Strict mode and policy-gated candidate SHA-256 verification on supported local Linux filesystems.
+- Added paged exact groups, ranked similarity pairs and expandable difference details. Comparison data lives in bounded session memory.
+- Added complete CSV/PDF comparison exports and comparison sections in ordinary reports. Updated Help and synthetic examples.
+
 ## 0.9.10 — Findings order, report presentation and optional environment
 
 - Findings selects the analysis-specific sort automatically. Exact size, time and length values determine ranking before the display cap, with deterministic ties and unavailable values last. Current-analysis exports preserve the operator's ordering. Selected and overview reports use the analysis defaults.

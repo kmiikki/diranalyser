@@ -166,6 +166,26 @@ def parser():
         choices=("size", "files", "directories", "modification", "creation"),
         help="Show observed directory rankings or recursive timestamps",
     )
+    comparison = scan.add_argument_group("duplicates and similarity (metadata-only by default)")
+    comparison.add_argument("--duplicates", choices=("files", "directories"),
+                            help="Compare files or non-overlapping recursive branches across depths")
+    comparison.add_argument("--comparison-scope", choices=("normal", "first-level"), default="normal")
+    comparison.add_argument("--match-by", metavar="KEY,KEY",
+                            help="name, size, modified, created, path (files default to name,size; directories to size,path)")
+    comparison.add_argument("--sha256", action="store_true",
+                            help="Explicitly read candidate file contents where policy and the local filesystem allow")
+    comparison.add_argument("--strict", action="store_true", help="Show only exact comparison groups")
+    comparison.add_argument("--similarity", type=int, default=90, metavar="0..100",
+                            help="Minimum directory similarity percent (default 90; 0 disables the threshold)")
+    comparison.add_argument("--difference-limit", type=int,
+                            help="Enable the maximum differing files criterion (default off)")
+    comparison.add_argument("--similarity-basis", choices=("count", "bytes"), default="count")
+    comparison.add_argument("--minimum-files", type=int, default=1)
+    comparison.add_argument("--include-empty-directories", action="store_true")
+    comparison.add_argument("--comparison-output", type=Path, metavar="NEW_FILE",
+                            help="Export complete comparison groups as CSV or PDF independently of report profiles")
+    comparison.add_argument("--comparison-details", action="store_true", help="Include directory differences in the export")
+    comparison.add_argument("--partial-comparison", action="store_true", help="Allow a disclosed partial comparison export")
     directory = scan.add_argument_group("complete first-level directory summary")
     directory.add_argument(
         "--directory-summary",
@@ -547,6 +567,24 @@ def make_request(args, policy, settings):
 
         extra["custom_profile"] = bounded_json(args.custom_profile)
         opts["compatibility"] = "custom"
+    if args.duplicates:
+        comparison = dict(
+            kind=args.duplicates, scope=args.comparison_scope, strict=args.strict,
+            minimum=None if args.similarity == 0 else args.similarity, maximum=args.difference_limit,
+            basis=args.similarity_basis, minimum_files=args.minimum_files, empty=args.include_empty_directories,
+        )
+        if args.match_by is not None or args.sha256:
+            selected = (args.match_by if args.match_by is not None else
+                        "name,size" if args.duplicates == "files" else "size,path")
+            indicators = [value.strip() for value in selected.split(",")] if selected else []
+            if "sha256" in indicators:
+                raise ValueError("Select --sha256 explicitly to authorize checksums")
+            if args.sha256:
+                indicators.append("sha256")
+            comparison["indicators"] = indicators
+        extra["comparison"] = comparison
+    elif args.comparison_output or args.sha256:
+        raise ValueError("Select --duplicates to enable comparison options")
     return ScanRequest(**opts, options=extra)
 
 
@@ -573,9 +611,12 @@ def wait_job(request, quiet=True, *, branch_consumer=None):
                 return result, interrupted
             progress = job.progress
             if not quiet and progress and progress != prev:
+                phase = progress.get("comparison_phase")
                 print(
-                    f"{job.state}  {count_label(progress.get('files', 0), 'file')}  "
-                    f"{count_label(progress.get('directories', 0), 'directory', 'directories')}",
+                    (f"{phase} · {progress['comparison_bytes']:,} bytes read" if "comparison_bytes" in progress
+                     else f"{phase} · {progress['comparison_work']:,} work units" if phase else
+                     f"{job.state}  {count_label(progress.get('files', 0), 'file')}  "
+                     f"{count_label(progress.get('directories', 0), 'directory', 'directories')}"),
                     file=sys.stderr,
                     flush=True,
                 )
@@ -829,6 +870,28 @@ def main(argv=None):
                 args.analysis_scope or settings.values["analysis_scope"],
                 args.identified and policy.identifiers and policy.identified_reports,
             )
+        selection = analysis_selection(analysis, args.identified)
+        compared = result.get("extensions", {}).get("comparison")
+        if compared is not None:
+            from .comparison_export import export_comparison, report_section, summary as comparison_summary
+            from .reports import ROW_LIMIT
+
+            section = report_section(result, policy, args.identified, ROW_LIMIT.get(args.report, 0))
+            if selection:
+                selection["mode"] = "selected"
+                selection["sections"].append(section)
+            else:
+                selection = {"mode": "current", "scope": "normal", "sections": [section]}
+            if args.comparison_output and not interrupted and result["status"] == "completed":
+                if compared["coverage"]["complete"] or args.partial_comparison:
+                    path = export_comparison(
+                        result, args.comparison_output, policy, identified=args.identified,
+                        format=args.comparison_output.suffix[1:].lower(),
+                        complete=compared["coverage"]["complete"], include_details=args.comparison_details,
+                    )
+                    print("Comparison written to " + printable(path), file=sys.stderr)
+                else:
+                    print("Comparison evidence is partial. Use --partial-comparison to export it.", file=sys.stderr)
         if not policy.aggregates:
             if args.json:
                 print(json.dumps({"status": result["status"], "aggregate_output": "restricted"}))
@@ -840,15 +903,18 @@ def main(argv=None):
             print(
                 json.dumps(
                     analysis
-                    if analysis is not None
+                    if analysis is not None and compared is None
                     else report_view(
-                        result, policy=policy, profile=args.report, identified=args.identified
+                        result, policy=policy, profile=args.report, identified=args.identified,
+                        selection=selection if compared is not None else None,
                     ),
                     ensure_ascii=True,
                 )
             )
         else:
             print(summary(result, args.unit or display_unit(settings)))
+            if compared is not None:
+                print(printable(comparison_summary(compared)))
             from .presentation import batch_findings
 
             if analysis is not None:
@@ -888,8 +954,6 @@ def main(argv=None):
                 )
         if args.output and not interrupted and result["status"] == "completed":
             from .reports import export_report
-
-            selection = analysis_selection(analysis, args.identified)
 
             if args.format == "evidence" and args.report == "executive":
                 from .bundle import export_bundle

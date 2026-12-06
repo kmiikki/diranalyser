@@ -267,6 +267,8 @@ def feature_gaps(result):
     ext = result.get("extensions", {})
     if ext.get("provider_errors"):
         return True
+    if "comparison" in ext and not ext["comparison"]["coverage"]["complete"]:
+        return True
     p = ext.get("permissions", {})
     unavailable = {
         "UNSUPPORTED",

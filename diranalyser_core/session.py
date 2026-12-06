@@ -127,6 +127,12 @@ class Session:
         rel = self.expected[2]
         if not self.accepts(result) or not self.usable(result):
             return False
+        if result.get("comparison_replay"):
+            old = self._cache.get(rel)
+            if not old or old["result_id"] != result["result_id"]:
+                return False
+            self._cache[rel] = result
+            return True
         if self._collecting_navigation:
             previous = self._navigation.get(rel)
             if previous and previous["result_id"] == result["result_id"]:

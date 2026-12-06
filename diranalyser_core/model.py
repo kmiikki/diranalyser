@@ -136,6 +136,10 @@ class ScanRequest:
             self.policy.identifiers and self.policy.file_findings
         ):
             raise PermissionError("Session-only file inspection restricted by policy")
+        if "comparison" in self.options:
+            from .comparison import Criteria
+
+            Criteria.parse(self.options["comparison"]).authorize(self.policy)
         if self.acl or self.identity or self.directory_service:
             from .permission_selection import LIMITS, SCOPES, SELECTORS, validate_filters
 

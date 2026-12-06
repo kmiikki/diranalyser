@@ -602,6 +602,7 @@ def scan(
     dir_ages = [0] * len(age)
     depths = Counter()
     feature = None
+    comparison = None
     cap = None
     stack = []
     status = "completed"
@@ -778,6 +779,8 @@ def scan(
             if f.compatibility_start is not None:
                 affected, size = f.compatibility_start
                 f.compatibility_affected = feature.paths.affected - affected, feature.paths.bytes - size
+        if comparison:
+            comparison.leave(f.rel, f.complete, f.files if f.measured else None)
         f.assess(criteria)
         if stack:
             if shapes:
@@ -868,6 +871,11 @@ def scan(
                 if feature.permissions is not None:
                     feature.permissions.diagnostic = diagnostics.optional_failure
                 ownership = feature.observe(".", request.root, st, "directory")
+            if "comparison" in request.options:
+                from .comparison import Collector
+
+                comparison = Collector()
+                comparison.observe(".", st, "directory")
             enter(".", st, 0, ownership=ownership)
             while stack:
                 checkpoint()
@@ -1002,6 +1010,8 @@ def scan(
                                 branch_consumer(marker)
                     continue
                 ownership = compatibility_start = None
+                if comparison:
+                    comparison.observe(rel, item, kind)
                 if feature:
                     if feature.paths and kind == "directory" and f.depth == 0:
                         compatibility_start = feature.paths.affected, feature.paths.bytes
@@ -1163,6 +1173,11 @@ def scan(
         if feature:
             feature.logical_bytes = summary["logical_bytes"]
             ext = feature.finish(summary["coverage"])
+        if comparison:
+            from .comparison import analyze_request
+
+            evidence = comparison.seal(summary["coverage"], access_type, boundary_method)
+            ext["comparison"] = analyze_request(request, evidence, checkpoint, progress)
     finally:
         if isinstance(fs, NativeFS):
             try:

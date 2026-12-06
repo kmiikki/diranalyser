@@ -300,6 +300,60 @@ def generate(dest, *, screenshots_only=False):
         grab(win, "reports")
         win.close()
 
+        comparison_root = base / "Synthetic comparison"
+        for branch in ("Survey A", "Archive/Survey B", "Survey C"):
+            path = comparison_root / branch
+            path.mkdir(parents=True)
+            for index in range(10):
+                content = f"Synthetic measurement {index:02d}\n"
+                if branch == "Survey C" and index == 9:
+                    content += "Revised measurement\n"
+                (path / f"sample-{index:02d}.dat").write_text(content, encoding="ascii")
+        win = gui.Window(policy, settings, str(comparison_root))
+        win.resize(1330, 850)
+        win.show()
+        win.tabs.setCurrentIndex(win.comparison_index)
+        tab = win.comparison_tab
+
+        def compare():
+            tab.start()
+            deadline = time.monotonic() + 30
+            while win.job:
+                app.processEvents()
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Synthetic comparison capture timed out")
+                time.sleep(0.01)
+            assert tab.comparison and tab.comparison["coverage"]["complete"]
+
+        compare()
+        for row in (0, 1):
+            tab.tree.expand(tab.model.index(row, 0))
+        grab(win, "comparison-files")
+        tab.kind.setCurrentText("Directories")
+        compare()
+        win.resize(1330, 1000)
+        for row in range(tab.model.rowCount()):
+            tab.tree.expand(tab.model.index(row, 0))
+        tab.tree.setCurrentIndex(tab.model.index(1, 0))
+        tab.detail_toggle.setChecked(True)
+        assert "Modified" in tab.details.toPlainText()
+        grab(win, "comparison-directories")
+        tab.use_in_reports()
+        win.exp_profile.setCurrentText("Standard Report")
+        win.fmt.setCurrentText("pdf")
+        win.resize(1330, 1050)
+        grab(win, "comparison-report")
+        win.resize(1330, 850)
+        win.tabs.setCurrentIndex(win.comparison_index)
+        tab.detail_toggle.setChecked(False)
+        tab.strict.setChecked(True)
+        tab.indicators["sha256"].setChecked(True)
+        compare()
+        assert tab.comparison["matches"][0]["verification"] == "Checksum-verified match"
+        tab.tree.expand(tab.model.index(0, 0))
+        grab(win, "comparison-strict")
+        win.close()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

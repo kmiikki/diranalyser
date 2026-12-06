@@ -39,6 +39,10 @@ MODULES = (
     "directory_pdf",
     "fileview",
     "compatibility",
+    "comparison",
+    "comparison_export",
+    "comparison_gui",
+    "comparison_hash",
     "engine",
     "features",
     "findings",
@@ -65,7 +69,8 @@ MODULES = (
     "supervisor",
     "windows_security",
 )
-DOCS = ("guide.md", "optional-capabilities.md", "architecture.md", "acceptance.md", "reports.md")
+DOCS = ("guide.md", "optional-capabilities.md", "architecture.md", "acceptance.md", "reports.md",
+        "duplicate-and-similarity-design.md")
 FILES = (
     *TOP,
     *("diranalyser_core/" + name + ".py" for name in MODULES),
@@ -94,6 +99,10 @@ FILES = (
             "permission-table.png",
             "permission-identifiers.png",
             "account-status.png",
+            "comparison-files.png",
+            "comparison-directories.png",
+            "comparison-strict.png",
+            "comparison-report.png",
         )
     ),
     "scripts/smoke.py",

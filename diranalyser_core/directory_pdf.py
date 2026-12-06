@@ -28,7 +28,9 @@ def directory_pdf(path, keys, labels, rows, info, preferences):
     margin = 32
     available = width - 2 * margin
     canvas = Canvas(str(path), pagesize=(width, height), pageCompression=1)
-    canvas.setTitle("First-level directory summary")
+    comparison = info.get("comparison", False)
+    title = "Duplicates & Similarity" if comparison else "First-level directory summary"
+    canvas.setTitle(title)
     canvas.setAuthor("Diranalyser")
     dark, accent = colors.HexColor("#183D43"), colors.HexColor("#21605A")
     styles = {}
@@ -85,11 +87,13 @@ def directory_pdf(path, keys, labels, rows, info, preferences):
         "percent_observed",
     }
     first, *extras = keys
-    bands = [[first, *extras[i : i + 9]] for i in range(0, len(extras), 9)] or [[first]]
+    bands = ([list(keys)] if comparison else
+             [[first, *extras[i : i + 9]] for i in range(0, len(extras), 9)] or [[first]])
     for band_number, band in enumerate(bands, 1):
         weights = [
-            2.0
-            if key in ("name", "path", "timestamp_completeness")
+            3.2 if comparison and key in ("path", "left", "right") else
+            0.55 if comparison and key == "group" else
+            2.0 if key in ("name", "path", "timestamp_completeness")
             else 1.65
             if key.endswith("_ns")
             else 1.15
@@ -101,13 +105,22 @@ def directory_pdf(path, keys, labels, rows, info, preferences):
 
         def page_header(first):
             y = height - margin
-            y = captions("First-level directory summary", y, "title")
+            y = captions(title, y, "title")
             y = captions(
                 f"Observation {info['result_id']}  /  revision {info['revision']}  /  {info['status']}  /  {info['coverage']} coverage",
                 y,
                 "meta",
             )
-            if first:
+            if first and comparison:
+                interval = " to ".join(report_time(value, "standard")
+                                       for value in (info["started"], info["ended"]))
+                y = captions(f"Source scope: {info['scope']} · Observed {interval}", y, "meta")
+                y = captions(f"{info['selection']} · Method {info['method']} · {info['filters']}", y, "meta")
+                y = captions(info["note"], y, "meta")
+                if info["verification_interval"]:
+                    stamps = " to ".join(report_time(value, "standard") for value in info["verification_interval"])
+                    y = captions(f"Verification interval: {stamps}", y, "meta")
+            elif first:
                 y = captions("Source scope: " + info["scope"], y, "meta")
                 y = captions(
                     "Observation interval: "
@@ -135,7 +148,8 @@ def directory_pdf(path, keys, labels, rows, info, preferences):
                 y = captions(f"Column group {band_number} of {len(bands)}", y, "meta")
             canvas.setFillColor(accent)
             canvas.setFont("BranchTable", 8)
-            canvas.drawString(margin, 20, "DIRANALYSER  /  Observed recursive branch summaries")
+            footer = "Comparison results" if comparison else "Observed recursive branch summaries"
+            canvas.drawString(margin, 20, "DIRANALYSER  /  " + footer)
             canvas.drawRightString(width - margin, 20, f"Page {canvas.getPageNumber()}")
             compact = {
                 "logical_bytes": "Logical size",
@@ -173,7 +187,7 @@ def directory_pdf(path, keys, labels, rows, info, preferences):
                 next_y = draw_line(values, widths, y, styles_for_row, bg)
             if next_y is None:
                 raise ValueError(
-                    "A directory summary row exceeds the PDF page; choose CSV or JSON for its full text."
+                    "A table row exceeds the PDF page. Choose CSV for its full text."
                 )
             y = next_y
         canvas.showPage()

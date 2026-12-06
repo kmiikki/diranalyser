@@ -4,6 +4,7 @@
   "identifiers": true,
   "identified_reports": false,
   "file_findings": true,
+  "content_reads": false,
   "file_listing": false,
   "inventory": false,
   "history": false,

@@ -40,6 +40,7 @@ SECTION_NAMES = {
     "Collection parameters",
     "Coverage and exclusions",
     "Largest directories",
+    "Duplicates & Similarity",
     "Directory modification times",
     "Most recently modified",
     "Oldest modification",
@@ -194,6 +195,7 @@ def _section(section, result, identified, gates, limit, budget, *, built_in_over
                 required.add("enrichment")
         if section["name"] in (
             "Largest files",
+            "Duplicates & Similarity",
             "Longest file paths",
             "Longest components",
             "File compatibility",
@@ -517,6 +519,10 @@ def _anonymous_table(section):
 
     if section["name"] == "Permissions and identity":
         return _restricted(section)
+    if section["name"] == "Duplicates & Similarity":
+        from .comparison_export import anonymous_section
+
+        return anonymous_section(section)
     original_columns = section["columns"]
     identifiers = {
         "Directory",

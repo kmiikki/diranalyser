@@ -46,4 +46,27 @@ if __name__ == "__main__":
         with listing.open(newline="", encoding="utf-8") as stream:
             (row,) = csv.DictReader(stream)
         assert row == {"File": str(root / "Branch" / "example"), "Size": "4"}
-    print("Startup, doctor, identified and pseudonymous quick scans and streaming CSV passed.")
+        (root / "Deep" / "Branch").mkdir(parents=True)
+        (root / "Deep" / "Branch" / "example").write_bytes(b"test")
+        output = Path(temp, "comparison.csv")
+        run("scan", root, "--duplicates", "directories", "--quiet", "--pseudonymise",
+            "--comparison-output", output)
+        rows = list(csv.reader(output.read_text(encoding="utf-8-sig").splitlines()))
+        assert [row[:4] for row in rows[-2:]] == [["1", "Directory 1", "Exact", "Metadata match"],
+                                                ["1", "Directory 2", "Exact", "Metadata match"]]
+    sys.path.insert(0, str(APP.parent))
+    from diranalyser_core.cli import qt_binding
+
+    if qt_binding():
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from diranalyser_core.gui import C, GuideDialog, W
+
+        app = W.QApplication.instance() or W.QApplication([])
+        dialog = GuideDialog(None, APP.parent / "docs")
+        expected = {"comparison-files.png", "comparison-directories.png", "comparison-strict.png"}
+        assert expected <= {Path(url.path()).name for url in dialog.browser.images}
+        dialog.follow_link(C.QUrl("reports.md#comparison-results"))
+        assert "comparison-report.png" in {Path(url.path()).name for url in dialog.browser.images}
+        dialog.close()
+        app.quit()
+    print("Startup, quick scans, streaming CSV, comparison export and available offline Help passed.")

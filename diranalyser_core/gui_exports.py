@@ -178,6 +178,7 @@ class ObservationActions:
         return [k for k, check in checks.items() if check.isChecked()] if dialog.exec() else None
 
     def reportable_modes(self, result=None):
+        from .comparison import TITLE
         from .findings import DISTRIBUTIONS
 
         modes = [self.find_view.itemText(i) for i in range(self.find_view.count())]
@@ -187,8 +188,10 @@ class ObservationActions:
             if m not in ("Technical JSON", "File listing", "Distributions", "Show all directories")
         ]
         if result is None:
-            return modes
+            return [*modes, TITLE]
         ext = result.get("extensions", {})
+        if "comparison" in ext:
+            modes.append(TITLE)
 
         def available(mode):
             if mode == "Largest files":
@@ -222,6 +225,10 @@ class ObservationActions:
 
     def report_names(self, result):
         mode = self.report_content.currentData()
+        if mode == "comparison":
+            from .comparison import TITLE
+
+            return [TITLE]
         if mode == "current":
             return [self.find_view.currentText()]
         if mode == "selected":
@@ -264,9 +271,15 @@ class ObservationActions:
         """Freeze only the displayed, policy-authorized cells. Rendering never starts a scan."""
         from .gui import C
         from .reports import ROW_LIMIT
+        from .comparison import TITLE
+        from .comparison_export import report_section
 
         mode = self.report_content.currentData()
         spec = {"mode": mode, "scope": self.analysis_scope.currentData(), "sections": []}
+        if mode == "comparison":
+            compared = result.get("extensions", {}).get("comparison")
+            scope = "first-level" if compared and compared["criteria"]["scope"] == "first-level" else "normal"
+            spec.update(mode="current", scope=scope)
         if mode == "overview":
             return spec
         profile_limit = (
@@ -294,6 +307,14 @@ class ObservationActions:
             try:
                 # Only Current analysis carries the user's explicit sort and page.
                 for name in names:
+                    if name == TITLE:
+                        if "comparison" in result.get("extensions", {}):
+                            spec["sections"].append(report_section(
+                                result, self.policy, self.named_report(), profile_limit
+                            ))
+                        elif mode == "comparison":
+                            raise ValueError("Analyse this source in Duplicates & Similarity first")
+                        continue
                     if mode != "current" or rerender:
                         self.find_view.setCurrentText(name)
                         if mode != "current":
@@ -504,8 +525,11 @@ class ObservationActions:
         from .reports import ROW_LIMIT
 
         limits = ", ".join(f"{code}: {ROW_LIMIT.get(code, 'execution metrics')}" for code in profiles)
+        scope = self.analysis_scope.currentText()
+        if mode == "comparison":
+            scope = "Comparison scope"
         lines = [
-            f"{self.report_content.currentText()} · {self.analysis_scope.currentText()} · {', '.join(names) or ('No analyses selected' if mode == 'selected' else 'Storage and coverage overview')}",
+            f"{self.report_content.currentText()} · {scope} · {', '.join(names) or ('No analyses selected' if mode == 'selected' else 'Storage and coverage overview')}",
             f"{result['status']} · {result['coverage']} · revision {result['revision']} · {result['finality']}",
             f"Profiles: {', '.join(profiles)} · {fmt} · profile limits: {limits}",
             "Planned filenames (destination collisions may change names): " + ", ".join(planned),
@@ -521,6 +545,15 @@ class ObservationActions:
                 )
             )
             lines.append(self.finding_settings() + " · " + self.find_note.text())
+        if mode == "comparison":
+            from .comparison import Criteria
+            from .comparison_export import summary
+
+            compared = result.get("extensions", {}).get("comparison")
+            if compared:
+                lines.extend((Criteria.parse(compared["criteria"]).description(), summary(compared)))
+            else:
+                lines.append("Analyse this source in Duplicates & Similarity first.")
         if (
             "Permissions and identity" in names
             and self.named_report()

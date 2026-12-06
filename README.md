@@ -6,7 +6,7 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only metadata scanner. **Version 0.9.10 is a development build. The first GitHub release is planned after practical platform acceptance.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, compare file and directory copies, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only scanner. **Version 0.10.0 is a development build. The first GitHub release is planned after practical platform acceptance.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -28,6 +28,7 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 *This permissions view uses a synthetic tree and simulated identities. The operating guide illustrates [first-level lifecycle analysis](docs/guide.md#branch-lifecycle-and-complete-directory-exports), [error details](docs/guide.md#scan-coverage-and-error-details) and [report configuration](docs/guide.md#file-listing-and-report-export).*
 
 - **Findings and files** · [Statistics selection](docs/examples/findings.png), [longest file paths](docs/examples/paths.png), [custom compatibility rules](docs/examples/custom.png), [file listing](docs/examples/listing.png), [modification-month drill-down](docs/examples/distribution.png).
+- **Duplicates & Similarity** · [Fast file groups](docs/examples/comparison-files.png), [recursive directory pairs and difference details](docs/examples/comparison-directories.png), [Strict SHA-256 verification](docs/examples/comparison-strict.png), [comparison report](docs/examples/comparison-report.png).
 - **Permissions and identity** · [Owners](docs/examples/owners.png), [groups](docs/examples/groups.png), [native UID/GID columns](docs/examples/permission-identifiers.png), [POSIX ACL detail](docs/examples/permissions.png), [account status](docs/examples/account-status.png).
 
 ## Reporting and decision support
@@ -51,6 +52,8 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 
 Choose a directory and select **Scan**. Use **Storage** for branch sizes, capacity and charts, **Findings** for selected analyses and **Reports** to export the current observation. In Findings, **First-level directories** groups recursive statistics by immediate child. Each analysis starts in its documented order. Select a column heading to change it. **Export current analysis…** keeps the displayed order and filters. **Export all first-level directories…** creates a directory-only summary. Double-click a directory row or bar to open it. **Parent** moves up. Use **Help** or **F1** to open the [operating guide](docs/guide.md) offline.
 
+Open **Duplicates & Similarity** to group regular files or compare complete, non-overlapping directory branches across depths. Fast mode uses metadata by default. Change the comparison indicators, inspect differences and use **Export results…** for complete CSV or PDF. Use **Use in Reports** to include the analysis in an ordinary report. SHA-256 verification requires explicit selection and a supported local Linux filesystem. See [comparison controls and coverage](docs/guide.md#duplicates--similarity).
+
 ## Command-line interface
 
 From the directory containing `diranalyser.py`, use `cli` for the interactive shell or `scan` for batch processing. These examples assume a fixture named `Synthetic tree`.
@@ -59,6 +62,7 @@ From the directory containing `diranalyser.py`, use `cli` for the interactive sh
 python diranalyser.py cli
 python diranalyser.py scan "./Synthetic tree" --quiet --json
 python diranalyser.py scan "./Synthetic tree" --inactive 5y --largest-files 10
+python diranalyser.py scan "./Synthetic tree" --duplicates directories --comparison-output ../approved/comparison.csv
 python diranalyser.py scan --help
 ```
 
@@ -78,7 +82,7 @@ The source-only ZIP relies on the Python runtime and libraries in your chosen en
 
 | Platform or environment | Testing status |
 | --- | --- |
-| Linux x86-64 | Version 0.9.10 recorded **174 PASS, 2 SKIPPED** locally. Offscreen desktop tests and the independent environment lifecycle passed on Ubuntu 26.04. |
+| Linux x86-64 | See the [v0.10.0 acceptance record](docs/acceptance.md#0100-duplicates-and-similarity) for comparison, desktop and package evidence. The independent environment lifecycle passed on Ubuntu 26.04 for v0.9.10. |
 | Windows and NTFS | Physical v0.9.7 testing established local Windows and UNC scanning, native descriptors and ordinary OS account lookup. Physical v0.9.8 testing identified the display and direct coverage corrections in v0.9.9. See the acceptance record for the site retest. |
 | Raspberry Pi OS (ARM64) | The portable architecture supports a compatible Python environment. Physical Raspberry Pi validation is open. |
 | Institutional storage | Server-aware UNIX SID resolution, real LDAP enrichment and enforced quotas require separate site validation. |
@@ -89,7 +93,7 @@ Offline HTML reports were exercised locally on Linux in Chromium using synthetic
 
 ## Privacy and safety
 
-- Source inspection reads metadata and keeps ordinary results in the session. Deletion and file-content analysis are outside the scanner’s scope.
+- Source inspection and Fast comparison use metadata. SHA-256 verification reads authorized candidate content only on explicit request. Findings and digests are kept in the session. There is no automatic deletion.
 - Quick Scan does not perform identity lookups. OS name resolution starts enabled for explicit permissions analysis and may contact the operating system’s directory service. Optional AD/LDAP enrichment starts disabled.
 - Symlinks and mount boundaries are excluded by default. Opening an unscanned mount requires approval for a separate observation.
 - File listings, inventories and exports require explicit action. Reports can contain identifying metadata. Use an approved output location and select pseudonymisation where needed.
@@ -102,6 +106,7 @@ See [security notes](SECURITY.md) and [optional capabilities](docs/optional-capa
 - [Optional capabilities](docs/optional-capabilities.md)
 - [Report profiles and evidence](docs/reports.md)
 - [Architecture and decisions](docs/architecture.md)
+- [Duplicate and similarity design](docs/duplicate-and-similarity-design.md)
 - [Acceptance and open tests](docs/acceptance.md)
 - [Change history](CHANGELOG.md)
 
@@ -111,7 +116,7 @@ Get the current source from [main](https://github.com/kmiikki/diranalyser/tree/m
 
 ## How to cite
 
-Kim Miikki. *Diranalyser*, development version 0.9.10 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
+Kim Miikki. *Diranalyser*, development version 0.10.0 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
 See the [machine-readable citation](CITATION.cff). Include the Git commit when citing a development build.
 

@@ -122,14 +122,15 @@ class Coordinator(C.QThread):
     completed = Signal(object)
     failure = Signal(str)
 
-    def __init__(self, request):
+    def __init__(self, request, replay=None):
         super().__init__()
         self.request = request
+        self.replay = replay
         self.commands = SimpleQueue()
 
     def run(self):
         try:
-            job = ScanJob(self.request)
+            job = ScanJob(self.request) if self.replay is None else ScanJob(self.request, replay=self.replay)
             job.start()
             old = None
             while True:
@@ -1753,6 +1754,7 @@ class Window(ObservationActions, W.QMainWindow):
         for code, title in (
             ("overview", "General overview"),
             ("current", "Current analysis"),
+            ("comparison", "Current comparison"),
             ("selected", "Selected analyses"),
             ("all", "All collected analyses"),
         ):
@@ -1881,11 +1883,22 @@ class Window(ObservationActions, W.QMainWindow):
             field.currentIndexChanged.connect(self.update_export_preview)
         for field in (self.all_reports, self.include_listing):
             field.toggled.connect(self.update_export_preview)
-        self.tabs.currentChanged.connect(
-            lambda tab: self.update_export_preview() if tab == 2 else self.show_findings()
-        )
+        from .comparison_gui import ComparisonTab
+        from .comparison import TITLE
+
+        self.comparison_tab = ComparisonTab(self)
+        self.comparison_index = self.tabs.addTab(self.comparison_tab, TITLE.replace("&", "&&"))
+        self.tabs.currentChanged.connect(self.switch_tab)
         self.apply_preferences()
         self.controls()
+
+    def switch_tab(self, tab):
+        if tab == self.comparison_index:
+            self.comparison_tab.refresh()
+        elif tab == 2:
+            self.update_export_preview()
+        else:
+            self.show_findings()
 
     def choose_policy(self):
         path, ok = W.QInputDialog.getText(self, "Session policy", "Existing policy JSON")
@@ -2024,6 +2037,7 @@ class Window(ObservationActions, W.QMainWindow):
             if listing_allowed
             else "Identified file listing is restricted by policy or pseudonymisation."
         )
+        self.comparison_tab.refresh()
 
     def configure(self):
         dialog = W.QDialog(self)
@@ -2421,7 +2435,7 @@ class Window(ObservationActions, W.QMainWindow):
         if self.session:
             self.refresh(**self.collection_options())
 
-    def start_root(self):
+    def start_root(self, checked=False, *, comparison=None):
         if self.job or self.exporter or not self.address.text().strip():
             return
         try:
@@ -2439,6 +2453,8 @@ class Window(ObservationActions, W.QMainWindow):
             if mode == "Permissions and identity" and self.policy.acl:
                 self.keep_acl.setChecked(True)
             data = {**self.options, **self.collection_options(mode, advanced=True)}
+            if comparison is not None:
+                data["options"] = {**data["options"], "comparison": comparison}
             sink = {k: data.pop(k) for k in ("listing", "inventory") if k in data}
             data["quota_bytes"] = self.settings.values["manual_quota"] or None
             data.setdefault("aggregation_depth", self.settings.values["aggregation_depth"])
@@ -2473,10 +2489,10 @@ class Window(ObservationActions, W.QMainWindow):
         except (ValueError, OSError) as exc:
             self.attempt_failed(exc)
 
-    def run(self, req):
-        if not self.pending_inspection:
+    def run(self, req, replay=None):
+        if not self.pending_inspection and replay is None:
             self.clear_scan_selection()
-        self.job = Coordinator(req)
+        self.job = Coordinator(req, replay=replay)
         self.job.completed.connect(self.completed)
         self.job.progress.connect(self.progress)
         self.job.failure.connect(self.attempt_failed)
@@ -2490,9 +2506,18 @@ class Window(ObservationActions, W.QMainWindow):
         if not self.policy.aggregates:
             self.notice(state)
             return
-        self.notice(
-            f"{state} · {count_label(progress.get('files', 0), 'file')} · {count_label(progress.get('directories', 0), 'directory', 'directories')}"
-        )
+        phase = progress.get("comparison_phase")
+        if phase:
+            if "comparison_bytes" in progress:
+                phase += f" · {progress['comparison_files']:,} files · {progress['comparison_bytes']:,} bytes read"
+            else:
+                phase += f" · {progress['comparison_work']:,} work units"
+            self.notice(f"{state} · {phase}")
+        else:
+            self.notice(
+                f"{state} · {count_label(progress.get('files', 0), 'file')} · "
+                f"{count_label(progress.get('directories', 0), 'directory', 'directories')}"
+            )
         if state in {"paused", "pause_requested"}:
             self.pause.setText("Resume")
 
@@ -2545,6 +2570,15 @@ class Window(ObservationActions, W.QMainWindow):
                 self.alternate_view = (alternate, target.expected[2], result)
                 self.previous_observation = result
             self.attempt_failed("Cancelled · partial results available under Other observation.", result)
+            return
+        if result.get("comparison_replay") and target and target.accepts(result):
+            previous = self.snapshot_session(target), self.current, self.last
+            if target.integrate(result):
+                self.alternate_view, self.previous_observation = previous, self.last
+                self.last = result
+                self.comparison_tab.refresh()
+                self.update_export_preview()
+                self.notice("Comparison updated from the selected observation.")
             return
         if self.pending_navigation:
             key, move = self.pending_navigation
@@ -2677,6 +2711,9 @@ class Window(ObservationActions, W.QMainWindow):
             self.notice("Export cancellation requested")
 
     def refresh(self, **changes):
+        if not changes and self.tabs.currentIndex() == self.comparison_index:
+            self.comparison_tab.start(fresh=True)
+            return
         if self.session and not self.job and not self.exporter:
             try:
                 if self.list_files.isChecked() and "sink" not in changes:
@@ -2783,6 +2820,7 @@ class Window(ObservationActions, W.QMainWindow):
     def redraw(self, *_):
         if not self.session:
             return
+        self.comparison_tab.refresh()
         selected = self.chart.key
         self.model.system = self.unit.currentText()
         observation, node, children = self.session.view(self.current)
@@ -3477,6 +3515,10 @@ class Window(ObservationActions, W.QMainWindow):
             advanced_requested.append("file listing")
             if not result.get("listing_receipt"):
                 absent.append("file listing")
+        if "comparison" in ext:
+            from .comparison import TITLE
+
+            available = ", ".join(filter(None, (available, TITLE)))
         self.preflight.setText(
             f"{literal(scope)} · {local_time(result['started'])} – {local_time(result['ended'])} · {result['coverage']} · {result['result_id']}\nRequested: {', '.join(sorted(self.analysis_selection) + advanced_requested) or 'Core storage'} · Available: {available or 'Core storage'} · Missing: {', '.join(absent) or 'none'}"
         )

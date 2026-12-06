@@ -1,8 +1,21 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 0.9.10 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 0.10.0 is the current development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
 The Storage selection follow-up passed three focused Qt tests. The synthetic scan regression covers first scan and rescan, focus, sorting, redraw, and manual table and bar selection in both chart orientations. It also checks that Findings clears its selection on a new scan. Offscreen captures confirmed the unselected post-scan display in both views.
+
+## 0.10.0 Duplicates and Similarity
+
+The focused suite covers cross-depth and overlapping branches, repeated files, exact and similarity ordering, zero shared keys with a difference-only threshold, empty directories, incomplete traversal and bounded broad comparison. Native Linux fixtures check verified copies, aliases, checksum reuse and a file changed mid-read. Fast and Quick fixtures reject any source content open/read. The suite also exercises worker replay, grouped desktop navigation, redacted saved evidence, complete CSV beyond the normal report cap and multipage PDF. The offscreen Qt examples use the actual application with synthetic trees. Standalone screenshots whose layouts are unaffected are retained.
+
+The local Python 3.14.10 suite ran 191 tests, with 189 passing and two Windows-only skips. A synthetic local tree with 10,000 files in 100 branches used 10,100 traversal metadata calls in both Quick and Fast directory comparison. The respective in-process timings were 0.029 and 0.062 seconds in one run. Fast retained one exact group of 100 branches and performed no pair expansion. These timings describe the fixture and do not predict network throughput.
+
+### Physical acceptance checklist
+
+1. On the target Linux desktop, extract both archives into a path containing spaces and Unicode. Launch from another working directory, confirm 0.10.0 in About and `--version`, and use F1 to open the comparison guide and its images.
+2. Use a synthetic tree containing an exact pair at different depths, a 9-of-10 match and a single-file pair with zero matching indicators and one same-path modification. Check Fast and Strict, independent thresholds, group order, member paths and expandable differences. Repeat the metadata workflow on native Windows and an authorized SMB/UNC or NFS fixture.
+3. On a supported local Linux filesystem, verify a selected group with same-size equal and different content, then repeat with a changed or replaced file. Check cancellation while reading a large fixture and confirm the prior observation remains usable. On Windows and network sources check the unavailable-content status and usable Fast results.
+4. Export complete CSV/PDF, include differences, and create a report containing the comparison and an ordinary analysis. Confirm ordering, coverage, verification status, redaction and create-only behavior. Exercise partial scope and blocked access on the authorized share. Run the evidence verifier for a report bundle.
 
 ## 0.9.10 reporting, usability and environment
 
@@ -301,7 +314,8 @@ For manual acceptance, check local date/offset and directory names on the target
 | ADD-04 / P1 | Aggregate Performance Summary from existing counters | Zero/partial and privacy tests; physical I/O throughput is unknown |
 | ADD-05 / P0 and P2 | Default link/reparse/placeholder boundaries, provider uncertainty | Mock placeholders and native Linux links; full sync topology deferred |
 | ADD-06 | Repository instructions, docs, tests, deterministic package verification | Follow the reproducible handover procedure below |
-| ADV, PDF-A / P2 | Backlog for hashing, external dependencies/usage evidence, costs, full storage topology and PDF/A | Deferred. No classification relies on these capabilities |
+| DUP / P2 | Unified file and subtree matching, independent similarity thresholds, session-only verified digests, dedicated tab and complete CSV/PDF export | Synthetic core, native local Linux verification and desktop tests. Native Windows and approved remote metadata acceptance remain open. Checksum availability is gated to supported local Linux filesystems |
+| ADV, PDF-A / P2 | Backlog for external dependencies/usage evidence, costs, full storage topology and PDF/A | Deferred. No classification relies on these capabilities |
 
 ## First acceptance corrections
 

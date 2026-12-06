@@ -47,6 +47,14 @@ CSV and XLSX export bounded summary fields and findings. The complete-file strea
 
 Use `--report performance --format json` for a shareable aggregate performance view, or HTML/PDF for human reading. It reports monotonic elapsed time, enabled features, coverage and errors. Rates count entries per elapsed wall second including pauses. Logical bytes observed are distinct from actual physical I/O. This profile does not include root, host, account, filenames or machine identities. Report and Result IDs support correlation across authorized artifacts. Counts can still be identifying in context.
 
+## Comparison results
+
+From **Duplicates & Similarity**, choose **Use in Reports** for **Current comparison** or select the analysis under **Selected analyses**. These reports record comparison criteria, coverage and the ordered group/member table. The usual profile and saved-view detail limits apply and omissions are shown. Pseudonymised output uses local aliases. Saved evidence can be regenerated under stricter policy using the standard report commands.
+
+![Reports tab with Current comparison selected and the comparison criteria and coverage in the export preview](examples/comparison-report.png)
+
+For all retained matching groups, use **Export results…** in the comparison tab or `scan --duplicates files --comparison-output PATH.csv`. The output is independent of page size, Top N and ordinary report limits. It carries the method, observation reference, criteria, coverage, verification status and group order. CSV records both scores and UTC observation/verification intervals. PDF uses local time and repeats headings across pages. Add **Include differences** or `--comparison-details` to append directory difference rows by group. Partial evidence produces an explicitly partial export only when selected in the desktop or with `--partial-comparison` in the CLI.
+
 The offline `report` command regenerates the profile retained in the saved Executive/Standard/Technical JSON and creates a new report ID. Permissions of the current and original views constrain the output. Identified saved views retain their labels when current policy and preferences permit. Use `--pseudonymise` for redacted regeneration. For redacted input declare the original source with `--source-root` so the application can protect the output boundary. To produce a Performance Summary, select that profile when the scan is explicitly requested.
 
 ## Local verification
