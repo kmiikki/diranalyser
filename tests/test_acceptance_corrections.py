@@ -349,7 +349,7 @@ class DesktopWorkflow(unittest.TestCase):
                         unwrapped + path.name + str(reader.metadata) + str(reader.outline),
                     )
                 else:
-                    self.assertIn("Simulation archive", content)
+                    self.assertIn("Simulation archive", " ".join(content.split()))
                     self.assertIn(str(self.root), unwrapped)
             self.picture("reports")
             self.assertTrue(w.all_reports.isChecked())
