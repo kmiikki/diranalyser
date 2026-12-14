@@ -564,6 +564,8 @@ def scan(
     result_id=None,
     recover=None,
     branch_consumer=None,
+    search_consumer=None,
+    search_criteria=None,
 ):
     fs = fs or NativeFS()
     reference = reference or utc_now()
@@ -577,7 +579,14 @@ def scan(
     pool = request.max_path_bytes // 8
     mount_rows = Bounded(min(request.max_nodes, 1024), min(pool, 128 << 10))
     reasons, exclusions, counters = Counter(), Counter(), Counter()
-    diagnostics = Diagnostics(request, clock, counters, reason)
+    search = None
+    if search_consumer is not None:
+        from .search_metadata import SearchCollector
+
+        search = SearchCollector(request, search_criteria, search_consumer, reason)
+        if type(fs) is not NativeFS:
+            search.statx = None
+    diagnostics = Diagnostics(request, clock, counters, reason, search.diagnostic if search else None)
     shapes = (
         request.distribution
         or request.profile in ("detailed", "lifecycle", "inactivity")
@@ -721,6 +730,9 @@ def scan(
         )
         frame.has_cutoff = criteria["cutoff_ns"] is not None
         frame.compatibility_start = compatibility_start
+        if search is not None:
+            frame.search_row = search.observe(rel, st, "directory", parent.fd if parent else None, name)
+            frame.search_excluded = frame.search_direct_excluded = frame.search_missing_size = 0
         if ownership:
             frame.owner, frame.group = ownership.get("owner"), ownership.get("group")
         frame.future_dirs = int(frame.dir_time is not None and frame.dir_time > now_ns)
@@ -743,6 +755,8 @@ def scan(
             exclusions["DEPTH"] += 1
             frame.skipped += 1
             frame.complete = False
+            if search is not None:
+                frame.search_excluded += 1
             return
         try:
             absolute = os.path.join(request.root, rel.replace("/", os.sep)) if depth else request.root
@@ -781,6 +795,11 @@ def scan(
                 f.compatibility_affected = feature.paths.affected - affected, feature.paths.bytes - size
         if comparison:
             comparison.leave(f.rel, f.complete, f.files if f.measured else None)
+        if search is not None:
+            search.directory(f.search_row, f)
+            if stack:
+                stack[-1].search_excluded += f.search_excluded
+                stack[-1].search_missing_size += f.search_missing_size
         f.assess(criteria)
         if stack:
             if shapes:
@@ -855,8 +874,7 @@ def scan(
             ownership = None
             if (
                 request.compatibility
-                or request.acl
-                or request.identity
+                or search is None and (request.acl or request.identity)
                 or request.directory_service
                 or request.sink
                 or request.quota_bytes
@@ -914,6 +932,9 @@ def scan(
                     exclusions["PATTERN"] += 1
                     f.observed_entry = True
                     f.skipped += 1
+                    if search is not None:
+                        f.search_excluded += 1
+                        f.search_direct_excluded += 1
                     continue
                 hint = "entry"
                 try:
@@ -949,8 +970,11 @@ def scan(
                         f.directories += 1
                         f.direct_dirs += 1
                         counters["directories"] += 1
-                        enter(rel, None, f.depth + 1, metadata_failed=True)
+                        enter(rel, None, f.depth + 1, f, entry.name, metadata_failed=True)
                     else:
+                        if search is not None:
+                            search.observe(rel, None, hint)
+                            f.search_missing_size += 1
                         f.direct_file_error = True
                         if hint == "entry":
                             f.direct_complete = False
@@ -964,6 +988,9 @@ def scan(
                 if attr & (0x1000 | 0x40000 | 0x400000):
                     f.skipped += 1
                     exclusions["PLACEHOLDER"] += 1
+                    if search is not None:
+                        f.search_excluded += 1
+                        f.search_direct_excluded += 1
                     continue
                 volume = None
                 if stat.S_ISLNK(item.st_mode) or attr & 0x400:
@@ -992,6 +1019,9 @@ def scan(
                 ):
                     f.skipped += 1
                     exclusions["FILESYSTEM_BOUNDARY"] += 1
+                    if search is not None:
+                        f.search_excluded += 1
+                        f.search_direct_excluded += 1
                     if kind == "directory" or volume:
                         f.direct_mounts += 1
                         if f.depth < request.aggregation_depth:
@@ -1010,6 +1040,8 @@ def scan(
                                 branch_consumer(marker)
                     continue
                 ownership = compatibility_start = None
+                if search is not None and kind != "directory":
+                    search.observe(rel, item, kind, f.fd, entry.name)
                 if comparison:
                     comparison.observe(rel, item, kind)
                 if feature:
@@ -1037,6 +1069,11 @@ def scan(
                     )
                 elif kind == "file":
                     size, mtime = item.st_size, ns(item, "st_mtime_ns")
+                    if search is not None and (type(size) is not int or not 0 <= size < (1 << 63)):
+                        f.search_missing_size += 1
+                        f.direct_file_error = True
+                        f.complete = False
+                        size = 0  # Storage partial sum of known bytes only.
                     f.file(size, mtime)
                     blocks = getattr(item, "st_blocks", None)
                     if type(blocks) is int and blocks >= 0:
@@ -1130,7 +1167,7 @@ def scan(
                             else "(other)"
                         )
                         file_types[category] += 1
-                        type_bytes[category] += item.st_size
+                        type_bytes[category] += size
                         branch = stack[1] if len(stack) > 1 else f
                         branch.size_bins[si][0] += 1
                         branch.size_bins[si][1] += size
@@ -1178,6 +1215,8 @@ def scan(
 
             evidence = comparison.seal(summary["coverage"], access_type, boundary_method)
             ext["comparison"] = analyze_request(request, evidence, checkpoint, progress)
+        if search is not None:
+            counters["search_native_calls"] = search.native_calls
     finally:
         if isinstance(fs, NativeFS):
             try:

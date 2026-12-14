@@ -31,7 +31,7 @@ PROFILE_DESCRIPTIONS = {
     "technical": "Audit detail with collection parameters, evidence identifiers and provenance. Up to 250 rows per analysis.",
     "performance": "Aggregate execution timing, counts, rates and memory observations. Source labels and analytical sections are excluded.",
 }
-FORMATS = ("evidence", "pdf", "html", "json", "csv", "xlsx", "png", "svg", "chart-pdf")
+FORMATS = ("evidence", "pdf", "html", "json", "csv", "tsv", "csv.gz", "tsv.gz", "xlsx", "png", "svg", "chart-pdf")
 CHARTS = (
     "size",
     "files",
@@ -253,7 +253,8 @@ def _performance(result):
         "profile": "performance",
         "platform": _enum(result.get("platform", platform.system()), {"Windows", "Linux", "Darwin"}),
         "storage_access": _enum(result.get("access_type"), {"local", "mounted-network", "UNC", "other"}),
-        "scan_mode": _enum(result.get("profile"), {"quick", "detailed", "inactivity", "lifecycle"}),
+        "scan_mode": "search" if "search" in result.get("extensions", {}) else
+        _enum(result.get("profile"), {"quick", "detailed", "inactivity", "lifecycle"}),
         "features": _features(result),
         "status": _enum(result.get("status"), STATUS),
         "coverage": _enum(result.get("coverage"), COVERAGE),
@@ -1025,7 +1026,7 @@ def _write_view(
         raise ValueError("Decision evidence requires the Executive profile.")
     dest = Path(destination).absolute()
     if view["profile"] == "performance" and not re.fullmatch(
-        r"(?:diranalyser-)?performance(?:-chart)?(?:[-_][0-9]+)*\.(?:pdf|html|json|csv|tsv|xlsx|png|svg)",
+        r"(?:diranalyser-)?performance(?:-chart)?(?:[-_][0-9]+)*\.(?:pdf|html|json|xlsx|png|svg|(?:csv|tsv)(?:\.gz)?)",
         dest.name,
         re.I,
     ):
@@ -1079,12 +1080,12 @@ def _write_view(
             if fmt == "json":
                 staged = stage / "summary"
                 staged.write_bytes(_json(view))
-            elif fmt == "csv":
+            elif fmt in ("csv", "tsv", "csv.gz", "tsv.gz"):
                 from .report_renderer import tabular_file
                 from .settings import valid_delimiter
 
                 prefs = csv_options or {}
-                delimiter = prefs.get("delimiter", ",")
+                delimiter = "\t" if fmt.startswith("tsv") else prefs.get("delimiter", ",")
                 encoding = prefs.get("encoding", "utf-8")
                 if not valid_delimiter(delimiter) or encoding not in ("utf-8", "utf-8-sig"):
                     raise ValueError("Invalid CSV settings")

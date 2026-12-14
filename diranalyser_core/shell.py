@@ -10,6 +10,7 @@ from .presentation import directory_rows
 from .session import Session
 
 HELP = """scan PATH | refresh | pwd | ls | open ID | cd NAME | up | summary
+search [PATH] [OPTIONS] | search-results [OPTIONS] (reuses the selected Search observation)
 largest files N | largest dirs N | inactive AGE | permissions [OPTIONS] | permission-page N | compatibility PROFILE
 quota BYTES | report pdf|html|evidence|json|csv|xlsx|svg DESTINATION
 policy FILE (tighten and clear session) | settings | load FILE | reload | defaults | save | save-as FILE | help | exit
@@ -33,6 +34,7 @@ class Browser:
         self.roots = set()
         self.result = None
         self.quota = None
+        self.search_evidence = None
 
     def scan(self, path=None, **changes):
         session, scope = self.session, self.path
@@ -162,12 +164,15 @@ class Browser:
             print(HELP)
         elif action == "scan" and len(p) == 1:
             self.scan(p[0])
+        elif action in {"search", "search-results"}:
+            self.search(action, p)
         elif action == "policy" and len(p) == 1:
             from .policy import load_policy
 
             effective = self.policy.intersect(load_policy(p[0]))
             if self.session:
                 self.session.clear()
+            self.clear_search()
             self.session = self.result = self.quota = None
             self.roots.clear()
             self.settings.auto = False
@@ -380,6 +385,72 @@ class Browser:
         else:
             raise ValueError("Unknown command or arguments. Use help.")
 
+    def clear_search(self):
+        if self.search_evidence is not None:
+            self.search_evidence[1].close()
+            self.search_evidence = None
+
+    def search(self, action, words):
+        import argparse
+
+        from .search_cli import (
+            display_result, export_options, list_anomalies, observe, presentation_arguments,
+            projection_options, search_arguments, search_request, status_code, write_export,
+        )
+
+        parser = argparse.ArgumentParser(prog=action)
+        fresh = action == "search"
+        (search_arguments if fresh else presentation_arguments)(parser)
+        parser.add_argument("--approve-publication-risk", action="store_true")
+        try:
+            args = parser.parse_args(words)
+        except SystemExit as exc:
+            if exc.code:
+                raise ValueError(f"Invalid Search options. See {action} --help.") from None
+            return
+        if fresh and args.list_anomalies:
+            list_anomalies()
+            return
+
+        retained = self.search_evidence
+        if not fresh and retained is None:
+            raise ValueError("Run search PATH to select a Search observation")
+        view = projection_options(args, self.policy, self.settings, None if fresh else retained[2])
+        if fresh:
+            default_path = Path(self.session.base.root, self.path) if self.session else None
+            request, criteria = search_request(args, self.policy, self.settings, default_path,
+                                               prior_roots=self.roots)
+            root = request.root
+        else:
+            result, store, _ = retained
+            root = result["root"]
+        target, export = export_options(
+            args, root, self.policy, self.settings, view,
+            approve=args.approve_publication_risk, prior_roots=self.roots,
+        )
+        if fresh:
+            self.roots.add(root)
+            result, store, interrupted = observe(args, self.policy, request, criteria)
+            code = status_code(result, interrupted, limited=bool(store and store.limited))
+            usable = result.get("usable_observation", result["coverage"] != "unknown")
+            if store is None or not usable or code not in (0, 3) or (retained is not None and store.limited):
+                try:
+                    display_result(args, result, store, self.policy, self.settings, view)
+                    if retained is not None:
+                        print("Retained Search observation " + printable(retained[0]["result_id"]))
+                finally:
+                    if store is not None:
+                        store.close()
+                return
+            self.clear_search()
+        for key in ("mode", "view", "sort", "descending", "page_size", "identified"):
+            setattr(args, key, view[key])
+        args.result_filter = view["filter"]
+        self.search_evidence = result, store, args
+        display_result(args, result, store, self.policy, self.settings, view)
+        if target is not None:
+            write_export(result, store, target, self.policy, view, export)
+
     @property
     def session_root(self):
         return self.session.latest(".")["root"]
@@ -463,6 +534,7 @@ def interactive_cli(policy, settings, path):
             except EOFError:
                 break
     finally:
+        state.clear_search()
         try:
             warning = settings.close(roots=state.roots)
             if warning:

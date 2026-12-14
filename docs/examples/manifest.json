@@ -1,9 +1,9 @@
 {
   "schema_version": "diranalyser.bundle/1",
-  "result_id": "d3e4ecc0-9d77-41d2-bbcb-a5939ebe9dd8",
+  "result_id": "c95e6ada-7343-4fef-b00b-a87f621d5768",
   "revision": 1,
-  "report_id": "9aed462e-e9b6-4b80-b2bc-f5b03bba1468",
-  "generated_at": "2026-12-03T03:32:46+00:00",
+  "report_id": "0d3c3f18-d0fb-480f-899c-149c132f1e88",
+  "generated_at": "2026-12-14T23:37:54+00:00",
   "listing_status": "Not requested",
   "all_reports": true,
   "artifacts": [
@@ -11,36 +11,36 @@
       "filename": "executive.pdf",
       "role": "executive-pdf",
       "type": "application/pdf",
-      "sha256": "d82069e0604847b064ee0611e4ad615911a76003c5db18ec6f9fbccef4802d30",
-      "report_id": "9aed462e-e9b6-4b80-b2bc-f5b03bba1468"
+      "sha256": "3439e96199861f913034e223b9530ed0921f496faf5952f96091b4b75d729582",
+      "report_id": "0d3c3f18-d0fb-480f-899c-149c132f1e88"
     },
     {
       "filename": "summary.json",
       "role": "executive-json",
       "type": "application/json",
-      "sha256": "0556c15e6d3ad877fc0a6bc84830c6b677812b4e3c8475a21bfcd3594da88e60",
-      "report_id": "9aed462e-e9b6-4b80-b2bc-f5b03bba1468"
+      "sha256": "4d070c50f920d7e48a2f14f22bdbdeb9955a33d18f4bfb5c7ee3addb8ca9bfb8",
+      "report_id": "0d3c3f18-d0fb-480f-899c-149c132f1e88"
     },
     {
       "filename": "standard.pdf",
       "role": "standard-pdf",
       "type": "application/pdf",
-      "sha256": "b8b2de62dd19a6a9f87a67e1d676f899f3ac37eec827158100274e876bdf99b5",
-      "report_id": "bf67c045-3f2e-477d-9f14-28e3bbe6ccd7"
+      "sha256": "fc296482dd2e46d4e5af8b9e8ca9abbaf19306da3a43a7e49805b782a327a2fb",
+      "report_id": "f6b182e3-c7b4-4671-a98d-f34559ebae98"
     },
     {
       "filename": "technical.pdf",
       "role": "technical-pdf",
       "type": "application/pdf",
-      "sha256": "ee0aba76c9361f4c34c05f1cfe39ab778a5851e938b81bf2357df35d23711d63",
-      "report_id": "7f8f9a0f-13c2-43db-91e2-e86974b0b2dc"
+      "sha256": "5e5459e839351e2091173b9903b3fc674944d81dd91a9931caa2fde5b2e7cbaf",
+      "report_id": "4e6dd5df-6706-4628-bfe3-f05460da8a4b"
     },
     {
       "filename": "performance.pdf",
       "role": "performance-pdf",
       "type": "application/pdf",
-      "sha256": "3088578da7dc84cdbf569d29b5bb602b52a90a5da2e13f2b6fca7abc25ca2fdc",
-      "report_id": "9e98b68b-1ed6-4005-9ec2-1552c11ff47d"
+      "sha256": "18f83bb3346e2269497a9f745bc30053caaf5a875ee5c7472ae9ae4890883762",
+      "report_id": "82c158c9-37b7-4ef1-bbce-f979ed4417f9"
     }
   ]
 }

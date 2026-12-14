@@ -9,6 +9,7 @@ import uuid
 from . import __version__
 from .ordering import ranked_records
 from .policy import literal
+from . import search_export
 
 SCHEMA = "diranalyser.analysis/1"
 MODES = {
@@ -28,6 +29,7 @@ GATES = (
     "file_findings",
 )
 SECTION_NAMES = {
+    *search_export.SECTION_NAMES,
     "Observation",
     "Largest files",
     "Inactivity",
@@ -184,6 +186,8 @@ def _section(section, result, identified, gates, limit, budget, *, built_in_over
     _require(isinstance(records, (tuple, list)) and (columns or not records))
     required = set(section.get("requires", []))
     _require(required <= set(GATES))
+    if section["name"] in search_export.TABLE_COLUMNS:
+        required.add("file_findings")
     named = section.get("identified", False)
     _require(type(named) is bool)
     if named and (records or section.get("chart")):
@@ -285,7 +289,8 @@ def _section(section, result, identified, gates, limit, budget, *, built_in_over
             "size_system": size_system,
         }
     if not named and not built_in_overview:
-        saved = _anonymous_table(saved)
+        saved = (search_export.anonymous_section(saved, from_saved=False)
+                 if saved["name"] in search_export.SECTION_NAMES else _anonymous_table(saved))
     return saved, remaining
 
 
@@ -316,13 +321,15 @@ def explicit_view(result, selection, profile, policy, source, identified, genera
             else "unknown"
         )
     )
+    coverage = selection.get("search_coverage", result["coverage"])
+    _require(coverage in ("complete", "partial", "unknown"))
     finality = (
         "provisional checkpoint"
         if result.get("recovered_checkpoint")
         else "provisional"
         if freshness != "sealed" or result["status"] != "completed"
         else "completed subtrees only"
-        if result["coverage"] != "complete"
+        if coverage != "complete"
         else "final for observed scope"
     )
     view = {
@@ -336,7 +343,7 @@ def explicit_view(result, selection, profile, policy, source, identified, genera
         "started": _time(result["started"]),
         "ended": _time(result["ended"]),
         "status": result["status"],
-        "coverage": result["coverage"],
+        "coverage": coverage,
         "finality": finality,
         "freshness": freshness,
         "scope": literal(result["root"]) if identified else "Redacted scan scope",
@@ -374,6 +381,13 @@ def selection_preview(result, selection, profile):
 
     sections = _basic(selection)
     if profile == "performance":
+        if sections and sections[0]["name"] == search_export.SUMMARY:
+            keys = {search_export.METRIC_LABELS[key] for key in (
+                "match_count", "matching_files", "matching_directories", "listed_count", "unknown_count"
+            )}
+            counts = [f"{name}: {count:,}" for name, count in sections[0]["rows"]
+                      if name in keys and type(count) is int]
+            return "Search execution · " + " · ".join(counts)
         return "Performance Summary includes only aggregate scan execution and resource measurements. Analytical sections are inapplicable."
     if selection["mode"] == "overview":
         return f"General overview · storage totals, coverage, and up to {ROW_LIMIT[profile]} recursive first-level branch rows."
@@ -412,6 +426,9 @@ def _anonymous_table(section):
     import re
     from .branch_export import COLUMNS
     from .findings import LIFECYCLE_FIELDS, COMPAT_HEADINGS, DISTRIBUTIONS
+
+    if section["name"] in search_export.SECTION_NAMES:
+        return search_export.anonymous_section(section)
 
     columns = (
         set(COLUMNS.values())
@@ -795,7 +812,7 @@ def load_explicit(data, policy):
                 "Directory compatibility",
                 "Inactivity",
                 "File type",
-            ):
+            ) or s["name"] in search_export.TABLE_COLUMNS:
                 required.add("file_findings")
             if not all(effective[k] for k in required):
                 data["sections"][i] = _restricted(s)

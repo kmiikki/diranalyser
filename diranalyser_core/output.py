@@ -160,6 +160,8 @@ def friendly_error(exc):
         return "A required component is unavailable. Run doctor or choose another export format."
     if isinstance(exc, InterruptedError):
         return "Export cancelled. You can retry from the current observation."
+    if "xlsx table exceeds" in message or "xlsx cell exceeds" in message:
+        return "The selection exceeds an Excel row or cell limit. Choose CSV, TSV or JSON."
     if isinstance(exc, ValueError):
         return (
             "The selection is invalid or unavailable. Check the options and choose a valid destination."

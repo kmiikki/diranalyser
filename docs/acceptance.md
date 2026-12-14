@@ -1,8 +1,44 @@
 # Acceptance, test evidence and open gates
 
-Diranalyser 1.0.0 is the current Beta development build. The reviewed architecture-and-requirements.md and requirements-supplement.md in the source repository define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
+Diranalyser 1.0.1 is the current Beta development build. The reviewed architecture-and-requirements.md and requirements-supplement.md define the target. Run from the repository root using the intended interpreter. Use only synthetic data. The package smoke test is also available in the ZIP.
 
 The Storage selection follow-up passed three focused Qt tests. The synthetic scan regression covers first scan and rescan, focus, sorting, redraw, and manual table and bar selection in both chart orientations. It also checks that Findings clears its selection on a new scan. Offscreen captures confirmed the unselected post-scan display in both views.
+
+## 1.0.1 Beta Advanced Search and Metadata Diagnostics
+
+| Requirement | Component and reproducible evidence | Local result and limits |
+|---|---|---|
+| Strict independent matches, Normal first-level expansion, context, rank before expansion | `engine`, `search_store`, `test_search`, `test_search_cli`, `test_search_gui` | PASS. Exact five independent paths, 26 Normal flat rows and seven Strict context paths verified against a separate manifest. Directory-only matches, unmatched trees, root-only match, and exact Top N ties are covered. |
+| Names, relative paths, extensions, sizes, depth and timestamps | `search_criteria`, native fixtures in `test_search` and `test_search_cli` | PASS. Unicode, spaces, long POSIX paths, zero size, nanosecond boundaries, leap-day clamping, invalid input and Helsinki daylight transitions verified. Timestamp availability depends on the provider. |
+| Summary, coverage, paged order and exception views | `search_store`, `test_search`, `test_search_gui`, `bench_search` | PASS. Counts, independent byte sums, incomplete directories, sort before pages and ancestor context verified. Percentage denominators describe observed objects. |
+| Native diagnostic stream and three-valued criteria | `search_metadata`, `diagnostics`, `test_search`, `test_search_cli` | PASS locally for empty entries, links, blocked traversal and error evidence beyond the Storage sample. Synthetic adapter cases cover errno, WinError and changes. Windows link targets and provider-specific ownership require native acceptance. |
+| No content read, policy isolation, bounded state and cancellation | `SearchJob`, `SearchStore`, `test_search_cli`, `test_search_gui` | PASS for source-open auditing, restricted policy, temporary workspace cleanup, fail-closed validation and retained selection. A blocked OS call and terminated disk workspace remain operational limits. |
+| Export scopes and privacy | `search_export`, `reports`, `test_search_exports`, `test_search_gui` | PASS. Real PDF, HTML, XLSX, JSON, CSV, TSV, compressed delimited files and evidence integrity. PDF was rendered and reviewed. Offline Firefox rendered HTML. Local fixture checks include create-only retry, pseudonymization, and full export beyond the displayed page. |
+| Desktop and CLI | `search_gui`, `search_cli`, `shell`, functional Qt and launcher tests | PASS in offscreen PySide6 and PyQt5 and the native Linux CLI. Date typing and picker selection, tree expansion, sorting, paging, clipboard, exact selected-report rows, cancel, and offline Help are exercised. Physical desktop acceptance remains open. |
+| Portable installation | `scripts/package.py`, `scripts/smoke.py`, optional extracted-ZIP CLI cases | Extract into a path containing Unicode and spaces. Exercise the executable, Search, reports, prior preference bytes, offline images, and checksum verification from a separate working directory. |
+
+The local fixture is a real synthetic tree. Its fixed expected paths, kinds, sizes, summaries and timestamps are in `tests/test_search.py`. The two Qt cases exercise real controls and worker jobs. `tests/test_search_cli.py` can run against an independently extracted portable archive with `DIRANALYSER_TEST_ZIP`. Tests use the Python 3.14.10 runtime. The starting 1.0.0 suite passed 197 of 203 cases, with six Windows-only cases skipped.
+
+### Real filesystem measurements
+
+Measurements on local tmpfs include worker startup in elapsed time. The 1,000, 10,000 and 100,000 file runs use the default memory workspace. The million-file Search runs use an explicitly authorized 1 GiB disk workspace on tmpfs. The benchmark includes no rescans for projection, sorting, paging, or reporting.
+
+| Files | 1.0.0 Quick (s) | 1.0.1 Quick (s) | Sparse Search (s) | Diagnostics (s) |
+|---:|---:|---:|---:|---:|
+| 100,000 | 0.35 | 0.35 | 0.98 | 2.09 |
+| 1,000,000 | 2.93 | 2.94 | 9.07 | 19.90 |
+
+At one million files, Quick issued 1,000,100 traversal metadata calls in both versions. Search added 1,000,101 native birth-time probes. Worker high-water RSS remained about 27–28 MiB. Sparse Search used about 337 MiB of workspace, 43 MiB coordinator high-water RSS, and retained every result. Normal and Strict aggregate projections took 0.62 s and 0.04 s respectively on the sparse observation. All-match timestamp-sort pages took about 0.16 s. A complete all-match CSV streamed in 14.31 s, produced 84,009,594 bytes, and left coordinator high-water RSS below 67 MiB. The million-finding diagnostic workspace used about 395 MiB and coordinator high-water RSS of about 126 MiB. Local tmpfs timings do not characterize NVMe or network filesystems. Run `tests/bench_search.py` for repeated measurements with equivalent local fixtures.
+
+### Physical acceptance checklist
+
+1. **Ubuntu desktop / existing science environment.** Extract the ZIP next to the current installation. Verify the SHA-256. Start from another working directory and check About, F1, the calendar, a five-path Strict fixture, Normal subtree expansion, paging, and report creation. Repeat at the desktop scale factors in use. Preserve existing settings.
+2. **Windows 11 / NTFS.** Use `diranalyser.cmd` from PowerShell in a different working directory. Check an existing preference file, long Unicode and extended paths, NTFS birth/modification times, junction boundaries, the local calendar and XLSX/PDF reports. Inspect unavailable Metadata changed values explicitly.
+3. **Raspberry Pi 5 / Raspberry Pi OS Trixie ARM64.** Run Quick, Normal, Strict and a complete export in the existing Python 3.14 environment. Check Linux birth-time support, memory during a wide directory search, and cancellation on a slow source.
+4. **SMB/UNC and CIFS.** Test an explicitly authorized synthetic share on Windows and Linux separately. Include denied directories, unsupported birth time, a disconnect during discovery and a collision on a separate approved output location. Confirm uncertainty and preserved prior results.
+5. **NFS.** Use an authorized synthetic fixture with one inaccessible branch and a documented mount boundary. Confirm read-only traversal and removal of the temporary workspace after cancellation. Check provider timestamp availability, stale-handle diagnostics where a test server can safely simulate them, and complete report bytes against the fixture manifest.
+
+Windows 11, Raspberry Pi, SMB/UNC, CIFS and NFS physical acceptance is open. The prerelease gate requires successful automated platform validation. Stable release additionally requires physical acceptance and maintainer authorization.
 
 ## 1.0.0 Cross-platform SHA-256
 

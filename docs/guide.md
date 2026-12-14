@@ -1,13 +1,16 @@
 # Operating guide
 
-Diranalyser 1.0.0 is a Beta development build that measures logical storage use, counts entries and compares files and directory branches. Ordinary scanning and Fast comparison read source metadata. Use it only on authorized directories.
+Diranalyser 1.0.1 is a Beta development build that measures logical storage use, searches metadata, and compares files and directory branches. Ordinary scanning, Search and Fast comparison read source metadata. Use it only on authorized directories.
 
 - [Getting started](#getting-started)
 - [Scan coverage and error details](#scan-coverage-and-error-details)
 - [Branch lifecycle and complete directory exports](#branch-lifecycle-and-complete-directory-exports)
 - [Desktop](#desktop)
+- [Advanced Search and Metadata Diagnostics](#advanced-search-and-metadata-diagnostics)
 - [Duplicates & Similarity](#duplicates--similarity)
 - [Batch CLI](#batch-cli)
+- [Search commands](#search-commands)
+- [Network Storage Assessment – Practical Workflows](#network-storage-assessment--practical-workflows)
 - [File listing and report export](#file-listing-and-report-export)
 - [Findings and dates](#findings-and-dates)
 - [Ownership and native permissions](#ownership-and-native-permissions)
@@ -78,6 +81,31 @@ In Compact, the largest positive value in the selected Top N sets the right edge
 
 Storage and Findings size numerical columns to fit their values. Drag a column header divider to change its width for the session. Scroll horizontally to see additional columns.
 
+## Advanced Search and Metadata Diagnostics
+
+Set the source in the main window and open **Search**. Blank filters are inactive. Combine object type, name, optional relative path, extensions, logical size, depth, empty directories, and a timestamp using AND. Choose plain text, wildcard, or safe-subset regex for a name. The extension filter applies to regular files. Directory size means recursive logical regular-file bytes. Incomplete directory rows can show an observed subtotal and keep the comparable size unavailable.
+
+1. To find projects updated in a month, select **Modified**, **Between dates**, and the month's first and last days. Use **Normal** with **Directory tree**. A single match anywhere within a first-level project includes its observed sibling branches and files. An unexpanded first-level directory can be **No match** or **Incomplete**. A match for the source directory itself does not expand all projects.
+2. For the newest or oldest files, select **Files**, a timestamp and **Newest** or **Oldest**. The default Top 25 applies to ranked matches before project expansion. Select all matches to remove that cut. Missing values stay outside the timestamp ranking.
+3. Use **On date**, **Before date** or **After date** for a single day. Type dates as `yyyy-MM-dd` or click the calendar control. Enable clock times for a precise interval. Day-only Between includes both days. The calendar follows the system zone and may have 23- or 25-hour days. Ambiguous or nonexistent explicit clock times require a different time. See the [time boundary definitions](advanced-search-design.md#calendar-and-ranking).
+4. Select **Strict search** for a flat list of independently matching files and directories. Use **Directory tree** to see ancestor paths as **Path context**. Select **Directory summary** to compare full, partial and uncertain results. Its percentages use observed files and observed logical bytes. Empty and unavailable denominators have no percentage.
+5. To find missing timestamps, link problems, denied access, or native metadata errors, select **Anomalies & Diagnostics** and choose the criteria. **Any** matches at least one requested finding and **All** requires every requested finding. The anomalies table keeps each finding separate. Informational findings include zero-byte files and empty directories. **Unsupported** and **Unknown** describe metadata availability. Link diagnostics use targets inferred from the observed local tree without traversing links. Missing metadata and lack of an observed error do not establish content integrity.
+6. Click column headings to sort, then move between pages. Use **Export results…** for selected, paged, or complete results, or **Use in Reports** for the selected observation. Full exports are independent of page size. Review the [report scope and privacy controls](reports.md#search-results-and-metadata-diagnostics) before publishing.
+
+![Normal Search with a selected project directory and its descendants](examples/search-normal.png)
+
+![Strict Search with independent matches only](examples/search-strict.png)
+
+![Calendar opened for a Search date field](examples/search-calendar.png)
+
+![Search directory summaries with counts and coverage](examples/search-summary.png)
+
+![Selection of diagnostic criteria for Search](examples/search-diagnostics.png)
+
+![Search anomalies and diagnostic findings](examples/search-anomalies.png)
+
+![Search export configuration and data scope](examples/search-report.png)
+
 ## Duplicates & Similarity
 
 Choose a source and open **Duplicates & Similarity**. Select **Files** or **Directories**, choose the scope and click **Analyse comparison**. Normal directory comparison includes branches at different depths and skips ancestor/descendant pairs. **First-level directories** uses the complete subtree of each immediate branch. In Files mode this scope pools files under those branches. **Selected branches** allows up to 32 non-overlapping directory names from the active observation. To analyse within one deeper branch, open it in Storage first. Criteria changes use compatible retained evidence when available. Use **Refresh** or **F5** on the comparison tab to collect a fresh observation after known changes.
@@ -130,6 +158,51 @@ python diranalyser.py report ../approved/aggregate.json --source-root ./fixture 
 ```
 
 Pass frontend options after the subcommand. See `scan --help` for all options, resource budgets and outputs. File-listing columns and target profile IDs are documented in optional-capabilities.md. New output may be created inside the source tree when policy permits. The scanner excludes its current staged outputs. Earlier exports are ordinary source objects unless explicitly excluded. Existing source data is protected. Deployment policy may require a separate output directory. Existing result files are protected. A relative path on the CLI uses the process working directory. Batch never prompts for credentials or modifies preferences. The terminal may redirect or record its own arguments and output. The selected report projection is written to stdout with `--json`. Use `--pseudonymise` or `--report performance` for output without source labels. Progress goes to stderr. Exit codes are 0 for complete within scope, 2 for invalid requests or policy refusal, 3 for partial traversal or a requested capability with incomplete coverage, 4 for failed operations and 130 for interruption. Review feature-specific statuses even when traversal completed.
+
+## Search commands
+
+Use the `search` subcommand for a supervised metadata search. The CLI and desktop use the same criteria and retain one observation for result projections. An invalid query is refused before traversal. See `search --help` for names and limits and `search --list-anomalies` for diagnostic criterion IDs.
+
+```sh
+python diranalyser.py search ./fixture --strict --object-type files --name '*.csv' --name-mode wildcard --json
+python diranalyser.py search ./fixture --condition between --from-date 2026-03-01 --to-date 2026-03-31 --view summary
+python diranalyser.py search ./fixture --strict --timestamp modified --condition after --date 2026-03-01 --from-time 13:15
+python diranalyser.py search ./fixture --condition newest --top 25 --view tree
+python diranalyser.py search ./fixture --anomaly zero_byte_files --anomaly future_modification_time --anomaly-logic any --view anomalies
+python diranalyser.py search ./fixture --strict --page-size 20 --json --pseudonymise --format csv.gz --output ../approved/results.csv.gz
+python diranalyser.py search ./fixture --format evidence --output ../approved --pseudonymise
+```
+
+Normal Search is the default. Use `--mode strict` or `--strict` for independent matches. Choose `--view flat`, `tree`, `summary`, `anomalies` or `exceptions`. `--sort COLUMN` and `--descending` change row order in flat views. The hierarchy uses stable path order. Newest and Oldest open the flat view by default. Directory summaries also support `--filter any-match|full|partial|no-match` and `--min-match-percentage P`. `--page` is one-based and `--page-size` controls only the console projection unless the export scope is `page`. JSON goes to stdout and progress goes to stderr. Specify `--error-details` to print the projected diagnostic sample on stderr. Size operands are logical bytes. Repeat `--extension` to search multiple extensions and `--anomaly` for multiple diagnostic criteria. `--anomaly-logic all` requires every specified diagnostic. `--acl` authorizes permission analysis. Add `--no-identity` to use native IDs with permission analysis. OS name resolution is used for the unresolved-user-or-group diagnostic when enabled by the selected settings and policy.
+
+Timestamp options are `modified`, `created`, `accessed` and `changed`. Conditions are `all`, `newest`, `oldest`, `before`, `after`, `between`, `on`, `within` and `older`. For relative time, pass `--age N --age-unit days|weeks|months|years`. The reference instant stays fixed in the observation. `--all-matches` removes the Newest or Oldest rank limit. Dates are `YYYY-MM-DD` in system local time by default. `--timezone` accepts an available IANA identifier. The machine-readable projection preserves UTC instants.
+
+Search creates no persistent artifact unless an output format is selected. `--format` accepts `pdf`, `html`, `xlsx`, `csv`, `tsv`, `csv.gz`, `tsv.gz`, `json` and `evidence`. Use a new explicit `--output` path or `--output-directory` for automatic naming. Evidence takes an existing directory and writes a new bundle there. `--export-content` selects the report table or summary. `--export-scope matches` selects independent matches and `--export-scope included` uses the full Normal listing. The default `mode` scope exports the entire retained mode projection. The `selected` scope uses repeated `--selected` relative paths, and the `top` scope uses `--report-limit`. `--report performance` produces aggregate output. `--pseudonymise` applies to the console and exports. Destination and publication approval rules also apply to Search.
+
+For a larger disposable workspace, explicitly select `--search-disk-directory` with an absolute, verified local directory and an inventory-enabled policy. The directory must be outside source, installation, repository and recognized sync scopes. `--workspace-bytes` sets the retention budget. The maximum is 256 MiB in memory or 1 GiB in an authorized disk workspace. A budget-limited result reports partial coverage.
+
+In `diranalyser.py cli`, type `search PATH [OPTIONS]`. Omit `PATH` when a current directory is selected. Type `search-results --mode strict --page 2 --json` to reproject the retained Search observation without reading the source again. `search-results` also takes the report and export options. Ctrl+C cancels Search and preserves the previous usable interactive observation. Batch exit codes are 0 for complete results within the selected scope, 2 for an invalid request or policy refusal, 3 for partial results, 4 for a failed operation, and 130 for interruption.
+
+## Network Storage Assessment – Practical Workflows
+
+Use an already authorized mount or UNC path. Begin with a small representative scope and review **Coverage** and **Error details** before interpreting rankings. Use a separate approved local directory for reports.
+
+| Task | Workflow |
+|---|---|
+| Locate the largest directories | Run **Quick Scan** and sort **Storage** by logical size. Open a branch to compare its immediate children. |
+| Locate the largest individual files | Enable **Largest files** before scanning, or choose **Files** in Search, set a minimum size, and sort by logical size. |
+| Review allocation across first-level directories | Use the first-level Storage chart and table, with a consistent byte unit. Review directly contained root files separately. |
+| Find long-unused collections | Select Inactivity in Findings and use the required cutoff. Review unknown timestamps and the source's retention policy. |
+| Find recently modified collections | Select **Modified** and **Newest** or **Within last** in Search. Use directory summaries to see how modifications are distributed. |
+| Find active project trees | In Normal Search, select a modification period. Expand a first-level tree to inspect independently matched objects and their context. |
+| Locate exact individual files | Use Strict Search, **Files**, and combine a name or extension with date, size or relative path. Export matches for review. |
+| Locate older material | Select **Before date** or **Older than**. Use **Modified** for observed change history or **Created** when genuine birth time is available. |
+| Identify duplicate and similar trees | Use **Duplicates & Similarity**, choose a scope, and start with metadata comparison. Request content verification only where separately authorized and supported. |
+| Find missing metadata and denied access | Select **Anomalies & Diagnostics**. Choose the specific missing fields or **Access denied** and review native codes and subtree coverage. |
+| Brief management | Export an **Executive Summary** with scope, coverage, logical usage and selected findings. Use pseudonymization when sharing calls for it. |
+| Document technical evidence | Export a **Technical Report** with acquisition criteria, exact times, exceptions, and the observation ID. Verify a detached bundle manifest when applicable. |
+
+Logical bytes count names and can include multiple links or copies with shared storage. Use the storage provider's independent accounting to estimate physical space reclaimable after an approved action. Diranalyser supports review. The responsible data owner authorizes archiving or deletion separately.
 
 ## File listing and report export
 

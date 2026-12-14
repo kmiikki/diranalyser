@@ -186,7 +186,7 @@ class NavigationAcceptance(unittest.TestCase):
             w.up.click()
             self.assertEqual(w.address.text(), copied)
             w.tabs.setCurrentIndex(1)
-            w.tabs.setCurrentIndex(2)
+            w.tabs.setCurrentIndex(w.reports_index)
             w.profile.setCurrentText("detailed")
             self.assertEqual(w.address.text(), copied)
             w.refresh_btn.click()

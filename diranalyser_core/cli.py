@@ -72,6 +72,11 @@ def parser():
         frontend = commands.add_parser(name, help=f"Open the {name.upper()} interface")
         _policy_options(frontend)
         frontend.add_argument("path", nargs="?", help="Initial source directory")
+    from .search_cli import search_arguments
+
+    search = commands.add_parser("search", help="Search filesystem metadata and diagnostics")
+    _policy_options(search)
+    search_arguments(search)
     diag = commands.add_parser("doctor", help="Inspect installed capabilities without scanning")
     diag.add_argument(
         "--output-directory", type=Path, help="Check existing output directory permissions"
@@ -596,11 +601,12 @@ def display_unit(settings):
     )
 
 
-def wait_job(request, quiet=True, *, branch_consumer=None):
+def wait_job(request, quiet=True, *, branch_consumer=None, job=None):
     from .report_renderer import count_label
     from .supervisor import ScanJob
 
-    job = ScanJob(request, branch_consumer=branch_consumer) if branch_consumer else ScanJob(request)
+    if job is None:
+        job = ScanJob(request, branch_consumer=branch_consumer)
     job.start()
     prev = None
     interrupted = False
@@ -829,6 +835,10 @@ def main(argv=None):
             from .shell import interactive_cli
 
             return interactive_cli(policy, settings, args.path)
+        if args.command == "search":
+            from .search_cli import batch_search
+
+            return batch_search(args, policy, settings)
         if args.command in {
             "inspect",
             "report",

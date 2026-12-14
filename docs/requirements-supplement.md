@@ -1,5 +1,7 @@
 # Part A — Generic, publication-safe requirements supplement
 
+Advanced Search adds a metadata-only observation to the original decision evidence workflows. Its independently matched object list, contextual directory hierarchy, subtree summaries and explicit diagnostics remain separate projections of one acquisition. Report readers must be able to identify the criteria, selected population, reference instant, coverage, resource limits and evidence scope. A prerelease may carry documented physical platform gaps when the maintainer explicitly authorizes that Beta and the required automated release gates pass. See the [Search design](advanced-search-design.md) and [acceptance record](acceptance.md#101-beta-advanced-search-and-metadata-diagnostics).
+
 ## A1. Executive Summary as durable decision evidence (P0)
 
 **Extends:** v0.2 §§3.3, 9, 10.1–10.3, 17.1–17.2, 20–22 and 24.

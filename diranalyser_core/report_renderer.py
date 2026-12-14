@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import html
+import io
 import json
+import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -415,13 +419,17 @@ def permission_numeric_columns(columns):
 
 
 def explicit_context(view, *, visual=True):
-    mode = {
-        "overview": "General overview",
-        "current": "Current analysis",
-        "selected": "Selected analyses",
-        "all": "All collected analyses",
-    }[view["content_mode"]]
-    scope = "First-level directories" if view["analysis_scope"] == "first-level" else "Normal analysis"
+    is_search = any(section["name"] == "Search overview" for section in view["sections"])
+    if is_search:
+        mode, scope = "Search", "Retained search observation"
+    else:
+        mode = {
+            "overview": "General overview",
+            "current": "Current analysis",
+            "selected": "Selected analyses",
+            "all": "All collected analyses",
+        }[view["content_mode"]]
+        scope = "First-level directories" if view["analysis_scope"] == "first-level" else "Normal analysis"
     zone = "local" if visual else "UTC"
 
     def instant(key):
@@ -440,11 +448,14 @@ def explicit_context(view, *, visual=True):
         ("Status / coverage", view["status"] + " / " + view["coverage"]),
         ("Finality", view["finality"]),
     ]
+    if view["profile"] == "technical" or is_search:
+        rows.extend([
+            ("Application version", view["application_version"]),
+            (f"Report generated ({zone})", instant("generated_at")),
+        ])
     if view["profile"] == "technical":
         rows += [
             ("Report schema", view["schema_version"]),
-            ("Application version", view["application_version"]),
-            (f"Report generated ({zone})", instant("generated_at")),
             ("Freshness", view["freshness"]),
             ("Effective output policy", ", ".join(
                 heading(k) + (" permitted" if on else " restricted")
@@ -464,6 +475,15 @@ def lifecycle_local_time(value, profile="standard"):
         return None
 
 
+def search_report_time(value, profile):
+    shown = lifecycle_local_time(value, profile)
+    if shown and profile == "technical":
+        fraction = re.search(r"\.\d{1,9}(?=Z|\+00:00$)", value)
+        if fraction:
+            return shown[:19] + fraction[0] + shown[19:]
+    return shown
+
+
 def explicit_sections(view, *, local_timestamps=False):
     for section in view["sections"]:
         explanation = " ".join(
@@ -478,6 +498,8 @@ def explicit_sections(view, *, local_timestamps=False):
         )
         columns, rows = section["columns"], section["rows"]
         if local_timestamps:
+            search = section["name"].startswith("Search ")
+            convert_time = search_report_time if search else lifecycle_local_time
             timestamps = {i for i, column in enumerate(columns) if column.endswith(" (UTC)")}
             sizes = {i for i, column in enumerate(columns) if column in (
                 "Logical size", "Affected logical size", "Size", "Observed file bytes"
@@ -493,13 +515,19 @@ def explicit_sections(view, *, local_timestamps=False):
             )
             rows = [
                 [
-                    lifecycle_local_time(value, view["profile"]) if i in timestamps
+                    convert_time(value, view["profile"]) if i in timestamps
                     else human_size(value, report_sizes(view)) if i in sizes and type(value) is int
                     else formatted(value) if type(value) in (int, float, bool) else value
                     for i, value in enumerate(row)
                 ]
                 for row in rows
             ]
+            if search and section["name"] in ("Search overview", "Search criteria"):
+                rows = [
+                    [label.replace("(UTC)", "(local)"), convert_time(value, view["profile"])]
+                    if label.endswith(" (UTC)") else [label, value]
+                    for label, value in rows
+                ]
         yield section["name"], explanation, columns, rows
         if chart := section.get("chart"):
             yield (
@@ -918,6 +946,14 @@ def pdf_file(v, path):
         p(title, "title"),
         p(f"{v['status'].upper()}   /   {v['coverage'].upper()} COVERAGE", "num"),
     ]
+    section_names = {section["name"] for section in v.get("sections", ())}
+    if "Search criteria" in section_names:
+        criteria = next(section["rows"] for section in v["sections"] if section["name"] == "Search criteria")
+        mode = next((value for label, value in criteria if label == "Search mode"), None)
+        if "Search anomalies" in section_names:
+            story.insert(1, p("Metadata Anomalies & Diagnostics", "h"))
+        elif mode in ("strict", "normal"):
+            story.insert(1, p(mode.capitalize() + " Search", "h"))
     if profile in ("executive", "standard"):
         story.append(p(LOCAL_TIME_NOTE, "small"))
     if note := mount_exclusion_note(v):
@@ -977,6 +1013,12 @@ def pdf_file(v, path):
                 continue
             if not columns or not rows:
                 continue
+            if name in ("Search overview", "Search criteria", "Search diagnostics summary") and len(columns) == 2:
+                raw = next((section["rows"] for section in v["sections"] if section["name"] == name), ())
+                numeric_fields = {row[0] for row in raw if type(row[1]) in (int, float)}
+                data = [columns, *[["N/A" if value is None else value for value in row] for row in rows]]
+                story.append(table(data, [width * .42, width * .58], numeric_fields=numeric_fields))
+                continue
             keep = [
                 i for i in range(len(columns))
                 if i == 0 or profile == "technical" or any(row[i] not in (None, "N/A", "Unavailable") for row in rows)
@@ -985,13 +1027,16 @@ def pdf_file(v, path):
                 story.append(p("Unavailable columns: " + ", ".join(
                     column for i, column in enumerate(columns) if i not in keep
                 ), "small"))
-            bands = [[keep[0], *keep[i:i + 6]] for i in range(1, len(keep), 6)] or [[keep[0]]]
+            search_table = name.startswith("Search ")
+            extras = 4 if search_table else 6
+            bands = [[keep[0], *keep[i:i + extras]] for i in range(1, len(keep), extras)] or [[keep[0]]]
             for band in bands:
                 selected_rows = [[{"Descendant directories": "Subdirs"}.get(columns[i], columns[i]) for i in band]] + [
                     ["N/A" if row[i] is None else row[i] for i in band] for row in rows
                 ]
                 weights = [
-                    1.65 if i == 0 else 1.45 if columns[i].endswith(" (local)") else 1
+                    (2.3 if search_table and columns[i] in ("Path", "Name") else 1.65) if i == 0
+                    else 1.45 if columns[i].endswith(" (local)") else 1
                     for i in band
                 ]
                 raw = next((s["rows"] for s in v["sections"] if s["name"] == name), ())
@@ -1593,6 +1638,30 @@ def pdf_file(v, path):
         stream.write(marker + tail[start:])
 
 
+TABLE_REPORT_STYLE = (
+    "<style>body{font:1rem/1.45 system-ui;color:#203b40;margin:2em auto;padding:0 2em;max-width:90em}"
+    "h2{color:#246154}table{border-collapse:collapse;min-width:50%;margin:1em 0}"
+    "th,td{text-align:left;padding:.45em .7em;vertical-align:top;overflow-wrap:anywhere}"
+    "th{background:#215955;color:white}th.numeric,td.numeric{text-align:right}"
+    "tr:nth-child(even){background:#eff5f4}.section{overflow-x:auto}</style>"
+)
+
+
+def html_table(stream, columns, rows, numeric=()):
+    def cells(tag, row):
+        parts = []
+        for index, value in enumerate(row):
+            style = ' class="numeric"' if index in numeric else ""
+            escaped = html.escape("N/A" if value is None else str(value))
+            parts.append(f"<{tag}{style}>{escaped}</{tag}>")
+        return "".join(parts)
+
+    stream.write("<table><thead><tr>" + cells("th", columns) + "</tr></thead><tbody>")
+    for row in rows:
+        stream.write("<tr>" + cells("td", row) + "</tr>")
+    stream.write("</tbody></table>")
+
+
 def html_file(view, path, kind):
     if "content_mode" in view:
 
@@ -1600,22 +1669,16 @@ def html_file(view, path, kind):
             return html.escape("N/A" if value is None else str(value))
 
         def grid(cols, rows, numeric=()):
-            def cell(tag, i, value):
-                attributes = ' class="numeric"' if i in numeric else ""
-                return f"<{tag}{attributes}>{escaped(value)}</{tag}>"
-
-            headers = "".join(cell("th", i, v) for i, v in enumerate(cols))
-            body = "".join(
-                "<tr>" + "".join(cell("td", i, v) for i, v in enumerate(row)) + "</tr>" for row in rows
-            )
-            return "<table><thead><tr>" + headers + "</tr></thead><tbody>" + body + "</tbody></table>"
+            stream = io.StringIO()
+            html_table(stream, cols, rows, numeric)
+            return stream.getvalue()
 
         title = view["profile"].title() + " report"
         page = [
             '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
             "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">",
             "<title>" + title + " | Diranalyser</title>",
-            "<style>body{font:1rem/1.45 system-ui;color:#203b40;margin:2em auto;padding:0 2em;max-width:90em}h2{color:#246154}table{border-collapse:collapse;min-width:50%;margin:1em 0}th,td{text-align:left;padding:.45em .7em;vertical-align:top;overflow-wrap:anywhere}th{background:#215955;color:white}th.numeric,td.numeric{text-align:right}tr:nth-child(even){background:#eff5f4}.section{overflow-x:auto}</style>",
+            TABLE_REPORT_STYLE,
             "<h1>" + title + "</h1>",
             "<p>" + LOCAL_TIME_NOTE + "</p>" if view["profile"] != "technical" else "",
             grid(("Observation context", "Value"), explicit_context(view)),
@@ -1797,6 +1860,17 @@ def xlsx_cell(sheet, value, cell_type):
     return cell
 
 
+@contextmanager
+def delimited_stream(path, fmt, delimiter, encoding):
+    with path.open("xb") as raw:
+        if fmt.endswith(".gz"):
+            data = gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
+        else:
+            data = raw
+        with data, io.TextIOWrapper(data, encoding=encoding, newline="") as stream:
+            yield csv.writer(stream, delimiter="\t" if fmt.startswith("tsv") else delimiter)
+
+
 def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
     def safe(value):
         if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
@@ -1816,11 +1890,9 @@ def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
             yield cols
             yield from rows
 
-    if fmt == "csv":
-        with path.open("w", encoding=encoding, newline="") as stream:
-            writer = csv.writer(stream, delimiter=delimiter)
-            for row in records():
-                writer.writerow(tuple(safe(x) for x in row))
+    if fmt in ("csv", "tsv", "csv.gz", "tsv.gz"):
+        with delimited_stream(path, fmt, delimiter, encoding) as writer:
+            writer.writerows(tuple(safe(x) for x in row) for row in records())
     else:
         from openpyxl import Workbook
         from openpyxl.cell import WriteOnlyCell
@@ -1836,6 +1908,25 @@ def tabular_file(view, fmt, path, delimiter=",", encoding="utf-8"):
         book.save(path)
 
 
+def stream_search_workbook(path):
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+
+    book = Workbook(write_only=True)
+    book.properties.creator = "Diranalyser"
+    with path.with_name("search-tables.jsonl").open(encoding="utf-8") as source:
+        sheet = None
+        for line in source:
+            record = json.loads(line)
+            if isinstance(record, dict):
+                sheet = book.create_sheet(record["sheet"])
+                for column in ("A", "B", "C"):
+                    sheet.column_dimensions[column].width = 28
+                record = record["columns"]
+            sheet.append([xlsx_cell(sheet, value, WriteOnlyCell) for value in record])
+    book.save(path)
+
+
 def main():
     fmt, chart, output = sys.argv[1:]
     view = json.load(sys.stdin.buffer)
@@ -1844,6 +1935,8 @@ def main():
         pdf_file(view, target)
     elif fmt == "html":
         html_file(view, target, chart)
+    elif fmt == "xlsx" and view.get("stream_search_tables") is True:
+        stream_search_workbook(target)
     elif fmt in ("csv", "xlsx"):
         tabular_file(view, fmt, target)
     else:

@@ -59,6 +59,32 @@ Comparison reports record the verification provider family and separate counts f
 
 The offline `report` command regenerates the profile retained in the saved Executive/Standard/Technical JSON and creates a new report ID. Permissions of the current and original views constrain the output. Identified saved views retain their labels when current policy and preferences permit. Use `--pseudonymise` for redacted regeneration. For redacted input declare the original source with `--source-root` so the application can protect the output boundary. To produce a Performance Summary, select that profile when the scan is explicitly requested.
 
+## Search results and metadata diagnostics
+
+**Export results…** and **Use in Reports** both use the sealed Search observation. Select a content type and a row scope separately. Strict results contain independent matches. A hierarchical Strict report can display additional ancestors with the **Path context** inclusion reason. Select **Strict matches only** to omit these rows. Normal results include the first-level listing and retained contents of every matching branch. Directory summaries and anomaly findings have their own columns and counts. Several findings can refer to one object. **Selected rows** uses exact retained relative paths. **Current page** uses the selected page or the rows currently visible in the desktop. **Top N** uses the selected export order. Hierarchical order follows parent and child paths.
+
+The Executive, Standard and Technical profiles apply their regular 5, 50 and 250 row limits per table and report omitted rows. Direct PDF export uses the Technical profile. A Performance Summary includes aggregate execution and Search counts. It suppresses source, criteria and detail. For all retained rows use a direct CSV, TSV, JSON, XLSX or HTML export. An observation can be incomplete because of traversal exclusions, errors, cancellation or its retained evidence budget. Review its coverage and omission counts alongside the listing. Changing scope, pages, sort order, columns or report settings reuses the same observation.
+
+| Format | Direct Search export |
+|---|---|
+| CSV, TSV, CSV.GZ, TSV.GZ | Stream the chosen columns as a table. The first data row carries an additional `Search observation (JSON)` provenance cell. An empty table includes that data in the provenance header and has zero data rows. A diagnostics export with a directory summary adds a `Table` column identifying its two kinds of records. A summary-only export uses `Field` and `Value`. |
+| JSON | Stream a `diranalyser.search-export/1` metadata object and a `tables` map. Each table contains ordered columns, a row count and its rows. Null denotes an unavailable value. |
+| XLSX | Stream data into observation, criteria, summary and applicable detail sheets. A sheet supports 1,048,575 data rows and a cell supports 32,767 characters. An export that exceeds either limit fails before publication. Use CSV, TSV or JSON for larger tables. Spreadsheet text remains literal. |
+| HTML | Stream an offline document with escaped values and local presentation times. Use a delimited or JSON export for large machine-readable listings. |
+| PDF or evidence | Use paginated profile tables. An evidence bundle includes Executive PDF and JSON with a verified SHA-256 manifest. **Export all report profiles** includes all four profiles under the same observation and export time. |
+
+Profile JSON continues to use `diranalyser.analysis/1` and can be reopened through the existing saved-report workflow. Direct Search JSON is a complete data export. Machine-readable times are UTC and filesystem timestamps preserve nanoseconds where observed. Reports include the fixed Search reference, the local criterion zone and the computed inclusive/exclusive UTC boundaries. File byte totals count observed regular-file entries once. Recursive directory sizes have overlapping populations. The diagnostic summary records unsupported timestamp counts and distinguishes finding counts from distinct affected objects.
+
+Search exports intersect observation and current policy. Pseudonymous exports use report-local path aliases and omit literal name, path and extension criteria. Native diagnostic codes, operations and retry status document the evidence available from the scan. Metadata fields and views are rechecked when regenerating profile evidence. Output uses the existing checked destination, temporary staging, create-only publication and cancellation contracts.
+
+## Synthetic report examples
+
+- General storage and permissions reporting. [Executive Summary](examples/executive.pdf), [Standard Report](examples/standard.pdf), [Technical Report](examples/technical.pdf), [Performance Summary](examples/performance.pdf)
+- Search workflows. [Normal Search](examples/search-normal.pdf), [Strict Search](examples/search-strict.pdf), [Metadata Anomalies & Diagnostics](examples/search-anomalies.pdf)
+- Evidence verification. [Executive JSON](examples/summary.json), [bundle manifest](examples/manifest.json), [SHA-256 checksums for all examples](examples/reports.sha256)
+
+Regenerate the 1.0.1 examples on Linux with `QT_QPA_PLATFORM=offscreen python -B scripts/examples.py --reports-only EMPTY_STAGING_DIRECTORY`. The generator creates disposable local fixtures. It substitutes synthetic identifiers in the general profile reports and uses the same Search fixture as the desktop examples. Verify `manifest.json` with the Diranalyser `verify` command and check the whole example set with `sha256sum -c reports.sha256` from the generated directory.
+
 ## Local verification
 
 The synthetic report suite generates and reads real PDF, HTML, XLSX, CSV, PNG, SVG and JSON. It verifies IDs, detached digests, immutable destinations, partial status, saved input restrictions, extension handling, literal strings and hidden identifiers. pypdf checks text, bookmarks and page counts. All four demonstration PDFs were rasterized and visually inspected on Linux for header/footer alignment, labels, readable values and complete table rows. The source repository includes four synthetic PDFs, Executive JSON, a detached manifest and Storage, Findings and Reports screenshots under docs/examples. See acceptance.md for release gates and actual offline browser evidence.

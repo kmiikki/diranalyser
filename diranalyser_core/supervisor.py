@@ -14,11 +14,11 @@ from .model import date_value, utc_now
 
 _CHUNK = 32768
 _MAX_RESULT = 64 << 20
-_TRANSFER_LIMITS = {"recovery": 512 << 10, "branch": 1 << 20, "seal": _MAX_RESULT}
+_TRANSFER_LIMITS = {"recovery": 512 << 10, "branch": 1 << 20, "search": 1 << 20, "seal": _MAX_RESULT}
 _admission = threading.Lock()
 
 
-def _worker(request, channel, command, fs, result_id, stream_branches=False, replay=None):
+def _worker(request, channel, command, fs, result_id, stream_branches=False, replay=None, search=None):
     sequence = 0
 
     def event(kind, data):
@@ -85,15 +85,40 @@ def _worker(request, channel, command, fs, result_id, stream_branches=False, rep
     try:
         reference = utc_now()
         event("started", reference.isoformat())
+        pending = []
+
         def progress(value):
             event("progress", value)
+
+        def flush_search():
+            if pending:
+                # Bound JSON even for long, non-ASCII paths. The usual block
+                # contains short paths and only needs one transfer.
+                def send_block(block):
+                    if len(block) > 1 and len(json.dumps(block, ensure_ascii=True)) > _TRANSFER_LIMITS["search"]:
+                        half = len(block) // 2
+                        send_block(block[:half])
+                        send_block(block[half:])
+                    else:
+                        transfer("search", block)
+
+                send_block(pending)
+                pending.clear()
+
+        def collect_search(kind, row):
+            pending.append((kind, row))
+            if len(pending) >= 96:
+                flush_search()
 
         if replay is None:
             result = scan(
                 request, checkpoint, progress, fs, reference=reference, result_id=result_id,
                 recover=lambda value: transfer("recovery", value),
                 branch_consumer=(lambda value: transfer("branch", value)) if stream_branches else None,
+                search_consumer=collect_search if search is not None else None,
+                search_criteria=search,
             )
+            flush_search()
         else:
             from .comparison import replay_observation
 
@@ -225,7 +250,7 @@ def _failed(request, state, code, recovery, reference, elapsed, exc, result_id):
 class ScanJob:
     """poll() and control methods never wait for filesystem or worker termination."""
 
-    def __init__(self, request, *, fs=None, cancel_grace=1.0, branch_consumer=None, replay=None):
+    def __init__(self, request, *, fs=None, cancel_grace=1.0, branch_consumer=None, replay=None, search=None):
         self.request, self.fs, self.grace = deepcopy(request), fs, cancel_grace
         self.state, self.progress = "created", {}
         self.result = None
@@ -233,6 +258,7 @@ class ScanJob:
         self._recovery = None
         self._branch_consumer = branch_consumer
         self._replay = replay
+        self._search, self.store = search, None
         self._ctx = mp.get_context("spawn")
         self._command = 0
         self._cancel_time = None
@@ -304,6 +330,7 @@ class ScanJob:
                     self._observation_id,
                     self._branch_consumer is not None,
                     self._replay,
+                    self._search,
                 ),
                 name="Diranalyser scan",
                 daemon=True,
@@ -318,6 +345,14 @@ class ScanJob:
                 process.join(0.05)
             if process.exitcode != 0:
                 raise RuntimeError("Worker did not exit normally")
+            if self.store is not None and result["status"] == "completed" and self._cancel_time is None:
+                from .search import seal_search
+
+                def reduce_checkpoint():
+                    if self._cancel_time is not None:
+                        raise Cancelled
+
+                seal_search(self.store, result, reduce_checkpoint)
             with self._lock:
                 if self._cancel_time is not None:
                     result.update(status="cancelled", coverage="partial", finality="provisional")
@@ -360,6 +395,10 @@ class ScanJob:
                 result["summary"]["coverage"] = "partial"
             if request.sink:
                 result["output_error"] = friendly_error(exc)
+            if self._search is not None:
+                result["search_error"] = "Search was cancelled" if self._cancel_time is not None else (
+                    "Search workspace could not be completed (" + type(exc).__name__ + ")"
+                )
         finally:
             for stream in (recv, send, control_read, control_write):
                 if stream is not None:
@@ -382,6 +421,12 @@ class ScanJob:
                     finish_sink(handle, result, False)
                 except Exception:
                     result["reasons"]["OUTPUT_CLEANUP_FAILED"] = 1
+            if self.store is not None and result["status"] != "completed":
+                try:
+                    self.store.close()
+                except OSError:
+                    result["reasons"]["SEARCH_CLEANUP_FAILED"] = 1
+                self.store = None
             with self._lock:
                 self._recovery = None
                 self.state = result["status"]
@@ -420,6 +465,8 @@ class ScanJob:
                         self._recovery = document
                     elif transfer == "branch" and self._branch_consumer is not None:
                         self._branch_consumer(document)
+                    elif transfer == "search" and self.store is not None:
+                        self.store.ingest(document)
                     else:
                         raise ValueError("Unexpected branch transfer")
                     size, blob, transfer = None, bytearray(), None
@@ -430,6 +477,10 @@ class ScanJob:
             sequence = seq
             if kind == "started" and seq == 1:
                 self.reference = date_value(data)
+                if self._search is not None:
+                    from .search_store import SearchStore
+
+                    self.store = SearchStore(request, self._search, self.reference, self._observation_id)
             elif kind == "ack" and data == sent:
                 acknowledged = True
             elif kind == "progress":

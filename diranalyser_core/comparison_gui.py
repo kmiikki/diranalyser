@@ -479,5 +479,5 @@ class ComparisonTab(W.QWidget):
     def use_in_reports(self, *_):
         w = self.window
         w.report_content.setCurrentIndex(w.report_content.findData("comparison"))
-        w.tabs.setCurrentIndex(2)
+        w.tabs.setCurrentIndex(w.reports_index)
         w.update_export_preview()

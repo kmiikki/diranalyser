@@ -2,6 +2,7 @@
 
 import argparse
 import errno
+import hashlib
 import os
 import shutil
 import struct
@@ -94,7 +95,7 @@ class PartialFixtureFS(NativeFS):
         return super().open(frame, *args)
 
 
-def generate(dest, *, screenshots_only=False):
+def generate(dest, *, screenshots_only=False, reports_only=False):
     from diranalyser_core.bundle import export_bundle
     from diranalyser_core.reports import verify_evidence
     from diranalyser_core.session import Session
@@ -163,8 +164,10 @@ def generate(dest, *, screenshots_only=False):
             time.sleep(0.02)
         assert result["coverage"] == "complete" and result["summary"]["files"] == 43
         if not screenshots_only:
+            public_scope = "/Synthetic examples/Provider survey"
+            public_result = dict(result, root=public_scope, source_scopes=[public_scope])
             manifest = export_bundle(
-                result,
+                public_result,
                 base,
                 policy=policy,
                 preferences=settings.values,
@@ -175,6 +178,8 @@ def generate(dest, *, screenshots_only=False):
                 raise ValueError("Synthetic example bundle failed verification")
             for path in manifest.parent.iterdir():
                 shutil.copyfile(path, dest / path.name)
+        if reports_only:
+            return
         win = gui.Window(policy, settings, str(root))
         win.session = Session(request)
         assert win.session.integrate(result)
@@ -355,12 +360,216 @@ def generate(dest, *, screenshots_only=False):
         win.close()
 
 
+def build_search_example(root):
+    fixture = {
+        "Field survey/README.md": (1_024, False),
+        "Field survey/analysis/temperature.py": (6_144, True),
+        "Field survey/analysis/plotting.py": (3_072, False),
+        "Field survey/data/2024/measurements.csv": (318_455, True),
+        "Field survey/data/2023/measurements.csv": (271_350, False),
+        "Image analysis/README.md": (1_200, False),
+        "Image analysis/src/detect.py": (9_120, True),
+        "Image analysis/src/utils.py": (4_131, False),
+        "Image analysis/expected/future capture.tif": (12_000, False),
+        "Image analysis/expected/untouched.csv": (0, False),
+        "Archive/legacy-notes.txt": (666, False),
+        "Protocol revision/previous draft.md": (4_092, False),
+        "Study notes.txt": (911, False),
+    }
+    recent = datetime(2024, 6, 15, 12, tzinfo=timezone.utc).timestamp()
+    old = datetime(2023, 10, 4, 12, tzinfo=timezone.utc).timestamp()
+    matches = {"Calibration staging", "Protocol revision"}
+    (root / "Calibration staging").mkdir(parents=True)
+    for path, (count, matches_query) in fixture.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as stream:
+            stream.truncate(count)
+        if matches_query:
+            matches.add(path)
+    (root / "Image analysis/expected/old shortcut").symlink_to("missing target")
+    for entry in sorted(root.rglob("*"), reverse=True):
+        if not entry.is_symlink():
+            when = recent if entry.relative_to(root).as_posix() in matches else old
+            os.utime(entry, (when, when))
+    future = datetime(2090, 7, 1, 12, tzinfo=timezone.utc).timestamp()
+    os.utime(root / "Image analysis/expected/future capture.tif", (future, future))
+    os.utime(root, (old, old))
+    return matches
+
+
+def generate_search_reports(dest):
+    from diranalyser_core.cli import wait_job
+    from diranalyser_core.reports import export_report
+    from diranalyser_core.search import SearchJob
+    from diranalyser_core.search_export import search_report_selection
+
+    with tempfile.TemporaryDirectory(prefix="diranalyser-search-reports-") as temp:
+        root = Path(temp, "Synthetic research projects")
+        expected = build_search_example(root)
+        policy = Policy.personal()
+
+        def observe(criteria):
+            request = ScanRequest(str(root), policy=policy)
+            job = SearchJob(request, criteria)
+            result, interrupted = wait_job(request, True, job=job)
+            if interrupted or job.store is None or result["coverage"] != "complete":
+                raise ValueError("The synthetic Search observation is incomplete")
+            return result, job.store
+
+        def report(name, observation, store, **options):
+            public_scope = "/Synthetic examples/Research projects"
+            public_result = dict(observation, root=public_scope, source_scopes=[public_scope])
+            selection = search_report_selection(public_result, store, policy, identified=True, **options)
+            export_report(public_result, dest / f"search-{name}.pdf", policy=policy, identified=True,
+                          profile="technical", selection=selection)
+
+        observation, store = observe(dict(condition="between", date_from="2024-06-01",
+                                          date_to="2024-06-30", timezone="UTC"))
+        try:
+            assert {row["path"] for row in store.rows(mode="strict")} == expected
+            columns = ("path", "size", "modified", "inclusion", "coverage")
+            report("normal", observation, store, mode="normal", content="hierarchical", columns=columns)
+            report("strict", observation, store, mode="strict", columns=columns)
+        finally:
+            store.close()
+
+        observation, store = observe(dict(anomalies=(
+            "zero_byte_files", "empty_directories", "future_modification_time", "broken_symbolic_links",
+        )))
+        try:
+            assert {row["anomaly"] for row in store.rows(mode="strict", view="anomalies")} == {
+                "zero_byte_files", "empty_directories", "future_modification_time", "broken_symbolic_links",
+            }
+            report("anomalies", observation, store, mode="strict", content="anomalies",
+                   columns=("path", "anomaly", "severity", "details", "coverage"))
+        finally:
+            store.close()
+
+    names = ("executive.pdf", "standard.pdf", "technical.pdf", "performance.pdf", "search-normal.pdf",
+             "search-strict.pdf", "search-anomalies.pdf", "summary.json", "manifest.json")
+    with (dest / "reports.sha256").open("x", encoding="ascii", newline="\n") as checksums:
+        for name in names:
+            with (dest / name).open("rb") as artifact:
+                checksums.write(f"{hashlib.file_digest(artifact, 'sha256').hexdigest()}  {name}\n")
+
+
+def generate_search(dest):
+    """Capture real Search widgets and results using a disposable project fixture."""
+    from diranalyser_core import gui
+
+    os.environ.setdefault("QT_SCALE_FACTOR", "2")
+    app = gui.W.QApplication.instance() or gui.W.QApplication([])
+    app.setStyle("Fusion")
+    app.setStyleSheet(gui.STYLE)
+
+    def grab(widget, name):
+        app.processEvents()
+        assert widget.grab().save(str(dest / f"search-{name}.png"), "PNG")
+
+    with tempfile.TemporaryDirectory(prefix="diranalyser-search-example-") as directory:
+        base = Path(directory)
+        root = base / "Synthetic research projects"
+        build_search_example(root)
+        settings = Settings(base)
+        original_dir = Path.cwd()
+        os.chdir(base)
+        try:
+            win = gui.Window(Policy.personal(), settings, root.name)
+            win.resize(1240, 950)
+            win.show()
+            win.tabs.setCurrentIndex(win.search_index)
+            tab = win.search_tab
+
+            def search():
+                tab.start_button.click()
+                deadline = time.monotonic() + 30
+                while win.job:
+                    app.processEvents()
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Synthetic Search capture timed out")
+                    time.sleep(0.01)
+                assert tab.store and not tab.store.limited, win.state_text.text()
+
+            tab.condition.setCurrentIndex(tab.condition.findData("between"))
+            tab.from_date.date.setDate(gui.C.QDate(2024, 6, 1))
+            tab.to_date.date.setDate(gui.C.QDate(2024, 6, 30))
+            search()
+            assert tab.store.totals(mode="normal")["match_count"] == 5
+            tab.tree.expandAll()
+            grab(win, "normal")
+
+            if gui.BINDING == "PySide6":
+                from PySide6.QtTest import QTest
+            else:
+                from PyQt5.QtTest import QTest
+
+            edit = tab.from_date.date
+            QTest.mouseClick(
+                edit, gui.Qt.MouseButton.LeftButton,
+                pos=gui.C.QPoint(edit.width() - 10, edit.height() // 2),
+            )
+            calendar = edit.calendarWidget()
+            assert calendar.isVisible()
+            grab(calendar, "calendar")
+            QTest.keyClick(calendar, gui.Qt.Key.Key_Escape)
+            win.resize(1240, 790)
+            tab.strict.click()
+            grab(win, "strict")
+            tab.view.setCurrentIndex(tab.view.findData("summary"))
+            grab(win, "summary")
+
+            tab.search_type.setCurrentIndex(tab.search_type.findData("anomalies"))
+            tab.condition.setCurrentIndex(tab.condition.findData("all"))
+
+            def capture_criteria():
+                dialog = app.activeModalWidget()
+                for checkbox in dialog.findChildren(gui.W.QCheckBox):
+                    if checkbox.text() in {
+                        "Zero-byte files", "Empty directories", "Future modification time",
+                        "Broken symbolic links",
+                    }:
+                        checkbox.setChecked(True)
+                grab(dialog, "diagnostics")
+                dialog.accept()
+
+            gui.C.QTimer.singleShot(60, capture_criteria)
+            tab.diagnostics.click()
+            search()
+            tab.view.setCurrentIndex(tab.view.findData("anomalies"))
+            assert tab.store.totals(mode="strict")["anomaly_count"] >= 3
+            grab(win, "anomalies")
+
+            def capture_report():
+                dialog = app.activeModalWidget()
+                for choice in dialog.findChildren(gui.W.QComboBox):
+                    index = choice.findData("anomalies")
+                    if index >= 0:
+                        choice.setCurrentIndex(index)
+                grab(dialog, "report")
+                dialog.reject()
+
+            gui.C.QTimer.singleShot(60, capture_report)
+            tab.export_button.click()
+            win.close()
+        finally:
+            os.chdir(original_dir)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="Existing empty staging directory")
-    parser.add_argument("--screenshots-only", action="store_true", help="Skip the sample report bundle")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--screenshots-only", action="store_true", help="Skip the sample report bundle")
+    scope.add_argument("--search-only", action="store_true", help="Capture Search screenshots only")
+    scope.add_argument("--reports-only", action="store_true", help="Generate all seven sample reports and their checksums")
     args = parser.parse_args()
     destination = args.destination
     if not destination.is_dir() or any(destination.iterdir()):
         parser.error("Use an empty staging directory")
-    generate(destination, screenshots_only=args.screenshots_only)
+    if args.search_only:
+        generate_search(destination.resolve())
+    else:
+        generate(destination, screenshots_only=args.screenshots_only, reports_only=args.reports_only)
+        if not args.screenshots_only:
+            generate_search_reports(destination.resolve())

@@ -211,6 +211,9 @@ class ObservationActions:
         return [m for m in modes if available(m)]
 
     def select_report_sections(self):
+        if self.report_content.currentData() == "search":
+            self.search_tab.configure_report()
+            return
         selected = self.checkbox_choices(
             "Report analyses", {n: n for n in self.reportable_modes()}, self.report_sections
         )
@@ -220,7 +223,7 @@ class ObservationActions:
 
     def current_analysis_export(self):
         self.report_content.setCurrentIndex(self.report_content.findData("current"))
-        self.tabs.setCurrentIndex(2)
+        self.tabs.setCurrentIndex(self.reports_index)
         self.update_export_preview()
 
     def report_names(self, result):
@@ -450,7 +453,7 @@ class ObservationActions:
         dialog.exec()
 
     def update_export_preview(self, *_):
-        if not hasattr(self, "include_listing"):
+        if not hasattr(self, "search_tab"):
             return
         mode, fmt, profile = (
             self.report_content.currentData(),
@@ -458,9 +461,45 @@ class ObservationActions:
             self.exp_profile.currentData(),
         )
         from .reports import PROFILE_DESCRIPTIONS
+        from .gui import C
 
         self.profile_description.setText(PROFILE_DESCRIPTIONS[profile])
-        self.choose_sections.setEnabled(mode == "selected")
+        self.choose_sections.setText("Search report options…" if mode == "search" else "Choose analyses…")
+        self.choose_sections.setEnabled(mode == "selected" or mode == "search" and self.search_tab.store is not None)
+        self.preflight.setVisible(mode != "search")
+        self.search_preflight.setVisible(mode == "search")
+        self.collect_report_statistics.setVisible(mode != "search")
+        self.preview_report_sections.setVisible(mode != "search")
+        extra_formats = ("tsv", "csv.gz", "tsv.gz")
+        with C.QSignalBlocker(self.fmt):
+            for kind in extra_formats:
+                index = self.fmt.findText(kind)
+                if mode == "search" and index < 0:
+                    self.fmt.addItem(kind)
+                elif mode != "search" and index >= 0:
+                    self.fmt.removeItem(index)
+            if mode != "search" and fmt in extra_formats:
+                fmt = "pdf"
+                self.fmt.setCurrentText(fmt)
+        self.exp_button.setEnabled(
+            not (self.job or self.exporter) and (
+                self.search_tab.store is not None if mode == "search" else self.last is not None
+            )
+        )
+        if mode == "search":
+            self.report_chart.setEnabled(False)
+            self.include_listing.setEnabled(False)
+            result = self.search_tab.result
+            if result:
+                scope = literal(result["root"]) if self.named_report() else "Selected source"
+                self.search_preflight.setText(
+                    f"{scope} · {local_time(result['started'])} – {local_time(result['ended'])}"
+                )
+            else:
+                self.search_preflight.setText("Run a search to select an observation.")
+            self.export_preview.setPlainText(self.search_tab.report_preview())
+            return
+
         result = self.selected_result()
         bundle = self.all_reports.isChecked() or fmt == "evidence"
         listing = bool(

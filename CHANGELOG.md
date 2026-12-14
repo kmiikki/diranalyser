@@ -1,5 +1,12 @@
 # Release notes
 
+## 1.0.1 Beta — Advanced Search & Metadata Diagnostics — 2026-12-15
+
+- Added a metadata-only Search tab and equivalent batch and interactive commands. Search by object type, name, extension, size, depth, exact timestamp, and calendar or relative interval.
+- Added Normal results for complete first-level project trees, Strict results for ranked or independently matching objects, directory summaries, and paged result views.
+- Added optional metadata diagnostics with distinct evidence for missing values, unsupported capabilities, and native errors.
+- Added explicit Search report selection, policy-filtered exports and evidence bundles. Updated the offline guide, synthetic examples, and portable smoke coverage.
+
 ## 1.0.0 — Cross-platform SHA-256 verification
 
 - Added Windows native file handles for local checksum verification and capability-checked support for Windows SMB/UNC, Linux SMB/CIFS and NFS. Local Linux verification remains available.

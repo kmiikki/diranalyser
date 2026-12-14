@@ -39,6 +39,10 @@ The architecture remains a shared streaming engine with a GUI and CLI, session-o
 
 These are design decisions and acceptance obligations, not measurements. No statement in this document establishes that Windows, Linux, ARM64, a network share, a PDF renderer or an AD provider has passed a test. The companion review is rationale; implementers should use this document as the normative baseline without merging multiple competing prompts.
 
+### 0.3 Advanced Search in 1.0.1 Beta
+
+The shared read-only walker MUST support an independently requested metadata-only Search observation. Normal and Strict MUST share independent object matching and consistent coverage. Normal includes the immediate source entries and the observed subtrees of matching first-level directories. Strict lists independent matches and uses ancestor paths only as context in its tree projection. The same sealed observation MUST support ranking, paging, diagnostics, optional reporting and both command-line entry points. Search MUST preserve source, symlink, mount, identity and output policy boundaries. It retains a bounded in-memory observation and MAY use an explicitly authorized disposable local workspace. See the [implemented Search design](advanced-search-design.md) and [acceptance evidence](acceptance.md#101-beta-advanced-search-and-metadata-diagnostics).
+
 ## 1. Product scope and objectives
 
 Diranalyser MUST answer two principal questions:

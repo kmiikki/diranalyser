@@ -141,7 +141,8 @@ def export_bundle(
                     artifact_policy=effective,
                     csv_options=preferences,
                 )
-                record(path, profile + "-" + ("tsv" if suffix == ".tsv" else kind), view["report_id"])
+                role = suffix[1:] if suffix in (".tsv", ".csv.gz", ".tsv.gz") else kind
+                record(path, profile + "-" + role, view["report_id"])
 
         if all_reports and preferences["bundle_listing"]:
             listing_status = "No complete listing attached to this observation"
@@ -266,9 +267,12 @@ def verify_manifest(path, manifest):
         if profile not in ("executive", "standard", "technical", "performance") or kind not in (
             *MEDIA,
             "chart-pdf",
+            "csv.gz",
+            "tsv.gz",
         ):
             return False
-        if item.suffix != ("." + ("pdf" if kind == "chart-pdf" else kind)):
+        suffix = "".join(item.suffixes[-2:]) if kind.endswith(".gz") else item.suffix
+        if suffix != ("." + ("pdf" if kind == "chart-pdf" else kind)):
             return False
         rid = _identifier(row["report_id"])
         if ids.setdefault(profile, rid) != rid:

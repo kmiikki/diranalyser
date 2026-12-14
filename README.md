@@ -6,7 +6,7 @@
 
 ## Overview
 
-Diranalyser helps administrators and data stewards understand what occupies a directory tree, compare file and directory copies, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only scanner. **Version 1.0.0 is a Beta development build. The first official GitHub Release requires physical Linux and Windows acceptance and maintainer authorization.**
+Diranalyser helps administrators and data stewards understand what occupies a directory tree, compare file and directory copies, investigate ownership and activity, and document storage decisions. The desktop application, interactive shell and batch CLI use the same read-only scanner. **Version 1.0.1 is a Beta development build. Stable release requires physical acceptance and maintainer authorization.**
 
 ![Diranalyser Storage view with a usage summary, directory table and Compact bar chart](docs/examples/storage.png)
 
@@ -18,6 +18,7 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 - **Interactive directory navigation.** Explore retained observations or approve a focused branch scan. Inspect linear or logarithmic charts.
 - **Ownership, permissions and native ACLs.** Review owners, groups, POSIX modes and ACLs with pre-scan filters and bounded results. Optionally enrich account status through scoped AD/LDAP.
 - **Lifecycle and migration review.** Locate inactive branches using modification-time criteria and check names and paths against a target filesystem profile.
+- **Advanced Search and diagnostics.** Find individual matches or explore their complete first-level directory trees. Filter by dates, names, extensions, sizes, depth, and selected metadata anomalies.
 - **Verifiable evidence.** Generate four report profiles and check the detached SHA-256 manifest for an evidence bundle.
 - **Portable offline workflows.** Use the source ZIP with an existing Python environment. Open the integrated guide offline from **Help** or with **F1**.
 
@@ -28,6 +29,7 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 *This permissions view uses a synthetic tree and simulated identities. The operating guide illustrates [first-level lifecycle analysis](docs/guide.md#branch-lifecycle-and-complete-directory-exports), [error details](docs/guide.md#scan-coverage-and-error-details) and [report configuration](docs/guide.md#file-listing-and-report-export).*
 
 - **Findings and files** · [Statistics selection](docs/examples/findings.png), [longest file paths](docs/examples/paths.png), [custom compatibility rules](docs/examples/custom.png), [file listing](docs/examples/listing.png), [modification-month drill-down](docs/examples/distribution.png).
+- **Search** · [Normal directory tree](docs/examples/search-normal.png), [Strict matches](docs/examples/search-strict.png), [calendar picker](docs/examples/search-calendar.png), [directory summaries](docs/examples/search-summary.png), [diagnostic criteria](docs/examples/search-diagnostics.png), [diagnostic results](docs/examples/search-anomalies.png), [report selection](docs/examples/search-report.png).
 - **Duplicates & Similarity** · [Fast file groups](docs/examples/comparison-files.png), [recursive directory pairs and difference details](docs/examples/comparison-directories.png), [Strict SHA-256 verification](docs/examples/comparison-strict.png), [comparison report](docs/examples/comparison-report.png).
 - **Permissions and identity** · [Owners](docs/examples/owners.png), [groups](docs/examples/groups.png), [native UID/GID columns](docs/examples/permission-identifiers.png), [POSIX ACL detail](docs/examples/permissions.png), [account status](docs/examples/account-status.png).
 
@@ -52,17 +54,20 @@ Diranalyser helps administrators and data stewards understand what occupies a di
 
 Choose a directory and select **Scan**. Use **Storage** for branch sizes, capacity and charts, **Findings** for selected analyses and **Reports** to export the current observation. In Findings, **First-level directories** groups recursive statistics by immediate child. Each analysis starts in its documented order. Select a column heading to change it. **Export current analysis…** keeps the displayed order and filters. **Export all first-level directories…** creates a directory-only summary. Double-click a directory row or bar to open it. **Parent** moves up. Use **Help** or **F1** to open the [operating guide](docs/guide.md) offline.
 
+Open **Search** to find files and directories. Use **Normal** to expand the first-level trees containing results, or **Strict** to list only independent matches. Choose **Anomalies & Diagnostics** to query selected metadata and native errors. [Search workflow](docs/guide.md#advanced-search-and-metadata-diagnostics)
+
 Open **Duplicates & Similarity** to group regular files or compare complete, non-overlapping directory branches across depths. Fast mode uses metadata by default. Change the comparison indicators, inspect differences and use **Export results…** for complete CSV or PDF. Use **Use in Reports** to include the analysis in an ordinary report. Explicit SHA-256 verification is available on supported local Linux and Windows filesystems and compatible SMB and NFS mounts. [Comparison controls and coverage](docs/guide.md#duplicates--similarity) · [Checksum provider requirements](docs/guide.md#checksum-provider-compatibility)
 
 ## Command-line interface
 
-From the directory containing `diranalyser.py`, use `cli` for the interactive shell or `scan` for batch processing. These examples assume a fixture named `Synthetic tree`.
+From the directory containing `diranalyser.py`, use `cli` for the interactive shell or `scan` and `search` for batch processing. These examples assume a fixture named `Synthetic tree`.
 
 ```sh
 python diranalyser.py cli
 python diranalyser.py scan "./Synthetic tree" --quiet --json
 python diranalyser.py scan "./Synthetic tree" --inactive 5y --largest-files 10
 python diranalyser.py scan "./Synthetic tree" --duplicates directories --comparison-output ../approved/comparison.csv
+python diranalyser.py search "./Synthetic tree" --strict --object-type files --condition newest --top 25
 python diranalyser.py scan --help
 ```
 
@@ -113,11 +118,13 @@ See [security notes](SECURITY.md) and [optional capabilities](docs/optional-capa
 
 ## Downloads
 
+The Beta ZIP and its SHA-256 file are attached to the prerelease when the publication checks pass. [GitHub Releases](https://github.com/kmiikki/diranalyser/releases)
+
 Get the current source from [main](https://github.com/kmiikki/diranalyser/tree/main) or [download the main source ZIP](https://github.com/kmiikki/diranalyser/archive/refs/heads/main.zip). To build the portable package and its SHA-256 file from source, run `python -B scripts/package.py`. Both files are written to `dist/`.
 
 ## How to cite
 
-Kim Miikki. *Diranalyser*, development version 1.0.0 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
+Kim Miikki. *Diranalyser*, development version 1.0.1 [Computer software]. [Source repository](https://github.com/kmiikki/diranalyser)
 
 See the [machine-readable citation](CITATION.cff). Include the Git commit when citing a development build.
 

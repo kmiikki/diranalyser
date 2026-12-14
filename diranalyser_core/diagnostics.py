@@ -13,15 +13,18 @@ class Diagnostics:
     retry_budget = 16
     delays = (0.02, 0.05)
 
-    def __init__(self, request, started, counters, classify):
+    def __init__(self, request, started, counters, classify, observer=None):
         self.request, self.started, self.counters = request, started, counters
         self.classify = classify
         self.rows = []
         self.total = self.retries = 0
         self.optional = Counter()
+        self.observer = observer
 
-    def record(self, path, kind, operation, exc, attempt=1, outcome="failed"):
+    def record(self, path, kind, operation, exc, attempt=1, outcome="failed", *, defer=False):
         self.total += 1
+        if self.observer is not None and not defer:
+            self.observer(path, kind, operation, exc, attempt, outcome)
         if len(self.rows) >= self.limit:
             return None
         identified = self.request.policy.identifiers and (
@@ -82,7 +85,8 @@ class Diagnostics:
                 attempt <= len(self.delays) and self.retries < self.retry_budget and self.transient(exc)
             )
             sample = self.record(
-                path, kind, operation, exc, attempt, "retry scheduled" if retrying else "failed"
+                path, kind, operation, exc, attempt, "retry scheduled" if retrying else "failed",
+                defer=retrying,
             )
             if not retrying:
                 raise exc
@@ -95,6 +99,8 @@ class Diagnostics:
             except BaseException:
                 if sample is not None:
                     sample["outcome"] = "retry interrupted"
+                if self.observer is not None:
+                    self.observer(path, kind, operation, exc, attempt, "retry interrupted")
                 raise
             self.retries += 1
             try:
@@ -102,8 +108,12 @@ class Diagnostics:
             except OSError as next_error:
                 if sample is not None:
                     sample["outcome"] = "retry failed"
+                if self.observer is not None:
+                    self.observer(path, kind, operation, exc, attempt, "retry failed")
                 exc = next_error
             else:
                 if sample is not None:
                     sample["outcome"] = "retry succeeded"
+                if self.observer is not None:
+                    self.observer(path, kind, operation, exc, attempt, "retry succeeded")
                 return value

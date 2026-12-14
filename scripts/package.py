@@ -65,6 +65,13 @@ MODULES = (
     "report_content",
     "report_dependencies",
     "reports",
+    "search",
+    "search_cli",
+    "search_criteria",
+    "search_export",
+    "search_gui",
+    "search_metadata",
+    "search_store",
     "session",
     "settings",
     "shell",
@@ -72,7 +79,7 @@ MODULES = (
     "windows_security",
 )
 DOCS = ("guide.md", "optional-capabilities.md", "architecture.md", "acceptance.md", "reports.md",
-        "duplicate-and-similarity-design.md")
+        "duplicate-and-similarity-design.md", "advanced-search-design.md")
 FILES = (
     *TOP,
     *("diranalyser_core/" + name + ".py" for name in MODULES),
@@ -105,6 +112,17 @@ FILES = (
             "comparison-directories.png",
             "comparison-strict.png",
             "comparison-report.png",
+            "search-normal.png",
+            "search-strict.png",
+            "search-calendar.png",
+            "search-summary.png",
+            "search-diagnostics.png",
+            "search-anomalies.png",
+            "search-report.png",
+            "search-normal.pdf",
+            "search-strict.pdf",
+            "search-anomalies.pdf",
+            "reports.sha256",
         )
     ),
     "scripts/smoke.py",
@@ -258,6 +276,9 @@ def windows_source_smoke(install, fixture, cwd, env):
     observation = json.loads(command("scan", str(fixture), "--quiet", "--json"))
     if observation["totals"]["directories"] != 1 or observation["coverage"] != "complete":
         raise ValueError("Windows launcher did not scan the supplied source")
+    search = json.loads(command("search", str(fixture), "--strict", "--name", "Example", "--quiet", "--json"))
+    if search["metadata"]["counts"]["match_count"] != 1 or search["coverage"] != "complete":
+        raise ValueError("Windows launcher did not search the supplied source")
     verification_source = fixture.parent / "Windows SHA-256 fixture"
     for branch in ("First", "Second"):
         candidate = verification_source / branch / "sample"

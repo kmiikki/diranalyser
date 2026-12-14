@@ -328,7 +328,7 @@ class DesktopWorkflow(unittest.TestCase):
             patch.object(w, "choose_folder", side_effect=AssertionError("Unexpected directory dialog")),
             patch.object(w, "run", side_effect=AssertionError("Unexpected scan")),
         ):
-            w.tabs.setCurrentIndex(2)
+            w.tabs.setCurrentIndex(w.reports_index)
             w.all_reports.setChecked(True)
             w.fmt.setCurrentText("evidence")
             w.exp_button.click()

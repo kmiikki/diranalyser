@@ -120,17 +120,26 @@ def combo(items):
 class Coordinator(C.QThread):
     progress = Signal(str, object)
     completed = Signal(object)
+    search_completed = Signal(object, object)
     failure = Signal(str)
 
-    def __init__(self, request, replay=None):
+    def __init__(self, request, replay=None, search=None):
         super().__init__()
         self.request = request
         self.replay = replay
+        self.search = search
         self.commands = SimpleQueue()
 
     def run(self):
         try:
-            job = ScanJob(self.request) if self.replay is None else ScanJob(self.request, replay=self.replay)
+            if self.search is not None:
+                from .search import SearchJob
+
+                job = SearchJob(self.request, self.search)
+            elif self.replay is None:
+                job = ScanJob(self.request)
+            else:
+                job = ScanJob(self.request, replay=self.replay)
             job.start()
             old = None
             while True:
@@ -141,7 +150,10 @@ class Coordinator(C.QThread):
                     pass
                 data = job.poll()
                 if data is not None:
-                    self.completed.emit(data)
+                    if self.search is not None:
+                        self.search_completed.emit(data, job.store)
+                    else:
+                        self.completed.emit(data)
                     return
                 info = (job.state, job.progress)
                 if info != old:
@@ -1361,7 +1373,9 @@ class Window(ObservationActions, W.QMainWindow):
         self.cancel = button("Cancel", self.cancel_job)
         source.addWidget(self.pause)
         source.addWidget(self.cancel)
-        cards = W.QHBoxLayout()
+        self.metrics_box = W.QWidget()
+        cards = W.QHBoxLayout(self.metrics_box)
+        cards.setContentsMargins(0, 0, 0, 0)
         self.metrics = []
         for text in ("Observed logical size", "Regular files", "Descendant directories", "Size / Quota"):
             card = W.QFrame()
@@ -1372,15 +1386,17 @@ class Window(ObservationActions, W.QMainWindow):
             box.addWidget(val)
             self.metrics.append(val)
             cards.addWidget(card)
-        layout.addLayout(cards)
-        evidence_row = W.QHBoxLayout()
+        layout.addWidget(self.metrics_box)
+        self.evidence_box = W.QWidget()
+        evidence_row = W.QHBoxLayout(self.evidence_box)
+        evidence_row.setContentsMargins(0, 0, 0, 0)
         self.coverage_note = label()
         evidence_row.addWidget(self.coverage_note, 1)
         self.previous_button = button("Other observation…", self.show_previous)
         self.diagnostic_button = button("Error details…", self.error_details)
         evidence_row.addWidget(self.previous_button)
         evidence_row.addWidget(self.diagnostic_button)
-        layout.addLayout(evidence_row)
+        layout.addWidget(self.evidence_box)
         self.tabs = W.QTabWidget()
         layout.addWidget(self.tabs, 1)
         overview = W.QWidget()
@@ -1748,13 +1764,22 @@ class Window(ObservationActions, W.QMainWindow):
         self.fmt = combo(["evidence", "pdf", "html", "json", "csv", "xlsx", "png", "svg", "chart-pdf"])
         self.preflight = label("Scan a source directory to select an observation.")
         self.preflight.setWordWrap(True)
-        form.addRow("Selected observation", self.preflight)
-        form.addRow("", button("Collect selected statistics together", self.collect_combined))
+        self.search_preflight = label()
+        self.search_preflight.setWordWrap(True)
+        self.search_preflight.hide()
+        observations = W.QVBoxLayout()
+        observations.setSpacing(0)
+        observations.addWidget(self.preflight)
+        observations.addWidget(self.search_preflight)
+        form.addRow("Selected observation", observations)
+        self.collect_report_statistics = button("Collect selected statistics together", self.collect_combined)
+        form.addRow("", self.collect_report_statistics)
         self.report_content = W.QComboBox()
         for code, title in (
             ("overview", "General overview"),
             ("current", "Current analysis"),
             ("comparison", "Current comparison"),
+            ("search", "Current search"),
             ("selected", "Selected analyses"),
             ("all", "All collected analyses"),
         ):
@@ -1798,7 +1823,8 @@ class Window(ObservationActions, W.QMainWindow):
         self.export_preview.setReadOnly(True)
         self.export_preview.setMaximumHeight(150)
         form.addRow("Export preview", self.export_preview)
-        form.addRow("", button("Preview section details…", self.preview_sections))
+        self.preview_report_sections = button("Preview section details…", self.preview_sections)
+        form.addRow("", self.preview_report_sections)
         self.exp_path = W.QLineEdit()
         self.exp_path.setReadOnly(True)
         dest = W.QHBoxLayout()
@@ -1846,7 +1872,6 @@ class Window(ObservationActions, W.QMainWindow):
         )
         form.addRow("", button("Open / export retained listing", self.deferred_listing))
         form.addRow(label("Evidence includes a PDF, JSON summary and detached SHA-256 manifest."))
-        self.tabs.addTab(exp, "Reports")
         self.state_text = label("Ready · Session only")
         self.state_text.setWordWrap(True)
         layout.addWidget(self.state_text)
@@ -1885,18 +1910,28 @@ class Window(ObservationActions, W.QMainWindow):
             field.toggled.connect(self.update_export_preview)
         from .comparison_gui import ComparisonTab
         from .comparison import TITLE
+        from .search_gui import SearchTab
 
+        self.search_tab = SearchTab(self)
+        self.search_index = self.tabs.addTab(self.search_tab, "Search")
         self.comparison_tab = ComparisonTab(self)
         self.comparison_index = self.tabs.addTab(self.comparison_tab, TITLE.replace("&", "&&"))
+        self.reports_index = self.tabs.addTab(exp, "Reports")
         self.tabs.currentChanged.connect(self.switch_tab)
         self.apply_preferences()
         self.controls()
 
     def switch_tab(self, tab):
+        search = tab == self.search_index
+        for control in (self.start, self.list_files, self.metrics_box, self.evidence_box):
+            control.setVisible(not search)
+        self.timestamps.setVisible(not search and self.list_files.isChecked())
         if tab == self.comparison_index:
             self.comparison_tab.refresh()
-        elif tab == 2:
+        elif tab == self.reports_index:
             self.update_export_preview()
+        elif tab == self.search_index:
+            self.search_tab.render()
         else:
             self.show_findings()
 
@@ -1919,6 +1954,7 @@ class Window(ObservationActions, W.QMainWindow):
     def activate_pending(self):
         if self.pending_policy is None or self.job or self.exporter:
             return
+        self.search_tab.release(reset=True)
         if self.session:
             self.session.clear()
         self.session = self.last = self.pending_session = self.last_attempt = self.pending_inspection = (
@@ -2019,8 +2055,11 @@ class Window(ObservationActions, W.QMainWindow):
     def controls(self):
         busy = bool(self.job or self.exporter)
         self.start.setEnabled(not busy)
+        search_report = self.report_content.currentData() == "search"
         self.refresh_btn.setEnabled(not busy and self.session is not None)
-        self.exp_button.setEnabled(not busy and self.last is not None)
+        self.exp_button.setEnabled(
+            not busy and (self.search_tab.store is not None if search_report else self.last is not None)
+        )
         self.pause.setEnabled(self.job is not None)
         self.cancel.setEnabled(busy)
         self.previous_button.setEnabled(self.previous_observation is not None)
@@ -2038,6 +2077,7 @@ class Window(ObservationActions, W.QMainWindow):
             else "Identified file listing is restricted by policy or pseudonymisation."
         )
         self.comparison_tab.refresh()
+        self.search_tab.update_controls()
 
     def configure(self):
         dialog = W.QDialog(self)
@@ -2436,6 +2476,9 @@ class Window(ObservationActions, W.QMainWindow):
             self.refresh(**self.collection_options())
 
     def start_root(self, checked=False, *, comparison=None):
+        if comparison is None and self.tabs.currentIndex() == self.search_index:
+            self.search_tab.start()
+            return
         if self.job or self.exporter or not self.address.text().strip():
             return
         try:
@@ -2709,6 +2752,9 @@ class Window(ObservationActions, W.QMainWindow):
             self.notice("Export cancellation requested")
 
     def refresh(self, **changes):
+        if not changes and self.tabs.currentIndex() == self.search_index:
+            self.search_tab.start()
+            return
         if not changes and self.tabs.currentIndex() == self.comparison_index:
             self.comparison_tab.start(fresh=True)
             return
@@ -4887,6 +4933,14 @@ class Window(ObservationActions, W.QMainWindow):
             self.notice(exc)
 
     def do_export(self, checked=False, as_new=False):
+        if self.report_content.currentData() == "search":
+            self.search_tab.publish(
+                self.fmt.currentText(),
+                self.search_tab.report_settings or self.search_tab.default_report_options(),
+                profile=self.exp_profile.currentData(), all_profiles=self.all_reports.isChecked(),
+                as_new=as_new,
+            )
+            return
         if self.job or self.exporter or not self.last:
             return
         result = self.selected_result()
@@ -5302,6 +5356,7 @@ class Window(ObservationActions, W.QMainWindow):
             self.cancel_job()
             event.ignore()
             return
+        self.search_tab.release()
         try:
             self.persist_display()
             warning = self.settings.close(roots=self.roots)

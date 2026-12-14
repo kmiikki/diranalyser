@@ -1,5 +1,9 @@
 # Optional metadata capabilities
 
+## Advanced Search diagnostics
+
+Search can report individual timestamps and selected errors from the ordinary metadata traversal. Linux Search reads genuine birth time through `statx` when the filesystem supplies it. Other providers use native timestamps exposed by their adapter. POSIX metadata change time has its own field. Name resolution requires an explicit unresolved-identity criterion, the active OS-resolution preference, and applicable policy permission. Provider availability and missing values stay visible in the result. See the [Search design](advanced-search-design.md) for link and coverage semantics.
+
 A quick scan collects directory aggregates. Select optional features in the same job to reuse the observed metadata. All examples below assume synthetic inputs and an approved local output directory. Native and simulated verification status is recorded in the acceptance matrix.
 
 ## Duplicate comparison and checksums

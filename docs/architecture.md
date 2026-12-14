@@ -1,6 +1,6 @@
 # Implemented architecture and decisions
 
-Diranalyser runs from one source tree. The normative target is the unchanged reviewed architecture v0.2 and the generic Part A requirements supplement in the source repository. The acceptance corrections below supersede the original direct-file navigation and output-location defaults. acceptance.md records verification and gaps.
+Diranalyser runs from one source tree. The reviewed architecture v0.2 and its requirements supplement document the target. Subsequent corrections and the Search design describe approved extensions. The acceptance record tracks verified implementation and open platform gates.
 
 | Boundary | Implementation and ownership |
 |---|---|
@@ -9,7 +9,7 @@ Diranalyser runs from one source tree. The normative target is the unchanged rev
 | Supervision | One coordinator admits a single spawned traversal process. A separate pipe carries at most one unacknowledged control byte for pause/resume/cancel; no filesystem-backed shared-memory control page is needed. A private pipe carries tagged, sequenced messages and a bounded, fragmented final result. Supervisor owns staged sink publication and reaping. |
 | Traversal | Iterative DFS with owned iterators, postorder reduction and bounded heaps for detail. Node identity within a view uses scoped original path. Where available native descriptor-relative opens verify directory identity. Default traversal skips links, placeholders, recognized filesystem boundaries and special entries. |
 | Session | Root and a bounded number of independent branch observations. Revisions, UTC interval, scope and metric contract accompany results. New branch observations preserve prior evidence and expose stale ancestors when full recomputation is unavailable. |
-| Optional providers | Compatibility, ACL, identities, comparison and output sinks consume the same file metadata stream. Identified inventory and streaming export require applicable policy and explicit target. Optional lookups are budgeted. SQLite is used only for explicitly requested inventories and bounded temporary branch-summary export staging. |
+| Optional providers | Compatibility, ACL, identities, comparison, Search and output sinks consume the same metadata stream. SQLite supports explicitly requested inventories, branch-summary staging and the bounded Search observation. Search uses memory by default. Disk staging or streaming export requires applicable policy and an explicit destination. |
 | Presentation | Qt model/view and a drawn interactive directory bar chart use the same row identities. CLI exports and reports consume sealed results. Renderer inputs are projected through policy before a fresh process initializes optional dependencies. Report generation has no traversal path. |
 | Evidence | Each decision export has a unique report ID and result/revision reference. A detached manifest commits PDF/JSON bytes. Organizations can record these references, authorization, executor, actual outcome and deviations in their own decision register. |
 
@@ -62,6 +62,10 @@ Report content, analysis scope, profile, format and bundle membership are indepe
 ## Target and remaining work
 
 Use acceptance.md as the status ledger. Physical Windows, ARM64, real network credentials, directory service and organizational acceptance require separately authorized environments. Dependency/usage evidence, PDF/A, cost modelling and full sync/topology analysis remain future work.
+
+## Advanced Search
+
+Search opts into collection and streams small, observation-bound blocks over the supervisor pipe. The coordinator stores one retained projection and evaluates temporal and anomaly predicates independently of GUI, shell and report formatting. A ranked result and its Normal expansion share the same retained observation. Directory reductions and row membership remain separate from per-object matches. Report data is projected under the current and acquisition policy before rendering. See the [Search design](advanced-search-design.md) for storage, date, and provider limits.
 
 ## Duplicate and subtree comparison
 
