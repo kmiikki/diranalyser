@@ -13,6 +13,7 @@ from .permission_selection import LIMITS, SCOPES
 DEFAULTS = dict(
     profile="quick",
     analysis_scope="first-level",
+    search_view="tree",
     resolve_os_names=True,
     permission_columns={},
     permission_scope="directories",
@@ -50,6 +51,7 @@ DEFAULTS = dict(
 )
 OPTIONS = {
     "analysis_scope": {"first-level", "normal"},
+    "search_view": {"flat", "tree", "summary", "anomalies"},
     "permission_scope": set(SCOPES),
     "report_profile": {"executive", "standard", "technical", "performance"},
     "output_format": {"pdf", "json", "html", "csv", "xlsx", "png", "svg", "chart-pdf", "evidence"},

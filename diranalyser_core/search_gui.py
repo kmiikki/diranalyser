@@ -279,7 +279,7 @@ class SearchTab(W.QWidget):
             "flat": "Flat list", "tree": "Directory tree", "summary": "Directory summary",
             "anomalies": "Anomalies",
         })
-        self.view.setCurrentIndex(self.view.findData("tree"))
+        self.apply_preferences()
         self.view.setAccessibleName("Result view")
         self.filter = W.QComboBox()
         self.filter.setAccessibleName("Result filter")
@@ -322,7 +322,7 @@ class SearchTab(W.QWidget):
         self.with_time.toggled.connect(self.update_inputs)
         self.all_matches.toggled.connect(self.update_inputs)
         self.name.returnPressed.connect(self.start)
-        self.strict.toggled.connect(self.default_view)
+        self.strict.toggled.connect(self.change_mode)
         self.view.currentIndexChanged.connect(self.change_view)
         self.filter.currentIndexChanged.connect(self.reset_page)
         self.percent.valueChanged.connect(self.reset_page)
@@ -604,8 +604,8 @@ class SearchTab(W.QWidget):
             self.columns["flat"] = tuple(
                 self.criteria.timestamp if key == "modified" else key for key in self.columns["flat"]
             )
-        self.default_view()
-        if ranked:
+        self.sort, self.descending = "path", False
+        if ranked and self.view_category() == "flat":
             self.sort = self.criteria.timestamp
             self.descending = self.criteria.condition == "newest"
         self.render()
@@ -631,13 +631,15 @@ class SearchTab(W.QWidget):
             self.update_inputs()
             self.render()
 
-    def default_view(self, *_):
-        self.mode = "strict" if self.strict.isChecked() else "normal"
-        with C.QSignalBlocker(self.view):
-            self.view.setCurrentIndex(self.view.findData("flat" if self.mode == "strict" else "tree"))
-        self.change_view()
+    def apply_preferences(self):
+        self.view.setCurrentIndex(self.view.findData(self.window.settings.values["search_view"]))
+
+    def change_mode(self, strict):
+        self.mode = "strict" if strict else "normal"
+        self.reset_page()
 
     def change_view(self, *_):
+        self.window.settings.values["search_view"] = self.view.currentData()
         views = (
             {
                 None: "All summaries", "any_match": "Any match", "full": "All match",

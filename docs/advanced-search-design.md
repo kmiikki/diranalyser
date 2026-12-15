@@ -44,4 +44,6 @@ Link diagnostics read the link's immediate target string and consult the recorde
 
 The Search job and result store are separate from Storage and Findings selection. A cancellation or provider failure can leave Storage's provisional evidence available without replacing a usable Search observation. Search allows paths, sorting, view filters, paging and reports from one sealed interval. Summary and exception projections remain separately selectable. Report profiles use the existing renderers and verified evidence bundles. The selected observation ID and policy bind each export. A limited workspace states its observed coverage, and a failed renderer preserves the observation for retry.
 
+The desktop result view is an independent preference in the existing settings file. The view selection survives acquisition and changes to Normal or Strict mode. A settings file without the preference opens Search in Directory tree.
+
 The [operating guide](guide.md#advanced-search-and-metadata-diagnostics) describes desktop workflows. [Search commands](guide.md#search-commands) covers batch and interactive syntax. See [Search report scopes](reports.md#search-results-and-metadata-diagnostics) and the [acceptance record](acceptance.md#101-beta-advanced-search-and-metadata-diagnostics) for verified configurations and open platform checks.

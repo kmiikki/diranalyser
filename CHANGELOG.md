@@ -6,6 +6,7 @@
 - Added Normal results for complete first-level project trees, Strict results for ranked or independently matching objects, directory summaries, and paged result views.
 - Added optional metadata diagnostics with distinct evidence for missing values, unsupported capabilities, and native errors.
 - Added explicit Search report selection, policy-filtered exports and evidence bundles. Updated the offline guide, synthetic examples, and portable smoke coverage.
+- Fixed Search so the selected result view survives new searches, refreshes, and Normal/Strict changes. Save settings to reuse the view at startup.
 
 ## 1.0.0 — Cross-platform SHA-256 verification
 

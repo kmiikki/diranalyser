@@ -25,6 +25,7 @@ NORMAL = {
     "dir10/data/measurements/run1.csv", "dir10/data/measurements/run2.csv",
     "dir10/archive", "dir10/archive/old_data.csv", "notes.txt",
 }
+STRICT_CONTEXT = {".", "dir1", "dir1/src", "dir2", "dir10", "dir10/data", "dir10/data/measurements"}
 
 
 def project_fixture(root):
@@ -184,14 +185,14 @@ class SearchDesktop(unittest.TestCase):
 
         store, observation = self.tab.store, self.tab.result
         self.click(self.tab.strict)
-        self.assertEqual(self.tab.view.currentData(), "flat")
+        self.assertEqual(self.tab.view.currentData(), "tree")
+        self.assertEqual(self.path_set(), MATCHES | STRICT_CONTEXT)
+        self.assertEqual(next(row["inclusion"] for row in self.tab.visible_rows if row["path"] == "dir1"), "path context")
+        self.choose(self.tab.view, "flat")
         self.assertEqual(self.path_set(), MATCHES)
         self.assertEqual(self.tab.tree.topLevelItemCount(), 5)
         self.assertIs(self.tab.store, store)
         self.assertIsNone(self.w.job)
-        self.choose(self.tab.view, "tree")
-        self.assertIn("dir1", self.path_set())
-        self.assertEqual(next(row["inclusion"] for row in self.tab.visible_rows if row["path"] == "dir1"), "path context")
         self.choose(self.tab.view, "summary")
         self.assertEqual({row["path"] for row in self.tab.visible_rows}, {
             ".", "dir1", "dir1/docs", "dir1/src", "dir2", "dir2/include", "dir3", "dir4",
@@ -212,6 +213,76 @@ class SearchDesktop(unittest.TestCase):
         self.assertTrue(self.w.help_dialog.isVisible())
         self.assertIn("Search", self.w.help_dialog.findChild(self.gui.W.QTextBrowser).toPlainText())
 
+    def test_selected_result_view_survives_search_refresh_and_mode_changes(self):
+        self.assertEqual(self.tab.view.currentData(), "tree")
+        self.choose(self.tab.view, "flat")
+        self.choose(self.tab.condition, "between")
+        self.type_date(self.tab.from_date, "2024-06-15")
+        self.type_date(self.tab.to_date, "2024-06-15")
+        self.assertEqual(self.tab.view.currentData(), "flat")
+        self.click(self.tab.start_button)
+        self.wait_finished()
+        self.assertEqual(self.tab.view.currentData(), "flat")
+        self.assertFalse(self.tab.tree.rootIsDecorated())
+        self.assertEqual(self.path_set(), NORMAL)
+        observation = self.tab.result["result_id"]
+
+        self.click(self.tab.strict)
+        self.assertEqual(self.tab.view.currentData(), "flat")
+        self.assertEqual(self.path_set(), MATCHES)
+        self.assertEqual(self.tab.result["result_id"], observation)
+        self.assertIsNone(self.w.job)
+        self.tab.name.setFocus()
+        self.test.keyClicks(self.tab.name, "main")
+        self.assertEqual(self.tab.view.currentData(), "flat")
+        self.test.keyClick(self.tab.name, self.gui.Qt.Key.Key_F5)
+        self.wait_finished()
+        self.assertNotEqual(self.tab.result["result_id"], observation)
+        self.assertEqual(self.tab.view.currentData(), "flat")
+        self.assertEqual(self.path_set(), {"dir1/src/main.py", "dir2/main.cpp"})
+
+        self.choose(self.tab.view, "tree")
+        observation = self.tab.result["result_id"]
+        self.tab.name.clear()
+        self.assertEqual(self.tab.view.currentData(), "tree")
+        self.click(self.tab.start_button)
+        self.wait_finished()
+        self.assertNotEqual(self.tab.result["result_id"], observation)
+        self.assertEqual(self.tab.view.currentData(), "tree")
+        self.assertTrue(self.tab.tree.rootIsDecorated())
+        self.assertEqual(self.path_set(), MATCHES | STRICT_CONTEXT)
+        self.assertGreater(self.tab.tree.topLevelItem(0).childCount(), 0)
+        self.assertEqual({row["path"] for row in self.tab.visible_rows if row["inclusion"] == "path context"}, STRICT_CONTEXT)
+
+        self.click(self.tab.strict)
+        self.assertEqual(self.tab.view.currentData(), "tree")
+        self.assertEqual(self.path_set(), NORMAL | {"."})
+        observation = self.tab.result["result_id"]
+        self.tab.name.setFocus()
+        self.test.keyClick(self.tab.name, self.gui.Qt.Key.Key_F5)
+        self.wait_finished()
+        self.assertNotEqual(self.tab.result["result_id"], observation)
+        self.assertEqual(self.tab.view.currentData(), "tree")
+        self.assertEqual(self.path_set(), NORMAL | {"."})
+
+    def test_saved_result_view_is_restored_on_restart(self):
+        self.choose(self.tab.view, "flat")
+        settings_menu = self.w.menuBar().actions()[0].menu()
+        save = next(action for action in settings_menu.actions() if action.text() == "Save settings…")
+        save.trigger()
+        state = self.w.settings.target
+        self.assertEqual(json.loads(state.read_bytes())["search_view"], "flat")
+        self.close_window()
+
+        self.w = self.gui.Window(Policy.administration(), Settings(self.base))
+        self.w.show()
+        self.w.tabs.setCurrentIndex(self.w.search_index)
+        self.tab = self.w.search_tab
+        self.app.processEvents()
+        self.assertEqual(self.tab.view.currentData(), "flat")
+        self.assertFalse(self.tab.tree.rootIsDecorated())
+        self.assertFalse(self.tab.strict.isChecked())
+
     def test_paged_order_clipboard_anomalies_and_reports(self):
         root = self.base / "series"
         root.mkdir()
@@ -224,6 +295,7 @@ class SearchDesktop(unittest.TestCase):
         self.w.address.setText(str(root))
         self.choose(self.tab.object_type, "files")
         self.click(self.tab.strict)
+        self.choose(self.tab.view, "flat")
         self.click(self.tab.start_button)
         self.wait_finished()
         self.w.resize(900, 650)

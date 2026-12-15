@@ -10,6 +10,7 @@
   "permission_columns": {},
   "profile": "quick",
   "analysis_scope": "first-level",
+  "search_view": "tree",
   "aggregation_depth": 2,
   "size_unit": "auto",
   "size_system": "SI",

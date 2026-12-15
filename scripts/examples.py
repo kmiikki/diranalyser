@@ -515,6 +515,7 @@ def generate_search(dest):
             QTest.keyClick(calendar, gui.Qt.Key.Key_Escape)
             win.resize(1240, 790)
             tab.strict.click()
+            tab.view.setCurrentIndex(tab.view.findData("flat"))
             grab(win, "strict")
             tab.view.setCurrentIndex(tab.view.findData("summary"))
             grab(win, "summary")

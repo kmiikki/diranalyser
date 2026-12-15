@@ -4687,6 +4687,7 @@ class Window(ObservationActions, W.QMainWindow):
         self.timestamps.setChecked(self.settings.values["extended_listing"])
         values = self.settings.values
         self.analysis_scope.setCurrentIndex(self.analysis_scope.findData(values["analysis_scope"]))
+        self.search_tab.apply_preferences()
         self.show_grid.setChecked(values["show_grid"])
         self.compact_layout.setChecked(values["compact_layout"])
         self.exp_profile.setCurrentIndex(self.exp_profile.findData(values["report_profile"]))
